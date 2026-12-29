@@ -95,6 +95,36 @@ export type FirstFiveWorkspace = {
   trust: FirstFiveTrustProof | null;
 };
 
+export type FirstFiveTrustStoreProof = {
+  expectedMode: number;
+  expectedDirectoryMode: number;
+  exists: boolean;
+  regularFile: boolean;
+  fileOwnerObserved: boolean;
+  fileOwnerMatches: boolean;
+  mode: number | null;
+  modeMatches: boolean;
+  directoryExists: boolean;
+  directoryIsDirectory: boolean;
+  directoryNotSymlink: boolean;
+  directoryObserved: boolean;
+  directoryMode: number | null;
+  /** Exact 0o700 observation only; preserved pre-existing private directories may truthfully be 0o755. */
+  directoryModeMatches: boolean;
+  directoryOwnerObserved: boolean;
+  directoryOwnerMatches: boolean;
+  directoryNoGroupWorldWrite: boolean;
+  directoryContainedInPrivateRoot: boolean;
+  directoryContainedInPrivateHome: boolean;
+  privateRootVerified: boolean;
+  privateHomeVerified: boolean;
+  /** Secure compatibility predicate for the existing private trust directory (owner, containment, no symlink, no group/world write). */
+  directoryCompatible: boolean;
+  parsed: boolean;
+  containsWorkspace: boolean;
+  observed: boolean;
+};
+
 export type FirstFiveTrustProof = {
   schema: typeof FIRST_FIVE_TRUST_SCHEMA;
   invoked: boolean;
@@ -109,7 +139,15 @@ export type FirstFiveTrustProof = {
   resultMatches: boolean;
   storePathMatches: boolean;
   storeModeMatches: boolean;
+  storeFileOwnerMatches: boolean;
+  /** Exact 0o700 observation. Distinct from storeDirectoryCompatible. */
   storeDirectoryModeMatches: boolean;
+  storeDirectoryCompatible: boolean;
+  storeDirectoryOwnerMatches: boolean;
+  storeDirectoryNotSymlink: boolean;
+  storeDirectoryNoGroupWorldWrite: boolean;
+  storeDirectoryContainedInPrivateRoot: boolean;
+  storeDirectoryContainedInPrivateHome: boolean;
   storeContainsWorkspace: boolean;
   storeObserved: boolean;
   storeMode: number | null;
@@ -119,10 +157,17 @@ export type FirstFiveTrustProof = {
     cliCommandCompleted: boolean; decisionParsed: boolean; allowed: boolean; trusted: boolean;
     workspaceMatches: boolean; targetMatches: boolean; scopeMatches: boolean; resultMatches: boolean;
     storePathMatches: boolean; storeFileObserved: boolean; storeRegularFile: boolean;
-    storeModeObserved: boolean; storeModeMatches: boolean; storeDirectoryModeObserved: boolean;
-    storeDirectoryModeMatches: boolean; storeContainsWorkspace: boolean; storeObserved: boolean;
+    storeFileOwnerObserved: boolean; storeFileOwnerMatches: boolean;
+    storeModeObserved: boolean; storeModeMatches: boolean;
+    storeDirectoryObserved: boolean; storeDirectoryIsDirectory: boolean; storeDirectoryNotSymlink: boolean;
+    storeDirectoryModeObserved: boolean; storeDirectoryModeMatches: boolean;
+    storeDirectoryOwnerObserved: boolean; storeDirectoryOwnerMatches: boolean;
+    storeDirectoryNoGroupWorldWrite: boolean; storeDirectoryContainedInPrivateRoot: boolean;
+    storeDirectoryContainedInPrivateHome: boolean; storePrivateRootVerified: boolean;
+    storePrivateHomeVerified: boolean; storeDirectoryCompatible: boolean;
+    storeContainsWorkspace: boolean; storeObserved: boolean;
   };
-  store: { expectedMode: number; expectedDirectoryMode: number; exists: boolean; regularFile: boolean; mode: number | null; modeMatches: boolean; directoryMode: number | null; directoryModeMatches: boolean; parsed: boolean; containsWorkspace: boolean; observed: boolean };
+  store: FirstFiveTrustStoreProof;
   display: { cli: string; workspace: string; store: string; result: string; scope: string; reason: string; discovery: string; error: string };
   redacted: { cli: string; workspace: string; store: string };
 };
@@ -585,24 +630,120 @@ function parseTrustStore(content: string): { parsed: boolean; entries: string[] 
 }
 async function canonicalOrResolved(path: string): Promise<string> { return await realpath(path).catch(() => resolve(path)); }
 
+type FirstFiveDirectoryObservation = {
+  exists: boolean;
+  isDirectory: boolean;
+  notSymlink: boolean;
+  canonicalExact: boolean;
+  realPath: string;
+  ownerObserved: boolean;
+  ownerMatches: boolean;
+  mode: number | null;
+  noGroupWorldWrite: boolean;
+};
+
+async function observeDirectory(path: string): Promise<FirstFiveDirectoryObservation> {
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  const resolved = resolve(path);
+  try {
+    const st = await lstat(path);
+    const realPath = await realpath(path);
+    const isDirectory = st.isDirectory();
+    const notSymlink = !st.isSymbolicLink();
+    const ownerObserved = uid !== undefined;
+    const ownerMatches = ownerObserved && st.uid === uid;
+    const mode = st.mode & 0o777;
+    return {
+      exists: true,
+      isDirectory,
+      notSymlink,
+      canonicalExact: realPath === resolved,
+      realPath,
+      ownerObserved,
+      ownerMatches,
+      mode,
+      noGroupWorldWrite: isDirectory && notSymlink && (mode & 0o022) === 0,
+    };
+  } catch {
+    return {
+      exists: false, isDirectory: false, notSymlink: false, canonicalExact: false, realPath: resolved,
+      ownerObserved: false, ownerMatches: false, mode: null, noGroupWorldWrite: false,
+    };
+  }
+}
+
+function pathStrictlyInside(parent: string, child: string): boolean {
+  const rel = relative(parent, child);
+  return rel !== "" && rel !== ".." && !rel.startsWith(`..${sep}`) && !isAbsolute(rel);
+}
+
 async function observeTrustStore(root: string, canonicalWorkspace: string) {
-  const storePath = join(root, "home", ".sqwidix", TRUST_STORE_NAME);
-  const store: FirstFiveTrustProof["store"] = {
+  const rootDir = resolve(root);
+  const homeDir = join(rootDir, "home");
+  const storePath = join(homeDir, ".sqwidix", TRUST_STORE_NAME);
+  const storeDir = dirname(storePath);
+  const store: FirstFiveTrustStoreProof = {
     expectedMode: TRUST_STORE_MODE, expectedDirectoryMode: TRUST_DIR_MODE, exists: false, regularFile: false,
-    mode: null, modeMatches: false, directoryMode: null, directoryModeMatches: false, parsed: false, containsWorkspace: false, observed: false,
+    fileOwnerObserved: false, fileOwnerMatches: false,
+    mode: null, modeMatches: false,
+    directoryExists: false, directoryIsDirectory: false, directoryNotSymlink: false, directoryObserved: false,
+    directoryMode: null, directoryModeMatches: false,
+    directoryOwnerObserved: false, directoryOwnerMatches: false,
+    directoryNoGroupWorldWrite: false, directoryContainedInPrivateRoot: false, directoryContainedInPrivateHome: false,
+    privateRootVerified: false, privateHomeVerified: false, directoryCompatible: false,
+    parsed: false, containsWorkspace: false, observed: false,
   };
+  const uid = typeof process.getuid === "function" ? process.getuid() : undefined;
+  const rootObs = await observeDirectory(rootDir);
+  const homeObs = await observeDirectory(homeDir);
+  const storeDirObs = await observeDirectory(storeDir);
+  const rootStrictPrivate = rootObs.mode !== null && (rootObs.mode & 0o077) === 0;
+  const homeStrictPrivate = homeObs.mode !== null && (homeObs.mode & 0o077) === 0;
+  const rootSecure = rootObs.exists && rootObs.isDirectory && rootObs.notSymlink && rootObs.canonicalExact
+    && rootObs.ownerObserved && rootObs.ownerMatches && rootObs.noGroupWorldWrite && rootStrictPrivate;
+  const homeSecure = homeObs.exists && homeObs.isDirectory && homeObs.notSymlink && homeObs.canonicalExact
+    && homeObs.ownerObserved && homeObs.ownerMatches && homeObs.noGroupWorldWrite && homeStrictPrivate;
+  const directorySecure = storeDirObs.exists && storeDirObs.isDirectory && storeDirObs.notSymlink && storeDirObs.canonicalExact
+    && storeDirObs.ownerObserved && storeDirObs.ownerMatches && storeDirObs.noGroupWorldWrite;
+  const privateRootVerified = rootSecure;
+  const privateHomeVerified = privateRootVerified && homeSecure && pathStrictlyInside(rootObs.realPath, homeObs.realPath);
+  const directoryContainedInPrivateRoot = privateRootVerified && storeDirObs.exists && storeDirObs.isDirectory
+    && storeDirObs.notSymlink && storeDirObs.canonicalExact && pathStrictlyInside(rootObs.realPath, storeDirObs.realPath);
+  const directoryContainedInPrivateHome = privateHomeVerified && storeDirObs.exists && storeDirObs.isDirectory
+    && storeDirObs.notSymlink && storeDirObs.canonicalExact && pathStrictlyInside(homeObs.realPath, storeDirObs.realPath);
+  const directoryCompatible = directorySecure && directoryContainedInPrivateRoot && directoryContainedInPrivateHome;
+  store.directoryExists = storeDirObs.exists;
+  store.directoryIsDirectory = storeDirObs.isDirectory;
+  store.directoryNotSymlink = storeDirObs.notSymlink;
+  store.directoryObserved = storeDirObs.exists && storeDirObs.isDirectory && storeDirObs.notSymlink && storeDirObs.canonicalExact;
+  store.directoryMode = storeDirObs.mode;
+  store.directoryModeMatches = storeDirObs.isDirectory && storeDirObs.notSymlink && storeDirObs.mode === TRUST_DIR_MODE;
+  store.directoryOwnerObserved = storeDirObs.ownerObserved;
+  store.directoryOwnerMatches = storeDirObs.ownerMatches;
+  store.directoryNoGroupWorldWrite = storeDirObs.noGroupWorldWrite;
+  store.directoryContainedInPrivateRoot = directoryContainedInPrivateRoot;
+  store.directoryContainedInPrivateHome = directoryContainedInPrivateHome;
+  store.privateRootVerified = privateRootVerified;
+  store.privateHomeVerified = privateHomeVerified;
+  store.directoryCompatible = directoryCompatible;
+
   let content = ""; let readOk = false;
   try {
     const st = await lstat(storePath);
-    store.exists = true; store.regularFile = st.isFile() && !st.isSymbolicLink();
-    store.mode = st.mode & 0o777; store.modeMatches = store.regularFile && store.mode === TRUST_STORE_MODE;
-    content = await readFile(storePath, "utf8"); readOk = true;
-  } catch { store.modeMatches = false; }
-  try {
-    const dirStat = await lstat(dirname(storePath));
-    store.directoryMode = dirStat.mode & 0o777;
-    store.directoryModeMatches = dirStat.isDirectory() && !dirStat.isSymbolicLink() && store.directoryMode === TRUST_DIR_MODE;
-  } catch { store.directoryModeMatches = false; }
+    store.exists = true;
+    store.regularFile = st.isFile() && !st.isSymbolicLink();
+    store.fileOwnerObserved = uid !== undefined;
+    store.fileOwnerMatches = store.fileOwnerObserved && st.uid === uid;
+    store.mode = st.mode & 0o777;
+    store.modeMatches = store.regularFile && store.mode === TRUST_STORE_MODE;
+    if (store.regularFile) {
+      content = await readFile(storePath, "utf8");
+      readOk = true;
+    }
+  } catch {
+    store.modeMatches = false;
+    store.fileOwnerMatches = false;
+  }
   if (readOk) {
     const parsed = parseTrustStore(content);
     store.parsed = parsed.parsed;
@@ -612,7 +753,8 @@ async function observeTrustStore(root: string, canonicalWorkspace: string) {
       }
     }
   }
-  store.observed = store.exists && store.regularFile && store.modeMatches && store.directoryModeMatches && store.parsed && store.containsWorkspace;
+  store.observed = store.exists && store.regularFile && store.fileOwnerMatches && store.modeMatches
+    && store.directoryCompatible && store.parsed && store.containsWorkspace;
   return store;
 }
 
@@ -658,18 +800,34 @@ export async function trustFirstFiveWorkspace(
   const store = await observeTrustStore(root, canonicalWorkspace);
   const observed: FirstFiveTrustProof["observed"] = {
     cliCommandCompleted, decisionParsed, allowed, trusted, workspaceMatches, targetMatches, scopeMatches, resultMatches,
-    storePathMatches, storeFileObserved: store.exists, storeRegularFile: store.regularFile,
+    storePathMatches,
+    storeFileObserved: store.exists, storeRegularFile: store.regularFile,
+    storeFileOwnerObserved: store.fileOwnerObserved, storeFileOwnerMatches: store.fileOwnerMatches,
     storeModeObserved: store.mode !== null, storeModeMatches: store.modeMatches,
+    storeDirectoryObserved: store.directoryObserved, storeDirectoryIsDirectory: store.directoryIsDirectory,
+    storeDirectoryNotSymlink: store.directoryNotSymlink,
     storeDirectoryModeObserved: store.directoryMode !== null, storeDirectoryModeMatches: store.directoryModeMatches,
+    storeDirectoryOwnerObserved: store.directoryOwnerObserved, storeDirectoryOwnerMatches: store.directoryOwnerMatches,
+    storeDirectoryNoGroupWorldWrite: store.directoryNoGroupWorldWrite,
+    storeDirectoryContainedInPrivateRoot: store.directoryContainedInPrivateRoot,
+    storeDirectoryContainedInPrivateHome: store.directoryContainedInPrivateHome,
+    storePrivateRootVerified: store.privateRootVerified, storePrivateHomeVerified: store.privateHomeVerified,
+    storeDirectoryCompatible: store.directoryCompatible,
     storeContainsWorkspace: store.containsWorkspace, storeObserved: store.observed,
   };
   const verified = cliCommandCompleted && decisionParsed && allowed && trusted && workspaceMatches && targetMatches
     && scopeMatches && resultMatches && storePathMatches && store.exists && store.regularFile
-    && store.modeMatches && store.directoryModeMatches && store.parsed && store.containsWorkspace && store.observed;
+    && store.modeMatches && store.fileOwnerMatches && store.directoryCompatible
+    && store.parsed && store.containsWorkspace && store.observed;
   const proof: FirstFiveTrustProof = {
     schema: FIRST_FIVE_TRUST_SCHEMA, invoked: outcome.invoked, exitCode: outcome.exitCode, cliCommandCompleted, decisionParsed,
     allowed, trusted, workspaceMatches, targetMatches, scopeMatches, resultMatches, storePathMatches,
-    storeModeMatches: store.modeMatches, storeDirectoryModeMatches: store.directoryModeMatches,
+    storeModeMatches: store.modeMatches, storeFileOwnerMatches: store.fileOwnerMatches,
+    storeDirectoryModeMatches: store.directoryModeMatches, storeDirectoryCompatible: store.directoryCompatible,
+    storeDirectoryOwnerMatches: store.directoryOwnerMatches, storeDirectoryNotSymlink: store.directoryNotSymlink,
+    storeDirectoryNoGroupWorldWrite: store.directoryNoGroupWorldWrite,
+    storeDirectoryContainedInPrivateRoot: store.directoryContainedInPrivateRoot,
+    storeDirectoryContainedInPrivateHome: store.directoryContainedInPrivateHome,
     storeContainsWorkspace: store.containsWorkspace, storeObserved: store.observed,
     storeMode: store.mode, storeDirectoryMode: store.directoryMode, verified, observed, store: clone(store),
     display: {
@@ -685,7 +843,12 @@ export async function trustFirstFiveWorkspace(
       `CLI trust verification failed for ${proof.display.workspace}: exitCode=${String(proof.exitCode)} allowed=${proof.allowed} ` +
       `trusted=${proof.trusted} workspaceMatches=${proof.workspaceMatches} targetMatches=${proof.targetMatches} ` +
       `scopeMatches=${proof.scopeMatches} resultMatches=${proof.resultMatches} storePathMatches=${proof.storePathMatches} ` +
-      `storeModeMatches=${proof.storeModeMatches} storeDirectoryModeMatches=${proof.storeDirectoryModeMatches} ` +
+      `storeModeMatches=${proof.storeModeMatches} storeFileOwnerMatches=${proof.storeFileOwnerMatches} ` +
+      `storeDirectoryCompatible=${proof.storeDirectoryCompatible} storeDirectoryMode=${String(proof.storeDirectoryMode)} ` +
+      `storeDirectoryModeMatches=${proof.storeDirectoryModeMatches} storeDirectoryOwnerMatches=${proof.storeDirectoryOwnerMatches} ` +
+      `storeDirectoryNotSymlink=${proof.storeDirectoryNotSymlink} storeDirectoryNoGroupWorldWrite=${proof.storeDirectoryNoGroupWorldWrite} ` +
+      `storeDirectoryContainedInPrivateRoot=${proof.storeDirectoryContainedInPrivateRoot} ` +
+      `storeDirectoryContainedInPrivateHome=${proof.storeDirectoryContainedInPrivateHome} ` +
       `storeContainsWorkspace=${proof.storeContainsWorkspace} storeObserved=${proof.storeObserved}`,
     ) as Earri;
     error.trustProof = clone(proof);
