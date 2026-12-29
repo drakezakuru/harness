@@ -13,6 +13,7 @@ Built from reverse-engineering practices (Codex CLI, Claude CLI, ZCode):
 from __future__ import annotations
 
 import json
+import math
 import os
 import re
 import shutil
@@ -42,13 +43,15 @@ def format_file_ref(path: str, line: int | None = None) -> str:
 
 def format_jev_badge(record: Mapping[str, Any]) -> str:
     """Render compact JEV verdict badge from a session/JEV record."""
-    note = str(record.get("note") or "")
-    label = str(record.get("label") or "")
+    raw_note = record.get("note")
+    note = raw_note if isinstance(raw_note, str) else ""
+    raw_label = record.get("label")
+    label = raw_label if isinstance(raw_label, str) else ""
     streak = record.get("streak")
     if "блок" in note or label == "нет" or record.get("allowed") is False:
         return "[JEV: block]"
     if "почти-нет" in note or label == "почти-нет":
-        s_val = streak if isinstance(streak, int) and streak > 0 else 1
+        s_val = streak if isinstance(streak, int) and not isinstance(streak, bool) and 0 < streak <= 1000 else 1
         return f"[JEV: almost-no ({s_val}/3)]"
     if label == "да":
         return "[JEV: allow]"
@@ -56,28 +59,175 @@ def format_jev_badge(record: Mapping[str, Any]) -> str:
 
 
 _DISPLAY_LABEL_LIMIT = 64
+_DISPLAY_BODY_LIMIT = 300
+_MAX_DISPLAY_STEP = 1_000_000_000
+_MAX_AGENT_ID_LEN = 64
+_MAX_AGENT_DEPTH = 16
 _UNKNOWN_RECORD_TEXT = "неизвестная запись (тип не поддерживается; содержимое не отображается)"
 _ACTION_RECORD_KINDS: frozenset[str] = frozenset({
     "step",
+    "step_done",
     "repeated_action",
     "tool_timeout",
     "background_start",
     "floor_denied",
 })
 _ACTION_NAME_RE = re.compile(r"[a-z][a-z0-9_]{0,31}\Z")
+_AGENT_UUID_RE = re.compile(
+    r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\Z"
+)
+_ROLE_SLUG_RE = re.compile(r"[a-z0-9][a-z0-9-]{0,47}\Z")
+_STOP_REASON_TOKEN_RE = re.compile(r"([a-z][a-z0-9_]{0,39})(?=$|[^A-Za-z0-9_])")
+_KNOWN_STOP_REASONS: frozenset[str] = frozenset({
+    "finish", "partial", "stopped", "cancelled", "user_cancel", "interrupted",
+    "hard_usd", "steps", "minutes", "usd", "seconds_exhausted", "budget_exceeded",
+    "cycles_exhausted", "tokens_exhausted", "tokens_unknown", "tool_timeouts", "invalid_limit",
+    "invalid_role_result", "model_error", "protocol_errors", "crash", "child_crash",
+    "permission_required", "secret_required", "input_required", "waiting_plan",
+    "waiting_children", "verification_failed", "verifier_failed", "no_progress", "repeat_guard", "sprint",
+    "died", "not_started", "termination_unconfirmed", "error", "fail", "failed",
+    "dispute_unresolved", "window_close", "interrupt", "disconnect", "shutdown",
+    "user", "deadline", "ttsr_retry_cap_reached", "cancelled_before_start", "unavailable",
+    "unknown",
+})
+_KNOWN_HEARTBEAT_PHASES: frozenset[str] = frozenset({
+    "run", "plan", "build", "architect", "act", "think", "final", "review",
+    "idle", "waiting", "stopped",
+})
+_TREE_PHASES: frozenset[str] = frozenset({"unknown", "started", "reported"})
+_KNOWN_TREE_RECORD_KINDS: frozenset[str] = _ACTION_RECORD_KINDS | frozenset({
+    "start",
+    "resume",
+    "agent_started",
+    "report",
+    "protocol_error",
+    "progress_heartbeat",
+    "breakage_report",
+    "note",
+})
 
 
-def _safe_display_text(value: Any, *, limit: int = _DISPLAY_LABEL_LIMIT) -> str:
+def _scrub_display_chars(value: str, *, keep_line_separators: bool = False) -> str:
+    return "".join(
+        ch if ch.isprintable() or (keep_line_separators and ch in ("\u2028", "\u2029")) else " "
+        for ch in value
+    )
+
+
+def _safe_display_text(
+    value: Any,
+    *,
+    limit: int = _DISPLAY_LABEL_LIMIT,
+    keep_line_separators: bool = False,
+) -> str:
     """Redact secrets, scrub non-printable/control characters and bound display text."""
     if not isinstance(value, str):
         return ""
-    scrubbed = "".join(ch if ch.isprintable() else " " for ch in value)
+    scrubbed = _scrub_display_chars(value, keep_line_separators=keep_line_separators)
     return redact(scrubbed).strip()[:limit]
 
 
-def _safe_display_token(value: Any, *, limit: int = _DISPLAY_LABEL_LIMIT) -> str:
+def _safe_display_token(
+    value: Any,
+    *,
+    limit: int = _DISPLAY_LABEL_LIMIT,
+    default: str = "unknown",
+) -> str:
     """Safe bounded label for one field, falling back to `unknown` instead of raw data."""
-    return _safe_display_text(value, limit=limit) or "unknown"
+    return _safe_display_text(value, limit=limit) or default
+
+
+def _safe_display_ident(value: Any, *, limit: int = _DISPLAY_LABEL_LIMIT, default: str = "?") -> str:
+    """Bounded identifier-like field: redacted placeholder only or default, never raw payload."""
+    if isinstance(value, int) and not isinstance(value, bool):
+        return str(value)[:limit] if abs(value) <= 1_000_000_000 else default
+    if not isinstance(value, str):
+        return default
+    scrubbed = _scrub_display_chars(value).strip()
+    if not scrubbed:
+        return default
+    if redact(scrubbed) != scrubbed:
+        return _redacted_placeholder_only(scrubbed, limit=limit) or default
+    return scrubbed[:limit]
+
+
+def _safe_display_body_text(value: Any, *, limit: int = _DISPLAY_BODY_LIMIT, keep_line_separators: bool = False) -> str:
+    if not isinstance(value, str):
+        return ""
+    return _safe_display_text(value, limit=limit, keep_line_separators=keep_line_separators)
+
+
+def _safe_display_agent_id(value: Any, *, default: str = "") -> str:
+    if not isinstance(value, str) or len(value) > _MAX_AGENT_ID_LEN:
+        return default
+    if value == "root" or _AGENT_UUID_RE.fullmatch(value):
+        return value
+    if value.startswith("root."):
+        parts = value.split(".")[1:]
+        if 1 <= len(parts) <= _MAX_AGENT_DEPTH and all(
+            (part.isdigit() and 1 <= len(part) <= 12) or _AGENT_UUID_RE.fullmatch(part)
+            for part in parts
+        ):
+            return value
+    return default
+
+
+def _redacted_placeholder_only(value: str, *, limit: int = _DISPLAY_LABEL_LIMIT) -> str:
+    """Accept a redacted display token only when nothing raw survives outside the marker."""
+    marker = "[секрет вырезан]"
+    redacted = redact(value)
+    if redacted == value or marker not in redacted:
+        return ""
+    residual = redacted.replace(marker, "").strip()
+    if residual and any(ch.isalnum() for ch in residual):
+        return ""
+    clipped = redacted[:limit]
+    return clipped if marker in clipped else ""
+
+
+def _safe_display_strict_token(value: Any, *, limit: int = _DISPLAY_LABEL_LIMIT, default: str = "unknown") -> str:
+    if not isinstance(value, str):
+        return default
+    scrubbed = _scrub_display_chars(value).strip()
+    if not scrubbed:
+        return default
+    return _redacted_placeholder_only(scrubbed, limit=limit) or default
+
+
+def _safe_display_role(value: Any) -> str:
+    if not isinstance(value, str):
+        return "unknown"
+    scrubbed = _scrub_display_chars(value).strip()
+    if not scrubbed:
+        return "unknown"
+    if redact(scrubbed) != scrubbed:
+        return _safe_display_strict_token(scrubbed, limit=_DISPLAY_LABEL_LIMIT, default="unknown")
+    if _ROLE_SLUG_RE.fullmatch(scrubbed):
+        return scrubbed
+    return "unknown"
+
+
+def _safe_display_stop_reason(value: Any) -> str:
+    if not isinstance(value, str):
+        return "unknown"
+    scrubbed = _scrub_display_chars(value).strip()
+    if not scrubbed:
+        return "unknown"
+    match = _STOP_REASON_TOKEN_RE.match(scrubbed)
+    if match is not None and match.group(1) in _KNOWN_STOP_REASONS:
+        return match.group(1)
+    return _safe_display_strict_token(scrubbed, limit=_DISPLAY_LABEL_LIMIT, default="unknown")
+
+
+def _safe_display_phase(value: Any) -> str:
+    if not isinstance(value, str):
+        return "unknown"
+    scrubbed = _scrub_display_chars(value).strip()
+    if not scrubbed:
+        return "unknown"
+    if scrubbed in _KNOWN_HEARTBEAT_PHASES:
+        return scrubbed
+    return _safe_display_strict_token(scrubbed, limit=32, default="unknown")
 
 
 def _safe_display_depth(value: Any) -> str:
@@ -86,59 +236,114 @@ def _safe_display_depth(value: Any) -> str:
     return "unknown"
 
 
+def _safe_depth_int(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= 1000:
+        return value
+    return None
+
+
+def _safe_tree_depth(value: Any, agent_id: str) -> int:
+    derived = min(agent_id.count("."), _MAX_AGENT_DEPTH)
+    parsed = _safe_depth_int(value)
+    if parsed is not None and parsed <= _MAX_AGENT_DEPTH:
+        return parsed
+    return derived
+
+
+def _safe_step_int(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and 0 <= value <= _MAX_DISPLAY_STEP:
+        return value
+    if isinstance(value, str) and value.isdigit() and len(value) <= 12:
+        parsed = int(value)
+        if 0 <= parsed <= _MAX_DISPLAY_STEP:
+            return parsed
+    return None
+
+
+def _safe_display_step(value: Any, *, default: str = "?") -> str:
+    parsed = _safe_step_int(value)
+    return str(parsed) if parsed is not None else default
+
+
+def _safe_display_usd(value: Any, *, default: str = "?") -> str:
+    if isinstance(value, bool) or value is None:
+        return default
+    if isinstance(value, str):
+        if len(value) > 32:
+            return default
+        try:
+            number = float(value)
+        except (ValueError, OverflowError):
+            return default
+    elif isinstance(value, (int, float)):
+        try:
+            number = float(value)
+        except OverflowError:
+            return default
+    else:
+        return default
+    if not math.isfinite(number) or abs(number) > 1_000_000_000:
+        return default
+    return f"{number:.4f}"
+
+
 def format_step_line(record: Mapping[str, Any]) -> str:
     """Format a single `session.jsonl` record for terminal display."""
+    if not isinstance(record, Mapping):
+        return _UNKNOWN_RECORD_TEXT
     kind = record.get("kind")
-    agent = _safe_display_text(record.get("agent", "root"))
+    agent = _safe_display_agent_id(record.get("agent", "root"))
     prefix = f"[{agent}] " if agent and agent != "root" else ""
     if kind == "start":
-        return f"{prefix}старт задачи: {redact(str(record.get('task', '')))}"
+        return f"{prefix}старт задачи: {_safe_display_body_text(record.get('task', ''))}"
     if kind == "resume":
-        return f"{prefix}возобновление с шага {record.get('from_step', 0)}"
+        return f"{prefix}возобновление с шага {_safe_display_step(record.get('from_step', 0))}"
     if kind == "agent_started":
-        role_text = _safe_display_token(record.get("role"))
+        role_text = _safe_display_role(record.get("role"))
         depth_text = _safe_display_depth(record.get("depth"))
-        return f"{prefix}агент запущен (role={role_text}, depth={depth_text}): {redact(str(record.get('goal', '')))}"
+        goal_text = _safe_display_body_text(record.get("goal", ""))
+        return f"{prefix}агент запущен (role={role_text}, depth={depth_text}): {goal_text}"
     if kind == "report":
-        stop_text = _safe_display_token(record.get("stop_reason"))
-        part = " [partial]" if record.get("partial") else ""
-        return (
-            f"{prefix}отчёт ({stop_text}){part}: "
-            f"{redact(str(record.get('summary', '')))} "
-            f"[шагов={record.get('steps', 0)}, usd={float(record.get('usd', 0.0)):.4f}]"
-        )
+        stop_text = _safe_display_stop_reason(record.get("stop_reason"))
+        part = " [partial]" if record.get("partial") is True else ""
+        summary_text = _safe_display_body_text(record.get("summary", ""))
+        steps_text = _safe_display_step(record.get("steps", 0), default="0")
+        usd_text = _safe_display_usd(record.get("usd", 0.0), default="0.0000")
+        return f"{prefix}отчёт ({stop_text}){part}: {summary_text} [шагов={steps_text}, usd={usd_text}]"
     if kind == "protocol_error":
-        return f"{prefix}шаг {record.get('step', '?')}  ошибка протокола: {redact(str(record.get('error', '')))}"
+        step_text = _safe_display_step(record.get("step", "?"))
+        error_text = _safe_display_body_text(record.get("error", ""))
+        return f"{prefix}шаг {step_text}  ошибка протокола: {error_text}"
     if kind == "progress_heartbeat":
         usd_val = record.get("usd")
-        usd_str = "usd=?" if usd_val is None else f"usd={float(usd_val):.4f}"
-        phase = record.get("phase") or "run"
-        model = f" ({record['model']})" if record.get("model") else ""
-        return (
-            f"{prefix}пульс шаг {record.get('step', '?')} · {phase}{model} · {usd_str} · "
-            f"{redact(str(record.get('what', '')))}"
-        )
+        usd_str = "usd=?" if usd_val is None else f"usd={_safe_display_usd(usd_val, default='?')}"
+        raw_phase = record.get("phase")
+        phase = "run" if raw_phase is None or raw_phase == "" else _safe_display_phase(raw_phase)
+        raw_model = record.get("model")
+        model_text = _safe_display_ident(raw_model, limit=_DISPLAY_LABEL_LIMIT, default="") if raw_model else ""
+        model = f" ({model_text})" if model_text else ""
+        step_text = _safe_display_step(record.get("step", "?"))
+        what_text = _safe_display_body_text(record.get("what", ""))
+        return f"{prefix}пульс шаг {step_text} · {phase}{model} · {usd_str} · {what_text}"
     if kind == "breakage_report":
-        deliv = "delivered" if record.get("delivered") else f"delivery_failed({record.get('reason', 'no_publisher')})"
-        return (
-            f"{prefix}поломка [{record.get('source', '?')}] {record.get('cause', '?')} ({deliv}): "
-            f"{redact(str(record.get('detail', '')))}"
-        )
+        delivered = record.get("delivered") is True
+        reason_text = _safe_display_ident(record.get("reason", "no_publisher"), limit=32, default="no_publisher")
+        deliv = "delivered" if delivered else f"delivery_failed({reason_text})"
+        source_text = _safe_display_ident(record.get("source", "?"), limit=48, default="?")
+        cause_text = _safe_display_ident(record.get("cause", "?"), limit=_DISPLAY_LABEL_LIMIT, default="?")
+        detail_text = _safe_display_body_text(record.get("detail", ""))
+        return f"{prefix}поломка [{source_text}] {cause_text} ({deliv}): {detail_text}"
     if kind == "note":
         # Allowlisted historical note kind: bounded and redacted, never raw record JSON.
-        return f"{prefix}заметка: {redact(str(record.get('text', '')))[:300]}"
+        text = _safe_display_body_text(record.get("text", ""), keep_line_separators=True)
+        return f"{prefix}заметка: {text}"
     action = record.get("action")
-    action_kind = kind is None or (isinstance(kind, str) and kind in _ACTION_RECORD_KINDS)
+    action_kind = kind is None or kind == "" or (isinstance(kind, str) and kind in _ACTION_RECORD_KINDS)
     if action and action_kind and isinstance(action, str) and _ACTION_NAME_RE.fullmatch(action):
         badge = format_jev_badge(record)
-        raw_step = record.get("step", "?")
-        if isinstance(raw_step, int) and not isinstance(raw_step, bool) and 0 <= raw_step <= 1_000_000_000:
-            step_text = str(raw_step)
-        elif isinstance(raw_step, str) and raw_step.isdigit() and len(raw_step) <= 12:
-            step_text = raw_step
-        else:
-            step_text = "?"
-        note = redact(str(record.get("note", "ok")))[:300]
+        step_text = _safe_display_step(record.get("step", "?"))
+        raw_note = record.get("note", "ok")
+        note = _safe_display_body_text(raw_note) if isinstance(raw_note, str) else "ok"
         return f"{prefix}шаг {step_text}  {action:<18} {note} {badge}"
     return f"{prefix}{_UNKNOWN_RECORD_TEXT}"
 
@@ -252,23 +457,72 @@ class ProgressDeduplicator:
         return line
 
 
+def _safe_tree_record(record: Any) -> dict[str, Any] | None:
+    """Filter/copy only fields needed for tree aggregation, rejecting unknown records/fields."""
+    if not isinstance(record, Mapping):
+        return None
+    agent = _safe_display_agent_id(record.get("agent"))
+    if not agent:
+        return None
+    kind = record.get("kind")
+    if kind is not None and kind != "":
+        if not isinstance(kind, str) or kind not in _KNOWN_TREE_RECORD_KINDS:
+            return None
+    clean: dict[str, Any] = {"agent": agent}
+    if isinstance(kind, str) and kind:
+        clean["kind"] = kind
+    step = _safe_step_int(record.get("step"))
+    if step is not None:
+        clean["step"] = step
+    steps = _safe_step_int(record.get("steps"))
+    if steps is not None:
+        clean["steps"] = steps
+    if kind == "agent_started":
+        clean["kind"] = "agent_started"
+        role_text = _safe_display_role(record.get("role"))
+        if _ROLE_SLUG_RE.fullmatch(role_text):
+            clean["role"] = role_text
+        depth = _safe_depth_int(record.get("depth"))
+        if depth is not None and depth <= _MAX_AGENT_DEPTH:
+            clean["depth"] = depth
+        goal = _safe_display_body_text(record.get("goal", ""), limit=_DISPLAY_LABEL_LIMIT)
+        if goal:
+            clean["goal"] = goal
+    elif kind == "report":
+        clean["kind"] = "report"
+        clean["partial"] = record.get("partial") is True
+        raw_stop = record.get("stop_reason")
+        if raw_stop:
+            clean["stop_reason"] = _safe_display_stop_reason(raw_stop)
+    return clean
+
+
 def format_agent_tree(records: Iterable[Mapping[str, Any]]) -> str:
     """Render agent tree summary (`root`, `root.1`, ...) from session records."""
-    summaries = agent_summaries(records)
+    filtered: list[dict[str, Any]] = []
+    for record in records:
+        clean = _safe_tree_record(record)
+        if clean is not None:
+            filtered.append(clean)
+    summaries = agent_summaries(filtered)
     if not summaries:
         return "Субагентов пока нет."
     lines: list[str] = []
     for item in summaries:
-        agent_id = item["agent"]
-        depth = item["depth"] if isinstance(item["depth"], int) else agent_id.count(".")
+        agent_id = _safe_display_agent_id(item.get("agent"))
+        if not agent_id:
+            continue
+        depth = _safe_tree_depth(item.get("depth"), agent_id)
         indent = "  " * depth
-        role = item["role"] or "unknown"
-        phase = item["phase"]
-        steps = item["steps"]
-        stop = f" ({item['stop_reason']})" if item.get("stop_reason") else ""
-        goal = redact(str(item["goal"] or ""))[:60]
+        role_raw = item.get("role")
+        role = role_raw if isinstance(role_raw, str) and _ROLE_SLUG_RE.fullmatch(role_raw) else "unknown"
+        phase_raw = item.get("phase")
+        phase = phase_raw if phase_raw in _TREE_PHASES else "unknown"
+        steps = _safe_display_step(item.get("steps"), default="0")
+        stop = f" ({_safe_display_stop_reason(item['stop_reason'])})" if item.get("stop_reason") else ""
+        goal = _safe_display_body_text(item.get("goal"), limit=60)
         lines.append(f"{indent}• {agent_id} [{role}] — {phase}{stop} · шагов: {steps}" + (f" · {goal}" if goal else ""))
-    return "\n".join(lines)
+    return "\n".join(lines) if lines else "Субагентов пока нет."
 
 
 class SwarmdeckClient(Protocol):
