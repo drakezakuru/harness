@@ -14,7 +14,7 @@ from sqwidix.model import ModelError
 from sqwidix.progress_heartbeat import Heartbeat
 from sqwidix.project import session_state
 from sqwidix.tui import ProgressDeduplicator, format_progress_state, format_step_line
-from sqwidix.tui.chat_repl import read_session_records_with_skips
+from sqwidix.tui.chat_repl import export_session_markdown, read_session_records, read_session_records_with_skips
 
 
 def test_u1_u8_run_model_error_and_offline_simulated(cfg, capsys):
@@ -123,6 +123,145 @@ def test_u7_read_session_records_skips_corrupt_and_truncated_lines(tmp_path: Pat
     records, skipped = read_session_records_with_skips(base, "s-corrupt")
     assert len(records) == 2
     assert skipped == 3
+
+
+def _private_session_fixture(tmp_path: Path, sid: str, raw: bytes) -> tuple[Path, Path]:
+    import os
+
+    root = tmp_path / f"private-{sid}"
+    root.mkdir(mode=0o700)
+    os.chmod(root, 0o700)
+    sessions = root / "sessions"
+    sessions.mkdir(mode=0o700)
+    os.chmod(sessions, 0o700)
+    sdir = sessions / sid
+    sdir.mkdir(mode=0o700)
+    os.chmod(sdir, 0o700)
+    journal = sdir / "session.jsonl"
+    journal.write_bytes(raw)
+    os.chmod(journal, 0o600)
+    return root, sessions
+
+
+def _private_cli_config(root: Path, sessions: Path) -> Path:
+    import os
+
+    workspace = root / "workspace"
+    workspace.mkdir(mode=0o700)
+    os.chmod(workspace, 0o700)
+    home = root / "home"
+    home.mkdir(mode=0o700)
+    os.chmod(home, 0o700)
+    cfg = root / "local.toml"
+    cfg.write_text(
+        f'[workspace]\nroot = "{workspace}"\n[session]\ndir = "{sessions}"\n',
+        encoding="utf-8",
+    )
+    os.chmod(cfg, 0o600)
+    return cfg
+
+
+def test_u10_export_session_markdown_surfaces_exact_skipped_count_without_leaks(
+    tmp_path: Path, capsys, monkeypatch
+):
+    import hashlib
+
+    sid = "s-corrupt"
+    secret = "sk-" + "abcdefghijklmnopqrstuvwxyz123456"
+    raw = (
+        b'{"kind":"start","task":"benign task for diagnostics","agent":"root"}\n'
+        b"\n"
+        b"   \n"
+        b'["not","a","dict"]\n'
+        b'{"kind":"report","summary":"unterminated torn ' + secret.encode("ascii") + b'\n'
+        b'{"kind":"report","truncated":\n'
+        b"17\n"
+        b"\xff\xfe\n"
+        b'{"agent":"root","step":1,"action":"read","note":"Authorization: Basic dXNlcjpzZWNyZXQ=","label":"\xd0\xb4\xd0\xb0"}\n'
+        b'{"kind":"report","stop_reason":"finish","summary":"valid report ' + secret.encode("ascii") + b'","steps":2,"usd":0.0}\n'
+        b"\n"
+    )
+    root, sessions = _private_session_fixture(tmp_path, sid, raw)
+    journal = sessions / sid / "session.jsonl"
+    before_digest = hashlib.sha256(journal.read_bytes()).hexdigest()
+
+    records, skipped = read_session_records_with_skips(sessions, sid)
+    assert len(records) == 3
+    assert skipped == 5  # non-dict array/scalar, broken/truncated JSON, invalid UTF-8
+    assert read_session_records(sessions, sid) == records
+
+    md = export_session_markdown(sessions, sid)
+    after_helper_digest = hashlib.sha256(journal.read_bytes()).hexdigest()
+    assert after_helper_digest == before_digest
+
+    assert "## Предупреждения" in md
+    assert "- Пропущено повреждённых строк: 5" in md
+    assert md.index("## Предупреждения") < md.index("## Дерево агентов") < md.index("## Ход выполнения")
+    assert "старт задачи: benign task for diagnostics" in md
+    assert "шаг 1  read" in md
+    assert "отчёт (finish): valid report [секрет вырезан] [шагов=2, usd=0.0000]" in md
+    assert "[секрет вырезан]" in md
+    assert secret not in md
+    assert "dXNlcjpzZWNyZXQ=" not in md
+    assert '["not","a","dict"]' not in md
+    assert "unterminated torn" not in md
+    assert '"truncated":' not in md
+    assert "\ufffd" not in md
+    assert str(tmp_path) not in md and str(sessions) not in md and str(root) not in md
+
+    home = root / "home"
+    for var in ("HOME", "XDG_CONFIG_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"):
+        monkeypatch.setenv(var, str(home))
+    cfg = _private_cli_config(root, sessions)
+    rc = cli_main(["sessions", "export", sid, "--config", str(cfg)])
+    out = capsys.readouterr().out
+    after_cli_digest = hashlib.sha256(journal.read_bytes()).hexdigest()
+    assert rc == 0
+    assert out == md
+    assert "- Пропущено повреждённых строк: 5" in out
+    assert secret not in out and "dXNlcjpzZWNyZXQ=" not in out
+    assert str(tmp_path) not in out
+    assert after_cli_digest == before_digest
+    assert (journal.stat().st_mode & 0o777) == 0o600
+
+
+def test_u10_export_session_markdown_zero_skips_keeps_default_shape(tmp_path: Path):
+    import hashlib
+
+    sid = "s-clean"
+    raw = (
+        b'{"kind":"start","task":"clean task","agent":"root"}\n'
+        b"\n"
+        b"   \n"
+        b'{"kind":"report","stop_reason":"finish","summary":"all good","steps":2,"usd":0.0}\n'
+        b"\n"
+    )
+    _, sessions = _private_session_fixture(tmp_path, sid, raw)
+    journal = sessions / sid / "session.jsonl"
+    before_digest = hashlib.sha256(journal.read_bytes()).hexdigest()
+    records, skipped = read_session_records_with_skips(sessions, sid)
+    assert len(records) == 2
+    assert skipped == 0  # blank/whitespace rows are ignored, not counted as corrupt
+
+    md = export_session_markdown(sessions, sid)
+    expected = (
+        f"# Отчёт сессии `{sid}`\n"
+        "\n"
+        "## Дерево агентов\n"
+        "\n"
+        "```\n"
+        "• root [unknown] — unknown · шагов: 0\n"
+        "```\n"
+        "\n"
+        "## Ход выполнения\n"
+        "\n"
+        "- старт задачи: clean task\n"
+        "- отчёт (finish): all good [шагов=2, usd=0.0000]\n"
+    )
+    assert md == expected
+    assert "## Предупреждения" not in md
+    assert "Пропущено" not in md
+    assert hashlib.sha256(journal.read_bytes()).hexdigest() == before_digest
 
 
 def test_p2_5_progress_states_and_deduplication():
