@@ -51,6 +51,7 @@ from .nextgen_work import (
     AttemptStatus,
     OutboxDelivery,
     Phase,
+    ProcessIdentity,
     ReviewTransmission,
     ReviewVerdict,
     TaskRecord,
@@ -94,7 +95,6 @@ _STABLE_FAILURE_CODES = frozenset({
 })
 _DETERMINISTIC_NONPASS_CODES = frozenset({"review.rejected"})
 _EXPIRED_NONPASS_REASON = "generation_deadline_expired"
-_CANDIDATE_UNADMITTED_REASON = "recovery.candidate_unadmitted"
 _MAX_DATABASE_BYTES = 64 * 1024 * 1024
 _MAX_RECORDS = 256
 _MAX_EVIDENCE_FILES = 256
@@ -293,10 +293,44 @@ def _read_main_state(state: Path, composition: ProviderComposition, binding: Roo
         if outbox is not None and (outbox.task_id != task.task_id or attempt is None
                                    or outbox.attempt_id != attempt.attempt_id):
             _fail("provider:state_lineage")
+        registered: list[tuple[ProcessIdentity, str, str]] = []
+        if attempt is not None:
+            process_rows = conn.execute(
+                "SELECT identity_json,component,correlation_id FROM component_processes "
+                "WHERE attempt_id=? ORDER BY rowid LIMIT 257", (attempt.attempt_id,),
+            ).fetchall()
+            if len(process_rows) > _MAX_RECORDS:
+                _fail("provider:inspection_bounds")
+            for proc_row in process_rows:
+                try:
+                    identity = ProcessIdentity.from_dict(
+                        _object(proc_row["identity_json"], "provider:state_lineage"))
+                except ProviderInspectionError:
+                    raise
+                except (WorkError, ValueError, TypeError, KeyError) as exc:
+                    raise ProviderInspectionError("provider:state_lineage") from exc
+                if not isinstance(proc_row["component"], str) \
+                        or not isinstance(proc_row["correlation_id"], str):
+                    _fail("provider:state_lineage")
+                registered.append((identity, proc_row["component"], proc_row["correlation_id"]))
         return {
             "program_status": program["status"], "task": task, "attempt": attempt,
             "attempt_row": None if not rows else dict(rows[0]), "outbox": outbox,
+            "registered_processes": registered,
         }
+
+
+def _schema_versions_exact(value: Any) -> bool:
+    """Every stored ``schema_version`` must be a real integer, never a bool."""
+    if isinstance(value, dict):
+        for key, item in value.items():
+            if key == "schema_version" and type(item) is not int:
+                return False
+            if not _schema_versions_exact(item):
+                return False
+    elif isinstance(value, list):
+        return all(_schema_versions_exact(item) for item in value)
+    return True
 
 
 def _read_records(state: Path, attempt: AttemptRecord | None) -> list[dict[str, Any]]:
@@ -325,12 +359,17 @@ def _read_records(state: Path, attempt: AttemptRecord | None) -> list[dict[str, 
             if canonical_json(value) != raw:
                 _fail("provider:composition_lineage")
             if set(value) != {"schema_version", "lease", "kind", "record"} \
+                    or type(value["schema_version"]) is not int \
                     or value["schema_version"] != COMPOSITION_VERSION or value["kind"] != row["kind"] \
                     or row["kind"] not in {"claimed", "process", "candidate", "review_reserved",
-                                           "reviewed", "nonpass", "interrupted"}:
+                                           "reviewed", "nonpass", "interrupted"} \
+                    or not _schema_versions_exact(value):
                 _fail("provider:composition_lineage")
             lease_value = value["lease"]
-            lease = AttemptLease(**lease_value)
+            try:
+                lease = AttemptLease(**lease_value)
+            except (WorkError, ValueError, TypeError) as exc:
+                raise ProviderInspectionError("provider:composition_lineage") from exc
             if attempt is None or (lease.task_id, lease.attempt_id) != (attempt.task_id, attempt.attempt_id) \
                     or row["attempt_id"] != attempt.attempt_id:
                 _fail("provider:composition_lineage")
@@ -375,7 +414,10 @@ def _typed_records(records: list[dict[str, Any]], task: TaskRecord,
                 _fail("provider:composition_lineage")
             candidates.append(execution)
         elif kind == "reviewed":
-            reviews.append(GenerationReview.from_dict(raw))
+            try:
+                reviews.append(GenerationReview.from_dict(raw))
+            except (WorkError, ValueError, TypeError) as exc:
+                raise ProviderInspectionError("provider:composition_lineage") from exc
         elif kind == "nonpass":
             try:
                 nonpass = GenerationNonpass.from_dict(raw)
@@ -386,11 +428,16 @@ def _typed_records(records: list[dict[str, Any]], task: TaskRecord,
                     or (item["lease"].run_id, item["lease"].run_epoch, item["lease"].attempt_id,
                         item["lease"].epoch, item["lease"].task_id) != (
                         attempt.run_id, attempt.run_epoch, attempt.attempt_id,
-                        attempt.lease_epoch, attempt.task_id):
+                        attempt.lease_epoch, attempt.task_id) \
+                    or nonpass.reason == _EXPIRED_NONPASS_REASON \
+                    and item["lease"].task_revision != attempt.task_revision:
                 _fail("provider:composition_lineage")
             nonpasses.append(nonpass)
         elif kind == "review_reserved":
-            reservations.append(ReviewStepReservation.from_dict(raw))
+            try:
+                reservations.append(ReviewStepReservation.from_dict(raw))
+            except (WorkError, ValueError, TypeError) as exc:
+                raise ProviderInspectionError("provider:composition_lineage") from exc
         elif kind == "process":
             try:
                 if set(raw) == set(ComponentObservation.__dataclass_fields__):
@@ -627,6 +674,24 @@ def _failed_builder_receipt(
     return receipt
 
 
+def _require_expired_parent(state: dict[str, Any], attempt: AttemptRecord,
+                            task: TaskRecord) -> None:
+    """Require the exact durable blocked parent for a reserved expiry repair."""
+    attempt_row = state.get("attempt_row")
+    outbox = state.get("outbox")
+    if (task.status is not TaskStatus.BLOCKED
+            or task.reason != "attempt.budget_exhausted"
+            or task.active_attempt_id is not None or task.lease_epoch != 0
+            or task.wait_kind is not WaitKind.NONE or task.candidate_digest is not None
+            or (task.run_id, task.run_epoch) != (attempt.run_id, attempt.run_epoch)
+            or attempt.status is not AttemptStatus.BLOCKED
+            or attempt.result_json is not None or attempt.review_json is not None
+            or type(attempt_row) is not dict or attempt_row.get("pending_json") is not None
+            or type(attempt_row.get("active")) is not int or attempt_row.get("active") != 0
+            or outbox is not None):
+        _fail("provider:composition_lineage")
+
+
 def _validate_expired_candidate_ready(
     state: dict[str, Any], nonpass: GenerationNonpass, result: dict[str, Any], root: Path,
     attempt: AttemptRecord, task: TaskRecord, composition: ProviderComposition,
@@ -642,23 +707,13 @@ def _validate_expired_candidate_ready(
     request = "gen-" + attempt.attempt_id
     expected = root / "executor" / request / "results" / (request + ".json")
     if nonpass.status != "unknown" or nonpass.reason != _EXPIRED_NONPASS_REASON \
-            or Path(nonpass.result_path) != expected \
+            or nonpass.result_path != str(expected) \
             or result.get("execution_result_path") != str(expected):
         _fail("provider:composition_lineage")
     # A candidate_ready result may be read back only as the exact reserved
     # expired terminal cleanup snapshot; an early/surviving review or a
     # tampered parent binding is a lineage conflict, not pending evidence.
-    attempt_row = state.get("attempt_row")
-    outbox = state.get("outbox")
-    if (task.status is not TaskStatus.BLOCKED
-            or task.reason != "attempt.budget_exhausted"
-            or task.active_attempt_id is not None or task.lease_epoch != 0
-            or task.wait_kind is not WaitKind.NONE or task.candidate_digest is not None
-            or attempt.status is not AttemptStatus.BLOCKED
-            or attempt.result_json is not None or attempt.review_json is not None
-            or type(attempt_row) is not dict or attempt_row.get("pending_json") is not None
-            or attempt_row.get("active") != 0 or outbox is not None):
-        _fail("provider:composition_lineage")
+    _require_expired_parent(state, attempt, task)
     candidate_sha = result.get("candidate_sha")
     if not isinstance(candidate_sha, str) or re.fullmatch(r"[0-9a-f]{40}", candidate_sha) is None:
         _fail("provider:composition_lineage")
@@ -736,11 +791,21 @@ def _validate_expired_candidate_ready(
             or evidence.waiter_observed_exit is not True or evidence.group_reaped is not True \
             or evidence.candidate_sha != task.intent.parent_base_sha:
         _fail("provider:composition_lineage")
-    if process_evidence and list(process_evidence) != [builder]:
+    registered = state.get("registered_processes")
+    if type(registered) is not list:
         _fail("provider:composition_lineage")
-    if len(observations) > 1 or any(
-            type(item) is not ComponentObservation or item != observation
-            for item in observations):
+    matching = [item for item in registered
+                if type(item) is tuple and len(item) == 3
+                and item[1] == "builder"
+                and item[2] == "generation:" + attempt.attempt_id]
+    if len(matching) != 1 or type(matching[0][0]) is not ProcessIdentity \
+            or matching[0][0] != observation.identity:
+        _fail("provider:composition_lineage")
+    if len(process_evidence) != 1 or type(process_evidence[0]) is not ComponentEvidence \
+            or process_evidence[0] != builder:
+        _fail("provider:composition_lineage")
+    if len(observations) != 1 or type(observations[0]) is not ComponentObservation \
+            or observations[0] != observation:
         _fail("provider:composition_lineage")
 
 
@@ -751,13 +816,21 @@ def _validate_nonpass_result(
 ) -> bool:
     """Validate an optional sealed nonpass result; return True only on the
     exact reserved unknown expired candidate_ready cleanup snapshot."""
-    if nonpass.reason == _EXPIRED_NONPASS_REASON and nonpass.status != "unknown":
-        _fail("provider:composition_lineage")
-    if not nonpass.result_path:
+    if nonpass.reason == _EXPIRED_NONPASS_REASON:
+        if nonpass.status != "unknown":
+            _fail("provider:composition_lineage")
+        _require_expired_parent(state, attempt, task)
+        if not nonpass.result_path:
+            if nonpass.processes or process_evidence or observations:
+                _fail("provider:composition_lineage")
+            return False
+        if not nonpass.processes:
+            _fail("provider:composition_lineage")
+    elif not nonpass.result_path:
         return False
     request = "gen-" + attempt.attempt_id
     expected = root / "executor" / request / "results" / (request + ".json")
-    if Path(nonpass.result_path) != expected:
+    if nonpass.result_path != str(expected):
         _fail("provider:composition_lineage")
     try:
         raw, _digest, _info = read_composition_file(root, expected.relative_to(root))
@@ -1057,6 +1130,7 @@ def _candidate_pending_binding(
     task: TaskRecord = state["task"]
     attempt: AttemptRecord | None = state["attempt"]
     outbox: OutboxDelivery | None = state["outbox"]
+    attempt_row = state.get("attempt_row")
     if attempt is None:
         _fail("provider:composition_lineage")
     candidate = execution.candidate
@@ -1084,7 +1158,8 @@ def _candidate_pending_binding(
                 or task.candidate_digest != candidate.candidate_digest
                 or attempt.status is not AttemptStatus.WHOLE_BODY_REVIEW
                 or attempt.phase is not Phase.WHOLE_BODY_REVIEW
-                or attempt.result_json is not None):
+                or attempt.result_json is not None
+                or (task.run_id is None) != (task.run_epoch is None)):
             _fail("provider:composition_lineage")
         if attempt.review_json is not None:
             payload = _object(attempt.review_json, "provider:composition_lineage")
@@ -1098,12 +1173,27 @@ def _candidate_pending_binding(
                     attempt.attempt_id, candidate.candidate_digest) \
                     or transmission.lease_epoch != attempt.lease_epoch:
                 _fail("provider:composition_lineage")
+            expected_correlation = digest_json({
+                "attempt": transmission.attempt_id,
+                "run": transmission.run_id,
+                "epoch": transmission.lease_epoch,
+                "task": task.task_id,
+            })
+            if transmission.correlation_id != expected_correlation:
+                _fail("provider:composition_lineage")
+            allowed_runs = {(attempt.run_id, attempt.run_epoch)}
+            if task.run_id is not None:
+                allowed_runs.add((task.run_id, task.run_epoch))
+            if (transmission.run_id, transmission.run_epoch) not in allowed_runs:
+                _fail("provider:composition_lineage")
         return True
     if (task.status is TaskStatus.BLOCKED and attempt.status is AttemptStatus.BLOCKED
             and task.active_attempt_id is None and task.lease_epoch == 0
             and task.candidate_digest is None and task.wait_kind is WaitKind.NONE
-            and task.reason in {_CANDIDATE_UNADMITTED_REASON, "attempt.budget_exhausted"}
-            and attempt.result_json is None and attempt.review_json is None):
+            and attempt.result_json is None and attempt.review_json is None
+            and type(attempt_row) is dict and attempt_row.get("pending_json") is None):
+        if task.reason == _EXPIRED_NONPASS_REASON:
+            _fail("provider:composition_lineage")
         return False
     if (task.status is TaskStatus.RUNNING and task.active_attempt_id == attempt.attempt_id
             and task.lease_epoch == attempt.lease_epoch and task.lease_epoch > 0
