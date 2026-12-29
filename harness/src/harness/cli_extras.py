@@ -13,12 +13,21 @@ from ._cycle_entry import add_cycle_parser, add_diagnostics_parser, run_artifact
 from .cli_plugins import CliContext, CliPlugin
 from .cli_presets import presets_plugin
 from .config import CYCLE_PROFILES, Config, ConfigError
-from .exit_codes import EXIT_INTERRUPTED, EXIT_OK, EXIT_USAGE
-from .project import resolve_config, session_state, session_views
+from .exit_codes import EXIT_INTERRUPTED, EXIT_OK, EXIT_UNAVAILABLE, EXIT_USAGE
+from .project import resolve_config
 from .safety import contains_secret
 from .secret_paths import is_secret_path, is_vcs_or_config_path
 from .session import SessionError
-from .tui.chat_repl import export_session_markdown
+from .session_export_guard import (
+    SessionExportGuardError,
+    SourceChangedDuringRead,
+    check_export_output,
+    read_session_for_review,
+    safe_write_export_text,
+    select_newest_private_session,
+    validate_session_id,
+)
+from .tui.chat_sessions import render_session_markdown
 
 
 def _add_cycle_profile_option(parser: argparse.ArgumentParser) -> None:
@@ -110,34 +119,68 @@ def _handle_review(args: argparse.Namespace, ctx: CliContext) -> int:
         return EXIT_USAGE
     env = ctx.make_env(cfg)
     base = Path(cfg.session.dir)
+    output = args.output
+
+    def _guard_fail(exc: SessionExportGuardError) -> int:
+        env.err(f"ошибка сессии: {exc}")
+        code = EXIT_UNAVAILABLE if getattr(exc, "reason", "") == "directory" else EXIT_USAGE
+        if args.json:
+            ctx.emit({"type": "error", "message": str(exc), "exit_code": code}, env.stdout)
+        return code
+
     try:
         sid = args.session_id
+        if sid is not None:
+            validate_session_id(sid)
+        if output:
+            check_export_output(
+                output,
+                protected_session=(base, sid) if sid is not None else None,
+                create_parents=True,
+            )
         if sid is None:
-            views = session_views(base)
-            newest = views[-1] if views else None
-            if newest is None:
-                env.err(f"нет сессий для отчёта в {base}; сначала `harness run`")
+            sid = select_newest_private_session(base)
+            if sid is None:
+                env.err("нет сессий для отчёта; сначала `harness run`")
                 if args.json:
                     ctx.emit({"type": "error", "message": "no_sessions", "exit_code": EXIT_USAGE}, env.stdout)
                 return EXIT_USAGE
-            sid = newest["session_id"]
-        state = session_state(base, sid)
-        markdown = export_session_markdown(base, sid)
-    except SessionError as exc:
-        env.err(f"ошибка сессии: {exc}")
-        if args.json:
-            ctx.emit({"type": "error", "message": str(exc), "exit_code": EXIT_USAGE}, env.stdout)
-        return EXIT_USAGE
-    if args.output:
-        Path(args.output).write_text(markdown, encoding="utf-8")
+            if output:
+                check_export_output(output, protected_session=(base, sid), create_parents=True)
+        read = read_session_for_review(base, sid)
+        if read.journal.changed_during_read:
+            raise SourceChangedDuringRead()
+        markdown = render_session_markdown(sid, read.journal.records, read.journal.skipped_lines)
+    except SessionExportGuardError as exc:
+        return _guard_fail(exc)
+    if output:
+        try:
+            protected_files = [
+                (read.journal.source_identity.st_dev, read.journal.source_identity.st_ino),
+            ]
+            if read.checkpoint_identity is not None:
+                protected_files.append((read.checkpoint_identity.st_dev, read.checkpoint_identity.st_ino))
+            safe_write_export_text(
+                output,
+                markdown,
+                protected_session=(base, sid),
+                protected_dir_identity=(
+                    read.journal.session_dir_identity.st_dev,
+                    read.journal.session_dir_identity.st_ino,
+                ),
+                protected_file_identities=protected_files,
+                create_parents=True,
+            )
+        except SessionExportGuardError as exc:
+            return _guard_fail(exc)
     if args.json:
-        payload = {"type": "review", "session_id": sid, "state": state, "report": markdown}
-        if args.output:
-            payload["output"] = str(args.output)
+        payload = {"type": "review", "session_id": sid, "state": read.state, "report": markdown}
+        if output:
+            payload["output"] = str(output)
         ctx.emit(payload, env.stdout)
         return EXIT_OK
-    if args.output:
-        env.out(f"отчёт сохранён в {args.output}")
+    if output:
+        env.out(f"отчёт сохранён в {output}")
     else:
         env.stdout.write(markdown if markdown.endswith("\n") else markdown + "\n")
         env.stdout.flush()
