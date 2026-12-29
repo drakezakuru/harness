@@ -294,6 +294,9 @@ _CANVAS_TRACE_SCRIPT = r"""
     if (frame) frame.unsupported.push(String(code));
   }
 
+  let instrumentationIncomplete = false;
+  const attributeOwners = new WeakMap();
+
   function makeState(canvas, ctx) {
     const st = {
       canvas, ctx, matrix: matrixIdentity(), stack: [],
@@ -314,13 +317,15 @@ _CANVAS_TRACE_SCRIPT = r"""
         const st = makeState(this, ctx);
         ctx.__sqwidixTrace = st;
         this.__sqwidixTrace = st;
+        try { if (this.attributes) attributeOwners.set(this.attributes, this); } catch (e) {}
       }
     }
     return ctx;
   };
 
   // Native Canvas2D state reset semantics: assigning width/height (including
-  // canvas.width = canvas.width) or setting/removing width/height attributes
+  // canvas.width = canvas.width), setting/removing width/height attributes via
+  // any native DOM alias (Element/NamedNodeMap/Attr value/nodeValue/textContent)
   // resets the native context state. Mirror that reset into the shadow state
   // and record explicit unsupported evidence; frozen shadow geometry must not
   // silently survive a native reset as if it were measured actor movement.
@@ -344,64 +349,244 @@ _CANVAS_TRACE_SCRIPT = r"""
     if (colon >= 0) text = text.slice(colon + 1);
     return text === "width" || text === "height";
   }
-  for (const prop of ["width", "height"]) {
-    const desc = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, prop);
-    if (desc && typeof desc.get === "function" && typeof desc.set === "function") {
-      Object.defineProperty(HTMLCanvasElement.prototype, prop, {
-        configurable: true,
-        enumerable: desc.enumerable,
-        get: function() { return desc.get.call(this); },
-        set: function(value) {
-          markCanvasStateReset(this, prop);
-          return desc.set.call(this, value);
-        },
-      });
+  function attrLocalName(attr) {
+    try { return String(attr && (attr.localName || attr.name) || ""); } catch (e) { return ""; }
+  }
+  function attrOwnerCanvas(attr) {
+    let owner = null;
+    try { owner = attr && attr.ownerElement ? attr.ownerElement : null; } catch (e) { owner = null; }
+    return owner && owner.__sqwidixTrace ? owner : null;
+  }
+  function markCanvasForAttr(canvas, attr, source) {
+    if (canvas && canvas.__sqwidixTrace && isCanvasSizeAttribute(attrLocalName(attr))) {
+      markCanvasStateReset(canvas, source);
     }
   }
-  const origSetAttribute = HTMLCanvasElement.prototype.setAttribute;
-  if (typeof origSetAttribute === "function") {
-    HTMLCanvasElement.prototype.setAttribute = function(name, value) {
-      if (isCanvasSizeAttribute(name)) markCanvasStateReset(this, "setAttribute");
-      return origSetAttribute.apply(this, arguments);
-    };
+  function defineWrappedAccessor(proto, prop, source) {
+    const desc = Object.getOwnPropertyDescriptor(proto, prop);
+    if (!desc) return false;
+    if (!desc.configurable) { instrumentationIncomplete = true; return false; }
+    if (typeof desc.get !== "function" || typeof desc.set !== "function") {
+      instrumentationIncomplete = true;
+      return false;
+    }
+    Object.defineProperty(proto, prop, {
+      configurable: desc.configurable,
+      enumerable: desc.enumerable,
+      get: function() { return desc.get.call(this); },
+      set: function(value) {
+        let owner = null;
+        let name = "";
+        let isAttr = false;
+        try { isAttr = !!(this && this.nodeType === 2); } catch (e) { isAttr = false; }
+        if (isAttr) {
+          owner = attrOwnerCanvas(this);
+          name = attrLocalName(this);
+        }
+        const result = desc.set.call(this, value);
+        if (owner && owner.__sqwidixTrace && isCanvasSizeAttribute(name)) {
+          markCanvasStateReset(owner, source);
+        }
+        return result;
+      },
+    });
+    return true;
   }
-  const origSetAttributeNS = HTMLCanvasElement.prototype.setAttributeNS;
-  if (typeof origSetAttributeNS === "function") {
-    HTMLCanvasElement.prototype.setAttributeNS = function(namespace, name, value) {
-      if (isCanvasSizeAttribute(name)) markCanvasStateReset(this, "setAttributeNS");
-      return origSetAttributeNS.apply(this, arguments);
-    };
+  function wrapMethod(proto, name, wrapperFactory) {
+    let desc = Object.getOwnPropertyDescriptor(proto, name);
+    let orig = null;
+    if (desc) {
+      if (typeof desc.value !== "function") {
+        instrumentationIncomplete = true;
+        return;
+      }
+      orig = desc.value;
+    } else {
+      try { orig = proto[name]; } catch (e) { orig = null; }
+      if (typeof orig !== "function") return; // native API absent in this engine
+    }
+    const wrapped = wrapperFactory(orig);
+    try {
+      if (!desc || desc.writable) {
+        Object.defineProperty(proto, name, {
+          configurable: desc ? desc.configurable : true,
+          enumerable: desc ? desc.enumerable : false,
+          writable: true,
+          value: wrapped,
+        });
+      } else if (desc.configurable) {
+        Object.defineProperty(proto, name, {
+          configurable: true,
+          enumerable: desc.enumerable,
+          writable: true,
+          value: wrapped,
+        });
+      } else {
+        instrumentationIncomplete = true;
+      }
+    } catch (e) {
+      instrumentationIncomplete = true;
+    }
   }
-  const origRemoveAttribute = HTMLCanvasElement.prototype.removeAttribute;
-  if (typeof origRemoveAttribute === "function") {
-    HTMLCanvasElement.prototype.removeAttribute = function(name) {
-      if (isCanvasSizeAttribute(name)) markCanvasStateReset(this, "removeAttribute");
-      return origRemoveAttribute.apply(this, arguments);
-    };
+
+  // HTMLCanvasElement width/height property setters preserve native getter/
+  // setter receiver and value conversion while marking tracked resets. Sizing
+  // before getContext (no trace state) remains valid.
+  for (const prop of ["width", "height"]) {
+    const desc = Object.getOwnPropertyDescriptor(HTMLCanvasElement.prototype, prop);
+    if (!desc || typeof desc.get !== "function" || typeof desc.set !== "function" || !desc.configurable) {
+      instrumentationIncomplete = true;
+      continue;
+    }
+    Object.defineProperty(HTMLCanvasElement.prototype, prop, {
+      configurable: desc.configurable,
+      enumerable: desc.enumerable,
+      get: function() { return desc.get.call(this); },
+      set: function(value) {
+        const result = desc.set.call(this, value);
+        if (this && this.__sqwidixTrace) markCanvasStateReset(this, prop);
+        return result;
+      },
+    });
   }
-  const origRemoveAttributeNS = HTMLCanvasElement.prototype.removeAttributeNS;
-  if (typeof origRemoveAttributeNS === "function") {
-    HTMLCanvasElement.prototype.removeAttributeNS = function(namespace, localName) {
-      if (isCanvasSizeAttribute(localName)) markCanvasStateReset(this, "removeAttributeNS");
-      return origRemoveAttributeNS.apply(this, arguments);
+
+  // Wrap Element.prototype mutations so direct native aliases and subclass
+  // calls (including Element.prototype.setAttribute.call(canvas, ...)) share
+  // one receiver-preserving path.
+  wrapMethod(Element.prototype, "setAttribute", function(orig) {
+    return function(name, value) {
+      const result = orig.apply(this, arguments);
+      if (this && this.__sqwidixTrace && isCanvasSizeAttribute(name)) {
+        markCanvasStateReset(this, "Element.setAttribute");
+      }
+      return result;
     };
+  });
+  wrapMethod(Element.prototype, "setAttributeNS", function(orig) {
+    return function(namespace, name) {
+      const result = orig.apply(this, arguments);
+      if (this && this.__sqwidixTrace && isCanvasSizeAttribute(name)) {
+        markCanvasStateReset(this, "Element.setAttributeNS");
+      }
+      return result;
+    };
+  });
+  wrapMethod(Element.prototype, "removeAttribute", function(orig) {
+    return function(name) {
+      let had = false;
+      try { had = this.hasAttribute(name); } catch (e) { had = false; }
+      const result = orig.apply(this, arguments);
+      if (had && this && this.__sqwidixTrace && isCanvasSizeAttribute(name)) {
+        markCanvasStateReset(this, "Element.removeAttribute");
+      }
+      return result;
+    };
+  });
+  wrapMethod(Element.prototype, "removeAttributeNS", function(orig) {
+    return function(namespace, localName) {
+      let had = false;
+      try { had = this.hasAttributeNS(namespace, localName); } catch (e) { had = false; }
+      const result = orig.apply(this, arguments);
+      if (had && this && this.__sqwidixTrace && isCanvasSizeAttribute(localName)) {
+        markCanvasStateReset(this, "Element.removeAttributeNS");
+      }
+      return result;
+    };
+  });
+  wrapMethod(Element.prototype, "toggleAttribute", function(orig) {
+    return function(name) {
+      const result = orig.apply(this, arguments);
+      if (this && this.__sqwidixTrace && isCanvasSizeAttribute(name)) {
+        markCanvasStateReset(this, "Element.toggleAttribute");
+      }
+      return result;
+    };
+  });
+  wrapMethod(Element.prototype, "setAttributeNode", function(orig) {
+    return function(node) {
+      const result = orig.apply(this, arguments);
+      if (this && this.__sqwidixTrace) markCanvasForAttr(this, node, "Element.setAttributeNode");
+      return result;
+    };
+  });
+  wrapMethod(Element.prototype, "setAttributeNodeNS", function(orig) {
+    return function(node) {
+      const result = orig.apply(this, arguments);
+      if (this && this.__sqwidixTrace) markCanvasForAttr(this, node, "Element.setAttributeNodeNS");
+      return result;
+    };
+  });
+  wrapMethod(Element.prototype, "removeAttributeNode", function(orig) {
+    return function(node) {
+      const result = orig.apply(this, arguments);
+      if (this && this.__sqwidixTrace) markCanvasForAttr(this, node, "Element.removeAttributeNode");
+      return result;
+    };
+  });
+
+  // NamedNodeMap mutations: associate each map with its traced canvas at
+  // getContext time (Chromium NameNodeMap does not expose ownerElement), and
+  // also use actual Attr ownership after native application.
+  wrapMethod(NamedNodeMap.prototype, "setNamedItem", function(orig) {
+    return function(node) {
+      const result = orig.apply(this, arguments);
+      const canvas = (attributeOwners.get(this) || attrOwnerCanvas(node) || (result && result.ownerElement) || null);
+      if (canvas && canvas.__sqwidixTrace) markCanvasForAttr(canvas, node, "NamedNodeMap.setNamedItem");
+      return result;
+    };
+  });
+  wrapMethod(NamedNodeMap.prototype, "setNamedItemNS", function(orig) {
+    return function(node) {
+      const result = orig.apply(this, arguments);
+      const canvas = (attributeOwners.get(this) || attrOwnerCanvas(node) || (result && result.ownerElement) || null);
+      if (canvas && canvas.__sqwidixTrace) markCanvasForAttr(canvas, node, "NamedNodeMap.setNamedItemNS");
+      return result;
+    };
+  });
+  wrapMethod(NamedNodeMap.prototype, "removeNamedItem", function(orig) {
+    return function(name) {
+      let existing = null;
+      try { existing = this.getNamedItem(name); } catch (e) { existing = null; }
+      const result = orig.apply(this, arguments);
+      const canvas = (existing && attrOwnerCanvas(existing)) || attributeOwners.get(this) || null;
+      if (canvas && canvas.__sqwidixTrace && isCanvasSizeAttribute(name)) {
+        markCanvasStateReset(canvas, "NamedNodeMap.removeNamedItem");
+      }
+      return result;
+    };
+  });
+  wrapMethod(NamedNodeMap.prototype, "removeNamedItemNS", function(orig) {
+    return function(namespace, localName) {
+      let existing = null;
+      try { existing = this.getNamedItemNS(namespace, localName); } catch (e) { existing = null; }
+      const result = orig.apply(this, arguments);
+      const canvas = (existing && attrOwnerCanvas(existing)) || attributeOwners.get(this) || null;
+      if (canvas && canvas.__sqwidixTrace && isCanvasSizeAttribute(localName)) {
+        markCanvasStateReset(canvas, "NamedNodeMap.removeNamedItemNS");
+      }
+      return result;
+    };
+  });
+
+  // Attr mutation aliases: value, nodeValue and textContent. Only attributes
+  // actually owned by a traced canvas with normalized width/height names are
+  // reset-invalidated; detached attributes and pre-getContext sizing are
+  // untouched.
+  if (!defineWrappedAccessor(Attr.prototype, "value", "Attr.value")) {
+    instrumentationIncomplete = true;
   }
-  const origToggleAttribute = HTMLCanvasElement.prototype.toggleAttribute;
-  if (typeof origToggleAttribute === "function") {
-    HTMLCanvasElement.prototype.toggleAttribute = function(name) {
-      if (isCanvasSizeAttribute(name)) markCanvasStateReset(this, "toggleAttribute");
-      return origToggleAttribute.apply(this, arguments);
-    };
-  }
-  for (const method of ["setAttributeNode", "setAttributeNodeNS"]) {
-    const origMethod = HTMLCanvasElement.prototype[method];
-    if (typeof origMethod !== "function") continue;
-    HTMLCanvasElement.prototype[method] = function(node) {
-      let name = "";
-      try { name = node && (node.localName || node.name) ? (node.localName || node.name) : ""; } catch (e) { name = ""; }
-      if (isCanvasSizeAttribute(name)) markCanvasStateReset(this, method);
-      return origMethod.apply(this, arguments);
-    };
+  defineWrappedAccessor(Node.prototype, "nodeValue", "Node.nodeValue");
+  defineWrappedAccessor(Node.prototype, "textContent", "Node.textContent");
+  // Attr-specific own nodeValue/textContent descriptors (some engines) are
+  // wrapped too when present, without double marking on native call paths.
+  for (const prop of ["nodeValue", "textContent"]) {
+    const desc = Object.getOwnPropertyDescriptor(Attr.prototype, prop);
+    if (!desc) continue;
+    if (!desc.configurable || typeof desc.get !== "function" || typeof desc.set !== "function") {
+      instrumentationIncomplete = true;
+    } else {
+      defineWrappedAccessor(Attr.prototype, prop, "Attr." + prop);
+    }
   }
 
   // rAF wrapping for frame boundaries.
@@ -746,6 +931,9 @@ _CANVAS_TRACE_SCRIPT = r"""
 
   // Read expression used by check_ogre.
   window.__sqwidixReadTrace = function(el) {
+    if (instrumentationIncomplete) {
+      return {available:false, error:"trace_instrumentation_incomplete"};
+    }
     const st = el && el.__sqwidixTrace;
     if (!st) return {available:false, error:"missing_trace"};
     if (!st.framesCompleted && !st.lastFrame) {
