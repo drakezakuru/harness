@@ -570,3 +570,215 @@ def test_cli_summary_stale_replaced_source_still_writes_marked_file_outside_sour
     # Source path itself was not replaced by our output file and remains private.
     assert stat.S_IMODE(journal.stat().st_mode) == 0o600
     assert {p.name for p in fixture["sdir"].iterdir()} == {"session.jsonl"}
+
+
+def test_cli_summary_json_structural_integrity_uri_path_pem_boundaries(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _no_network(monkeypatch)
+    monkeypatch.setattr("sqwidix.session_summary.time.strftime", lambda *_args: "2026-12-29T00:00:00Z")
+    cp = json.dumps({
+        "version": 3, "goal": "g", "finished": False, "stop_reason": "finish",
+        "aborted": False, "abort_effect": "none", "phase": "build", "step": 1,
+        "write_seq": 0, "pending_questions": [], "model_route": "main",
+    }).encode()
+
+    def run_json(root: Path, sid: str, records: list[dict]) -> tuple[dict, bytes, str]:
+        fixture = _fixture(
+            root, monkeypatch, sid=sid,
+            journal=b"".join(json.dumps(r, ensure_ascii=False).encode("utf-8") + b"\n" for r in records),
+            checkpoint=cp,
+        )
+        cfg = str(fixture["cfg"])
+        rc, out, err = _invoke(["sessions", "export", sid, "--summary", "--json", "--config", cfg])
+        assert rc == EXIT_OK and err == ""
+        parsed = json.loads(out)
+        out_file = fixture["root"] / "summary.json"
+        rc_file, stdout_file, err_file = _invoke(
+            ["sessions", "export", sid, "--summary", "--json", "-o", str(out_file), "--config", cfg]
+        )
+        assert rc_file == EXIT_OK and stdout_file == "" and err_file == ""
+        assert stat.S_IMODE(out_file.stat().st_mode) == 0o600
+        file_bytes = out_file.read_bytes()
+        assert file_bytes == out.encode("utf-8")
+        parsed_file = json.loads(file_bytes.decode("utf-8"))
+        assert parsed_file == parsed
+        return parsed, file_bytes, out
+
+    # Exact reviewer URI boundary: fields must remain strings, JSON strict on stdout and -o.
+    uri_payload, uri_bytes, _ = run_json(
+        tmp_path / "uri",
+        "s-uri",
+        [
+            {"kind": "start", "task": "http://", "agent": "root"},
+            {"kind": "report", "summary": "a@b", "agent": "root",
+             "stop_reason": "finish", "partial": False, "aborted": False},
+        ],
+    )
+    assert uri_payload["goal"]["alternate"]["value"] == "http://"
+    assert uri_payload["goal"]["alternate"]["reason"] is None
+    assert uri_payload["state"]["last_report"]["summary"]["value"] == "a@b"
+    assert b"http://" in uri_bytes and b"a@b" in uri_bytes
+    assert uri_payload["state"]["last_report"]["summary"]["status"] == "present"
+
+    # Split PEM markers and path/URI/cookie-like boundaries must not corrupt JSON.
+    # Synthetic markers are assembled at runtime so repository secret scanning does
+    # not mistake this test source for real credential material.
+    pem_begin = "-----BEGIN " + "PRIVATE KEY-----"
+    pem_end = "-----END " + "PRIVATE KEY-----"
+    secret_material = "MIIE" + "SECRETKEYMATERIAL"
+    split_payload, split_bytes, _ = run_json(
+        tmp_path / "split-pem",
+        "s-split",
+        [
+            {"kind": "start", "task": pem_begin, "agent": "root"},
+            {"kind": "report", "summary": pem_end + " /private/path a@b",
+             "agent": "root", "stop_reason": "finish", "partial": False, "aborted": False},
+        ],
+    )
+    assert split_payload["goal"]["alternate"]["value"] == pem_begin
+    assert split_payload["state"]["last_report"]["summary"]["value"].startswith(pem_end)
+    assert pem_begin.encode() in split_bytes
+    assert pem_end.encode() in split_bytes
+
+    # Complete secrets inside individual fields are strictly redacted before JSON
+    # encoding; no post-serialization regex touches JSON structure.
+    uri_note = (
+        "http://user:" + "supersecret" + "@example.invalid/path "
+        + "Coo" + "kie: " + "sessionid=" + "SECRETCOOKIE"
+    )
+    secret_payload, secret_bytes, secret_text = run_json(
+        tmp_path / "redacted-fields",
+        "s-secret",
+        [
+            {"kind": "start",
+             "task": pem_begin + "\n" + secret_material + "\n" + pem_end,
+             "agent": "root"},
+            {"kind": "step", "agent": "root", "step": 1, "action": "read", "note": uri_note},
+            {"kind": "report", "summary": "done", "agent": "root",
+             "stop_reason": "finish", "partial": False, "aborted": False},
+        ],
+    )
+    for leaked in (secret_material, "supersecret", "SECRETCOOKIE"):
+        assert leaked not in secret_text and leaked.encode() not in secret_bytes
+    assert "[секрет вырезан]" in secret_text
+    redacted_url = "http://" + "[секрет вырезан]" + "@example.invalid/path"
+    assert redacted_url in secret_text
+    assert secret_payload["state"]["last_step"]["status"] == "present"
+    note_value = secret_payload["state"]["last_step"]["value"]["note"]
+    assert isinstance(note_value, str)
+    assert "[секрет вырезан]" in note_value
+    assert isinstance(secret_payload["goal"]["alternate"]["value"], str)
+    assert secret_payload["goal"]["alternate"]["value"] is not None
+
+
+def test_cli_summary_server_early_unavailable_survives_closed_streams_and_creates_no_paths(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    _no_network(monkeypatch)
+    fixture = _fixture(tmp_path, monkeypatch)
+    server_cfg = _server_cfg(fixture, with_owner=True)
+    before_entries = {p.name for p in fixture["root"].iterdir()}
+    source_opens = {"count": 0}
+    original_open = cli.read_session_snapshot.__globals__["_open_private_session_dir"]
+
+    def boom_source(*_args, **_kwargs):
+        source_opens["count"] += 1
+        raise AssertionError("server summary must not open source")
+
+    monkeypatch.setattr("sqwidix.session_summary._open_private_session_dir", boom_source)
+
+    class ClosedStream(io.StringIO):
+        def write(self, *_args, **_kwargs):
+            raise ValueError("I/O operation on closed file")
+
+        def flush(self):
+            raise ValueError("I/O operation on closed file")
+
+    def boom_owner(_cfg):
+        raise AssertionError("server summary must not open owner client")
+
+    cases = [
+        (io.StringIO(), ClosedStream(), []),
+        (ClosedStream(), io.StringIO(), ["--json"]),
+        (io.StringIO(), ClosedStream(), ["--json"]),
+        (ClosedStream(), ClosedStream(), []),
+        (ClosedStream(), ClosedStream(), ["--json"]),
+    ]
+    for out, err, extra in cases:
+        argv = ["sessions", "export", "s-cli", "--summary", "--config", str(server_cfg)] + extra
+        rc = main(argv, stdout=out, stderr=err, stdin=io.StringIO(""), owner_factory=boom_owner)
+        assert rc == EXIT_UNAVAILABLE
+        if extra and isinstance(out, io.StringIO) and not isinstance(out, ClosedStream):
+            payload = json.loads(out.getvalue())
+            assert payload["type"] == "error" and payload["code"] == "unavailable"
+            assert payload["exit_code"] == EXIT_UNAVAILABLE
+        if not extra and isinstance(err, io.StringIO) and not isinstance(err, ClosedStream):
+            assert "недоступно" in err.getvalue()
+
+    # Open streams keep the exact existing unavailable behavior.
+    open_out, open_err = io.StringIO(), io.StringIO()
+    rc_open = main(
+        ["sessions", "export", "s-cli", "--summary", "--json", "--config", str(server_cfg)],
+        stdout=open_out,
+        stderr=open_err,
+        stdin=io.StringIO(""),
+        owner_factory=boom_owner,
+    )
+    assert rc_open == EXIT_UNAVAILABLE
+    assert "недоступно" in open_err.getvalue()
+    assert json.loads(open_out.getvalue())["code"] == "unavailable"
+
+    # Rejected server -o must not create target, parents, or any other files.
+    nested = fixture["root"] / "never-parent" / "deep" / "summary.md"
+    rc_nested = main(
+        ["sessions", "export", "s-cli", "--summary", "-o", str(nested), "--config", str(server_cfg)],
+        stdout=io.StringIO(),
+        stderr=io.StringIO(),
+        stdin=io.StringIO(""),
+        owner_factory=boom_owner,
+    )
+    assert rc_nested == EXIT_UNAVAILABLE and not nested.exists()
+    assert not (fixture["root"] / "never-parent").exists()
+    assert source_opens["count"] == 0
+    assert {p.name for p in fixture["root"].iterdir()} == before_entries
+    assert {p.name for p in fixture["sdir"].iterdir()} == {"session.jsonl"}
+    monkeypatch.setattr("sqwidix.session_summary._open_private_session_dir", original_open)
+
+
+def test_cli_summary_malformed_typed_fields_public_cli(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    _no_network(monkeypatch)
+    records = [
+        {"kind": "start", "task": "typed cli goal", "agent": "root"},
+        {"kind": "step", "agent": 123, "step": "bad", "action": {"x": 1}, "note": ["bad"]},
+        {"kind": "report", "agent": "root", "summary": 123, "stop_reason": 456,
+         "partial": "yes", "aborted": "no"},
+        {"kind": "model_fallback", "requested_model": 123,
+         "model_fallback": {"actual_model": ["bad"], "reason": 5}},
+    ]
+    fixture = _fixture(
+        tmp_path, monkeypatch, sid="s-typed-cli",
+        journal=b"".join(json.dumps(r, ensure_ascii=False).encode("utf-8") + b"\n" for r in records),
+    )
+    rc, out, err = _invoke(
+        ["sessions", "export", "s-typed-cli", "--summary", "--json", "--config", str(fixture["cfg"])]
+    )
+    assert rc == EXIT_OK and err == ""
+    payload = json.loads(out)
+    assert payload["state"]["last_report"]["status"] == "present"
+    assert payload["state"]["last_report"]["finish_type"] == "unknown"
+    for key in ("summary", "stop_reason", "partial", "aborted"):
+        assert payload["state"]["last_report"][key]["status"] == "invalid"
+        assert payload["state"]["last_report"][key]["value"] is None
+    assert payload["state"]["last_step"]["status"] == "invalid"
+    assert payload["state"]["last_step"]["value"] is None
+    assert payload["model"]["status"] == "invalid"
+    assert payload["model"]["observed"]["status"] == "invalid"
+    assert payload["model"]["observed"]["value"] is None
+    md_rc, md_out, md_err = _invoke(
+        ["sessions", "export", "s-typed-cli", "--summary", "--config", str(fixture["cfg"])]
+    )
+    assert md_rc == EXIT_OK and md_err == ""
+    assert "finish_type=unknown" in md_out
+    assert "last step: invalid" in md_out
+    assert "model: invalid" in md_out

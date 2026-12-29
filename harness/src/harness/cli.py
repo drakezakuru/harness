@@ -1332,6 +1332,28 @@ def _summary_error(
     return exit_code
 
 
+def _summary_unavailable(env: _Env, what: str, json_mode: bool = False) -> int:
+    """Summary-only server-unavailable answer that survives closed stdout/stderr.
+
+    Keeps the existing `_unavailable` message/JSON shape while treating closed
+    stream ValueError/OSError as best-effort diagnostics, never swallowing other
+    exceptions and never opening owner/credentials/source.
+    """
+    try:
+        env.err(f"недоступно: {what}")
+    except (OSError, ValueError):
+        pass
+    if json_mode:
+        try:
+            _emit(
+                {"type": "error", "message": f"unavailable: {what}", "code": "unavailable", "exit_code": EXIT_UNAVAILABLE},
+                env.stdout,
+            )
+        except (OSError, ValueError):
+            pass
+    return EXIT_UNAVAILABLE
+
+
 def _target_task(env: _Env, client, session_id: str, agent: str) -> str:
     if not _is_uuid(session_id):
         raise ValueError("session_id: нужен UUID серверной задачи")
@@ -1733,7 +1755,7 @@ def _cmd_sessions_export_summary(env: _Env) -> int:
         return _summary_error(env, code, json_mode)
 
     if env.cfg.server is not None and not getattr(args, "offline", False):
-        return _unavailable(
+        return _summary_unavailable(
             env,
             "sessions export --summary работает только с локальными сессиями; используйте --offline",
             json_mode,

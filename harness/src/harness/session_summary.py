@@ -505,13 +505,51 @@ def _truncate_utf8(text: str, limit: int) -> tuple[str, bool]:
     return kept, True
 
 
+_MD_ESCAPE_PUNCT = frozenset(
+    ch for ch in '!"#$%&\'()*+,-./:;<=>?@[\\]^`{|}~' if ch not in "_-,"
+)
+
+
+def _md_escape_segment(text: str) -> str:
+    out: list[str] = []
+    for ch in text:
+        if ch == "&":
+            out.append("&amp;")
+        elif ch == "<":
+            out.append("&lt;")
+        elif ch == ">":
+            out.append("&gt;")
+        elif ch == '"':
+            out.append("&quot;")
+        elif ch == "'":
+            out.append("&#39;")
+        elif ch in _MD_ESCAPE_PUNCT:
+            out.append(f"&#{ord(ch)};")
+        else:
+            out.append(ch)
+    return "".join(out)
+
+
 def _md_escape(text: str) -> str:
+    """Render untrusted source text as inert plain Markdown/HTML.
+
+    All link/image/URI/HTML/code/table punctuation is encoded as HTML entities
+    while the redaction replacement marker remains visibly recognizable.  Letters,
+    digits, spaces, underscores and hyphens stay readable for synthetic markers.
+    """
+    cleaned = _clean_text(text)
+    parts = cleaned.split(REDACTION_REPLACEMENT)
+    return REDACTION_REPLACEMENT.join(_md_escape_segment(part) for part in parts)
+
+
+def _md_meta(text: str) -> str:
+    """Minimal HTML escaping for host-controlled metadata fields (no user links)."""
     cleaned = _clean_text(text)
     return (
         cleaned.replace("&", "&amp;")
         .replace("<", "&lt;")
         .replace(">", "&gt;")
-        .replace("\"", "&quot;")
+        .replace('"', "&quot;")
         .replace("`", "&#96;")
     )
 
@@ -691,16 +729,20 @@ class _Projector:
             else:
                 cp_goal_invalid = True
 
-        journal_candidate: tuple[int, str, str, str | None] | None = None
-        journal_invalid = False
+        journal_latest: tuple[int, dict[str, Any]] | None = None
         for seq, rec in self.records:
             kind = rec.get("kind")
-            if kind not in ("start", "resume") or "task" not in rec:
-                continue
-            raw = rec["task"]
+            if kind in ("start", "resume") and "task" in rec:
+                journal_latest = (seq, rec)
+
+        journal_candidate: tuple[int, str, str, str | None] | None = None
+        journal_invalid = False
+        if journal_latest is not None:
+            seq, rec = journal_latest
+            kind = rec.get("kind")
+            raw = rec.get("task")
             if _is_str(raw) and raw.strip():
                 journal_candidate = (seq, raw, "task", kind if _is_str(kind) else None)
-                journal_invalid = False
             else:
                 journal_invalid = True
 
@@ -720,6 +762,7 @@ class _Projector:
                     "value": jvalue,
                     "provenance": jprov,
                     "trust": "untrusted_recorded_text",
+                    "reason": None,
                 }
             return {
                 "status": "present",
@@ -835,14 +878,6 @@ class _Projector:
             }
         seq, rec = report
         kind = rec.get("kind") if _is_str(rec.get("kind")) else "report"
-        aborted_true = rec.get("aborted") is True and _is_bool(rec.get("aborted"))
-        partial_true = rec.get("partial") is True and _is_bool(rec.get("partial"))
-        if aborted_true:
-            finish_type = "aborted"
-        elif partial_true:
-            finish_type = "partial"
-        else:
-            finish_type = "finish"
         stop_reason = self._typed_value(
             rec,
             "stop_reason",
@@ -888,6 +923,14 @@ class _Projector:
             pointer_field="report.summary",
             missing_reason="not present in report",
         )
+        if any(item.get("status") == "invalid" for item in (stop_reason, partial, aborted, summary)):
+            finish_type = "unknown"
+        elif aborted.get("status") == "present" and aborted.get("value") is True:
+            finish_type = "aborted"
+        elif partial.get("status") == "present" and partial.get("value") is True:
+            finish_type = "partial"
+        else:
+            finish_type = "finish"
         return {
             "status": "present",
             "seq": seq,
@@ -916,35 +959,52 @@ class _Projector:
             return _value("absent", None, None, "no recorded step")
         seq, rec = found
         kind = rec.get("kind") if _is_str(rec.get("kind")) else None
-        pointer_field = "last_step"
-        prov = _provenance("session.jsonl", seq, pointer_field, kind, "recorded")
+        prov = _provenance("session.jsonl", seq, "last_step", kind, "recorded")
+
         actor_raw = rec.get("agent")
-        actor_value = (
-            self._bounded_str(actor_raw, path="state.last_step.actor", pointer=_pointer("session.jsonl", seq, "agent"))
-            if _is_str(actor_raw) and actor_raw != ""
-            else None
-        )
-        step_value = rec.get("step") if _is_int(rec.get("step")) else None
+        step_raw = rec.get("step")
         if kind == "progress_heartbeat":
             action_raw = "progress_heartbeat"
-            note_raw = rec.get("what") if _is_str(rec.get("what")) else rec.get("note")
+            action_field = "kind"
+            if "what" in rec and rec.get("what") is not None:
+                note_raw = rec.get("what")
+                note_field = "what"
+            elif "note" in rec and rec.get("note") is not None:
+                note_raw = rec.get("note")
+                note_field = "note"
+            else:
+                note_raw = None
+                note_field = "note"
         else:
             action_raw = rec.get("action")
+            action_field = "action"
             note_raw = rec.get("note")
-        action_value = (
-            self._bounded_str(
-                action_raw, path="state.last_step.action", pointer=_pointer("session.jsonl", seq, "action"), item=True
-            )
-            if _is_str(action_raw)
-            else None
+            note_field = "note"
+
+        if (
+            not _is_str(actor_raw)
+            or not actor_raw
+            or not _is_int(step_raw)
+            or not _is_str(action_raw)
+            or not action_raw
+            or not _is_str(note_raw)
+        ):
+            return _value("invalid", None, prov, "recorded step fields have invalid types")
+
+        actor_value = self._bounded_str(
+            actor_raw, path="state.last_step.actor", pointer=_pointer("session.jsonl", seq, "agent")
         )
-        note_field = "what" if kind == "progress_heartbeat" and _is_str(rec.get("what")) else "note"
-        note_value = (
-            self._bounded_str(
-                note_raw, path="state.last_step.note", pointer=_pointer("session.jsonl", seq, note_field)
-            )
-            if _is_str(note_raw)
-            else None
+        step_value = step_raw
+        action_value = self._bounded_str(
+            action_raw,
+            path="state.last_step.action",
+            pointer=_pointer("session.jsonl", seq, action_field),
+            item=True,
+        )
+        note_value = self._bounded_str(
+            note_raw,
+            path="state.last_step.note",
+            pointer=_pointer("session.jsonl", seq, note_field),
         )
         return _value(
             "present",
@@ -1171,7 +1231,15 @@ class _Projector:
             fb = rec.get("model_fallback")
             actual = fb.get("actual_model") if isinstance(fb, dict) else None
             reason_raw = fb.get("reason") if isinstance(fb, dict) else None
-            if _is_str(requested) and _is_str(actual):
+            if (
+                _is_str(requested)
+                and requested.strip()
+                and _is_str(actual)
+                and actual.strip()
+                and isinstance(fb, dict)
+                and _is_str(reason_raw)
+                and reason_raw.strip()
+            ):
                 requested_value = self._bounded_str(
                     requested,
                     path="model.observed.requested_model",
@@ -1182,14 +1250,10 @@ class _Projector:
                     path="model.observed.actual_model",
                     pointer=_pointer("session.jsonl", seq, "model_fallback.actual_model"),
                 )
-                reason_value = (
-                    self._bounded_str(
-                        reason_raw,
-                        path="model.observed.reason",
-                        pointer=_pointer("session.jsonl", seq, "model_fallback.reason"),
-                    )
-                    if _is_str(reason_raw)
-                    else None
+                reason_value = self._bounded_str(
+                    reason_raw,
+                    path="model.observed.reason",
+                    pointer=_pointer("session.jsonl", seq, "model_fallback.reason"),
                 )
                 observed = _value(
                     "present",
@@ -1204,7 +1268,7 @@ class _Projector:
                 model_status = "present"
             else:
                 observed = _value("invalid", None, prov, "model_fallback record is malformed")
-                model_status = "unknown"
+                model_status = "invalid"
 
         if self.cp.status == "absent":
             route = _value("absent", None, None, "checkpoint absent")
@@ -1316,11 +1380,12 @@ def _md_value(value: dict[str, Any], *, item: bool = False) -> str:
 def _md_prov_label(prov: dict[str, Any] | None) -> str:
     if not prov:
         return "not_recorded"
-    source = prov.get("source")
+    source = _md_meta(str(prov.get("source", "")))
+    field = _md_meta(str(prov.get("field", "")))
     if source == "checkpoint.json":
-        return f"[checkpoint.json/{prov.get('field')}]"
+        return f"[checkpoint.json/{field}]"
     if source == "session.jsonl":
-        return f"[session.jsonl seq={prov.get('seq')} {prov.get('field')}]"
+        return f"[session.jsonl seq={prov.get('seq')} {field}]"
     return f"[{source}]"
 
 
@@ -1333,15 +1398,31 @@ def _md_pointer_label(pointer: dict[str, Any]) -> str:
     return f"{source}:{pointer.get('seq')}/{pointer.get('field')}"
 
 
+def _sanitize_json_strings(value: Any) -> Any:
+    """Redact/clean every string leaf before JSON encoding (never keys/numbers)."""
+    if _is_str(value):
+        return _clean_text(value)
+    if isinstance(value, list):
+        return [_sanitize_json_strings(item) for item in value]
+    if isinstance(value, dict):
+        return {key: _sanitize_json_strings(item) for key, item in value.items()}
+    return value
+
+
 def render_summary_json(summary: dict[str, Any]) -> str:
-    """Render one compact JSON object plus newline, with final whole-string redaction."""
-    text = json.dumps(summary, ensure_ascii=False, separators=(",", ":")) + "\n"
-    return redact(text)
+    """Render one compact JSON object plus newline.
+
+    Every string leaf is redacted/cleaned before safe JSON encoding; applying a
+    raw regex afterwards would corrupt JSON structure across field quotes/braces,
+    so serialization deliberately performs no post-pass redaction.
+    """
+    safe_summary = _sanitize_json_strings(summary)
+    return json.dumps(safe_summary, ensure_ascii=False, separators=(",", ":")) + "\n"
 
 
 def render_summary_markdown(summary: dict[str, Any]) -> str:
-    """Render bounded, Markdown-escaped human summary with whole-string redaction."""
-    sid = _md_escape(str(summary.get("source", {}).get("session_id", "")))
+    """Render bounded, per-field-redacted, Markdown/HTML-escaped human summary."""
+    sid = _md_meta(str(summary.get("source", {}).get("session_id", "")))
     source = summary.get("source", {})
     journal = source.get("journal", {})
     checkpoint = source.get("checkpoint", {})
@@ -1350,26 +1431,26 @@ def render_summary_markdown(summary: dict[str, Any]) -> str:
         "",
         "> " + AUTHORITY_NOTE,
         (
-            f"> Snapshot read_at={_md_escape(str(source.get('read_at', '')))} "
-            f"staleness={_md_escape(str(source.get('staleness', '')))} "
+            f"> Snapshot read_at={_md_meta(str(source.get('read_at', '')))} "
+            f"staleness={_md_meta(str(source.get('staleness', '')))} "
             f"(source changed during read: {'yes' if source.get('source_changed_during_read') else 'no'}). "
             "No file was written unless -o was passed."
         ),
         "",
         "## Source",
         (
-            f"- journal: session.jsonl sha256={_md_escape(str(journal.get('sha256', '')))} "
+            f"- journal: session.jsonl sha256={_md_meta(str(journal.get('sha256', '')))} "
             f"bytes={journal.get('bytes')} physical_lines={journal.get('physical_lines')} "
             f"valid_records={journal.get('valid_records')} skipped_lines={journal.get('skipped_lines')} "
             f"blank_lines={journal.get('blank_lines')} utf8_replaced_lines={journal.get('utf8_replaced_lines')} "
             f"last_valid_seq={journal.get('last_valid_seq')}"
         ),
         (
-            f"- checkpoint: checkpoint.json status={_md_escape(str(checkpoint.get('status', '')))} "
+            f"- checkpoint: checkpoint.json status={_md_meta(str(checkpoint.get('status', '')))} "
             f"version={checkpoint.get('version') if checkpoint.get('version') is not None else 'null'} "
-            f"sha256={_md_escape(str(checkpoint.get('sha256') or 'null'))} "
+            f"sha256={_md_meta(str(checkpoint.get('sha256') or 'null'))} "
             f"bytes={checkpoint.get('bytes') if checkpoint.get('bytes') is not None else 'null'} "
-            f"error={_md_escape(str(checkpoint.get('error') or 'null'))}"
+            f"error={_md_meta(str(checkpoint.get('error') or 'null'))}"
         ),
     ]
 
@@ -1399,7 +1480,7 @@ def render_summary_markdown(summary: dict[str, Any]) -> str:
 
     cp_state = state.get("checkpoint", {})
     lines.append("## Recorded state (last recorded, not live)")
-    lines.append(f"- recorded_state: {_md_escape(str(state.get('recorded_state', 'unknown')))}")
+    lines.append(f"- recorded_state: {_md_meta(str(state.get('recorded_state', 'unknown')))}")
     pending_val = cp_state.get("pending_questions", {})
     pending_count: Any = 0
     if pending_val.get("status") == "present" and isinstance(pending_val.get("value"), list):
@@ -1429,7 +1510,7 @@ def render_summary_markdown(summary: dict[str, Any]) -> str:
         lines.append(f"- pending questions: {_md_value(pending_val)}")
     if last_report.get("status") == "present":
         lines.append(
-            f"- last report: finish_type={_md_escape(str(last_report.get('finish_type', 'unknown')))} "
+            f"- last report: finish_type={_md_meta(str(last_report.get('finish_type', 'unknown')))} "
             f"partial={_md_value(last_report.get('partial', {}))} "
             f"aborted={_md_value(last_report.get('aborted', {}))} "
             f"[seq={last_report.get('seq')}] stop_reason={_md_value(last_report.get('stop_reason', {}))}"
@@ -1442,7 +1523,7 @@ def render_summary_markdown(summary: dict[str, Any]) -> str:
         for entry in entries:
             lines.append(
                 "- last in-flight (recorded): "
-                f"seq={entry.get('seq')} kind={_md_escape(str(entry.get('kind', '')))} "
+                f"seq={entry.get('seq')} kind={_md_meta(str(entry.get('kind', '')))} "
                 f"actor={_md_value(entry.get('actor', {}))} status={_md_value(entry.get('status', {}))} "
                 f"tool={_md_value(entry.get('tool', {}))} step={_md_value(entry.get('step', {}))} "
                 f"workspace_status={_md_value(entry.get('workspace_status', {}))} "
@@ -1464,7 +1545,7 @@ def render_summary_markdown(summary: dict[str, Any]) -> str:
             f"note={_md_escape(str(lv.get('note') if lv.get('note') is not None else 'not_recorded'))}"
         )
     else:
-        lines.append("- last step: not_recorded")
+        lines.append(f"- last step: {_md_value(last_step)}")
 
     model = summary.get("model", {})
     observed = model.get("observed", {})
@@ -1484,7 +1565,7 @@ def render_summary_markdown(summary: dict[str, Any]) -> str:
     route_label = ""
     if route.get("status") == "present":
         route_source = (route.get("provenance") or {}).get("source")
-        route_label = f" [{_md_escape(str(route_source))}]" if route_source else ""
+        route_label = f" [{_md_meta(str(route_source))}]" if route_source else ""
     lines.append("## Model and build")
     lines.append(
         f"- model: {obs_text}; route={route_text}{route_label}; not current model proof"
@@ -1506,16 +1587,16 @@ def render_summary_markdown(summary: dict[str, Any]) -> str:
     )
     for trunc in summary.get("truncations", []):
         lines.append(
-            f"- truncation: {_md_escape(str(trunc.get('path', '')))} "
+            f"- truncation: {_md_meta(str(trunc.get('path', '')))} "
             f"original_bytes={trunc.get('original_bytes')} kept_bytes={trunc.get('kept_bytes')} "
-            f"pointer={_md_escape(_md_pointer_label(trunc.get('pointer', {})))}"
+            f"pointer={_md_meta(_md_pointer_label(trunc.get('pointer', {})))}"
         )
     for om in summary.get("omissions", []):
         lines.append(
-            f"- omission: {_md_escape(str(om.get('path', '')))} omitted_count={om.get('omitted_count')} "
-            f"pointer={_md_escape(_md_pointer_label(om.get('pointer', {})))}"
+            f"- omission: {_md_meta(str(om.get('path', '')))} omitted_count={om.get('omitted_count')} "
+            f"pointer={_md_meta(_md_pointer_label(om.get('pointer', {})))}"
         )
-    return redact("\n".join(lines) + "\n")
+    return "\n".join(lines) + "\n"
 
 
 _ATTEMPTS: tuple[tuple[int, int, int], ...] = (

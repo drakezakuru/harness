@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import html
 import io
 import json
 import os
@@ -179,6 +180,10 @@ def test_session_summary_schema_typed_values_allowlist_and_markers(tmp_path: Pat
     assert payload["goal"]["alternate"]["value"].startswith("GOAL_UNTRUSTED_MARKER")
     assert payload["goal"]["alternate"]["provenance"]["source"] == "session.jsonl"
     assert payload["goal"]["alternate"]["provenance"]["seq"] == 1
+    assert payload["goal"]["alternate"]["reason"] is None
+    assert set(payload["goal"]["alternate"]) == {
+        "status", "value", "provenance", "trust", "reason",
+    }
 
     state = payload["state"]
     assert state["recorded_state"] == "checkpoint_incomplete"
@@ -314,6 +319,8 @@ def test_redaction_and_untrusted_markdown_escaping(tmp_path: Path, monkeypatch: 
     synth_key = "sk-" + "abcdefghijklmnopqrstuvwxyz123456"
     injected = (
         "line1\n## INJECTED_HEADING\n```\n<script>alert(1)</script>"
+        " ![x](https://example.invalid/pixel.png) [link](javascript:alert(1))"
+        " ![y](HTTPS://example.invalid/b.png) [z](JaVaScRiPt:alert(3))"
         " \u202e\u2066 bidi\x00control Authorization: Bearer " + synth_key
     )
     records = [
@@ -334,6 +341,22 @@ def test_redaction_and_untrusted_markdown_escaping(tmp_path: Path, monkeypatch: 
     assert "<script>" not in text and "&lt;script&gt;" in text
     assert "\u202e" not in text and "\u2066" not in text and "\x00" not in text
     assert "[секрет вырезан]" in text
+    goal_line = next(line for line in text.splitlines() if "line1" in line)
+    for raw_token in (
+        "![x](", "](https://", "javascript:", "HTTPS://", "JaVaScRiPt:",
+        "<script>", "<script", "data:", "file://",
+    ):
+        assert raw_token not in goal_line
+    assert "&#33;&#91;x&#93;&#40;" in goal_line
+    assert "javascript" in goal_line.lower()
+    # Real semantics: decoded entities restore the literal plain text, while the raw
+    # Markdown line contains no active image/link/HTML/URI syntax.
+    decoded_goal = html.unescape(goal_line)
+    assert "![x](https://example.invalid/pixel.png)" in decoded_goal
+    assert "[link](javascript:alert(1))" in decoded_goal
+    assert "![y](HTTPS://example.invalid/b.png)" in decoded_goal
+    assert "[z](JaVaScRiPt:alert(3))" in decoded_goal
+    assert "<script>alert(1)</script>" in decoded_goal
     json_out = summarize_session(fixture["sessions"], "s-summary", json_mode=True)
     assert synth_key not in json_out.text
     payload = json.loads(json_out.text)
@@ -658,3 +681,125 @@ def test_oversized_journal_line_fails_closed_without_summary(tmp_path: Path, mon
         stdin=io.StringIO(""),
     )
     assert rc2 == 2 and not target.exists()
+
+
+def test_strict_typed_invalid_fields_conservative_and_no_old_fallback(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+):
+    cp = json.dumps({"version": 3, "goal": "typed checkpoint goal"}).encode()
+    base = [{"kind": "start", "task": "typed task", "agent": "root"}]
+    report_cases = [
+        ({"partial": "yes", "stop_reason": "finish", "aborted": False, "summary": "ok"},
+         "unknown", "partial", "invalid"),
+        ({"partial": False, "stop_reason": 123, "aborted": False, "summary": "ok"},
+         "unknown", "stop_reason", "invalid"),
+        ({"partial": False, "stop_reason": "finish", "aborted": "no", "summary": "ok"},
+         "unknown", "aborted", "invalid"),
+        ({"partial": False, "stop_reason": "finish", "aborted": False, "summary": 123},
+         "unknown", "summary", "invalid"),
+        ({"partial": "yes", "stop_reason": 123, "aborted": [], "summary": {}},
+         "unknown", "summary", "invalid"),
+        ({"partial": False, "stop_reason": "finish", "aborted": False, "summary": "ok"},
+         "finish", None, None),
+        ({"partial": True, "stop_reason": "budget", "aborted": False, "summary": "half"},
+         "partial", None, None),
+        ({"partial": False, "stop_reason": "user_cancel", "aborted": True, "summary": "stop"},
+         "aborted", None, None),
+    ]
+    for index, (fields, expected_finish, invalid_field, status) in enumerate(report_cases):
+        records = base + [{"kind": "report", "agent": "root", **fields}]
+        fixture = _fixture(
+            tmp_path / f"report-{index}",
+            monkeypatch,
+            sid="s-typed",
+            journal=_json_lines(records),
+            checkpoint=cp,
+        )
+        payload = json.loads(summarize_session(fixture["sessions"], "s-typed", json_mode=True).text)
+        last_report = payload["state"]["last_report"]
+        assert last_report["status"] == "present"
+        assert last_report["finish_type"] == expected_finish
+        if invalid_field is not None:
+            assert last_report[invalid_field]["status"] == status
+            assert last_report[invalid_field]["value"] is None
+            assert last_report[invalid_field]["reason"]
+
+    # Latest invalid step must not fall back to an earlier valid success step.
+    step_records = [
+        {"kind": "start", "task": "typed task", "agent": "root"},
+        {"kind": "step", "agent": "root", "step": 1, "action": "read", "note": "old valid"},
+        {"kind": "step", "agent": 123, "step": "bad", "action": {"x": 1}, "note": ["bad"]},
+        {"kind": "report", "agent": "root", "summary": "ok", "stop_reason": "finish",
+         "partial": False, "aborted": False},
+    ]
+    step_fixture = _fixture(
+        tmp_path / "bad-step", monkeypatch, sid="s-step",
+        journal=_json_lines(step_records), checkpoint=cp,
+    )
+    step_payload = json.loads(summarize_session(step_fixture["sessions"], "s-step", json_mode=True).text)
+    last_step = step_payload["state"]["last_step"]
+    assert last_step["status"] == "invalid"
+    assert last_step["value"] is None
+    assert "invalid" in (last_step["reason"] or "")
+    assert last_step["provenance"]["seq"] == 3
+    assert "old valid" not in json.dumps(step_payload, ensure_ascii=False)
+
+    null_step_records = [
+        {"kind": "start", "task": "typed task", "agent": "root"},
+        {"kind": "step", "agent": None, "step": None, "action": None, "note": None},
+    ]
+    null_step_fixture = _fixture(
+        tmp_path / "null-step", monkeypatch, sid="s-null-step",
+        journal=_json_lines(null_step_records), checkpoint=cp,
+    )
+    null_step_payload = json.loads(
+        summarize_session(null_step_fixture["sessions"], "s-null-step", json_mode=True).text
+    )
+    assert null_step_payload["state"]["last_step"]["status"] == "invalid"
+    assert null_step_payload["state"]["last_step"]["value"] is None
+
+    # Latest malformed model_fallback must mark both model and observed invalid,
+    # and must not fall back to an earlier valid observed model.
+    model_records = [
+        {"kind": "start", "task": "typed task", "agent": "root"},
+        {"kind": "model_fallback", "requested_model": "req-old",
+         "model_fallback": {"actual_model": "act-old", "reason": "fallback"}},
+        {"kind": "model_fallback", "requested_model": 123,
+         "model_fallback": {"actual_model": ["bad"], "reason": 5}},
+    ]
+    model_fixture = _fixture(
+        tmp_path / "bad-model", monkeypatch, sid="s-model",
+        journal=_json_lines(model_records), checkpoint=cp,
+    )
+    model_payload = json.loads(summarize_session(model_fixture["sessions"], "s-model", json_mode=True).text)
+    assert model_payload["model"]["status"] == "invalid"
+    assert model_payload["model"]["observed"]["status"] == "invalid"
+    assert model_payload["model"]["observed"]["value"] is None
+    assert model_payload["model"]["observed"]["provenance"]["seq"] == 3
+    assert "act-old" not in json.dumps(model_payload, ensure_ascii=False)
+
+    # Invalid latest journal goal (valid JSON but wrong task type) must be invalid,
+    # not silently replaced by an older valid start task.
+    goal_records = [
+        {"kind": "start", "task": "old valid goal", "agent": "root"},
+        {"kind": "resume", "task": 123},
+    ]
+    goal_fixture = _fixture(
+        tmp_path / "bad-goal", monkeypatch, sid="s-goal",
+        journal=_json_lines(goal_records),
+    )
+    goal_payload = json.loads(summarize_session(goal_fixture["sessions"], "s-goal", json_mode=True).text)
+    assert goal_payload["goal"]["status"] == "invalid"
+    assert goal_payload["goal"]["value"] is None
+    assert "old valid goal" not in json.dumps(goal_payload, ensure_ascii=False)
+
+    resume_fixture = _fixture(
+        tmp_path / "resume-no-task", monkeypatch, sid="s-resume",
+        journal=_json_lines([
+            {"kind": "start", "task": "resume goal", "agent": "root"},
+            {"kind": "resume", "from_step": 1},
+        ]),
+    )
+    resume_payload = json.loads(summarize_session(resume_fixture["sessions"], "s-resume", json_mode=True).text)
+    assert resume_payload["goal"]["status"] == "present"
+    assert resume_payload["goal"]["value"] == "resume goal"
