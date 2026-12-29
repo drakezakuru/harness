@@ -39,6 +39,9 @@ _SCENARIO_ALIASES = {"CAN-01": "CAN-01", "CAN-02": "CAN-02", "CAN-03": "CAN-03",
 # V131-P2: after patrol is toggled off, an ogre may ease back to its post before
 # resting; the "stopped" verdict samples the resting state, not the walk back.
 PATROL_SETTLE_MS = 1500
+# A wider 4-frame window (900 ms span) avoids reading a patrol reversal between
+# consecutive samples as a static canvas.
+CANVAS_SAMPLE_MS = 300
 
 
 def sha256_file(path: Path) -> str:
@@ -215,14 +218,22 @@ def _toggle(page: Any, label: str) -> Any | None:
 
 
 def _toggle_state(control: Any) -> bool | None:
-    """V131-P2: the semantic state of a patrol control — aria-pressed or checkbox checked."""
-    pressed = control.get_attribute("aria-pressed")
-    if pressed is not None:
-        return pressed.strip().lower() == "true"
+    """V131-P2: semantic state of a patrol control; None means unknown, not OFF."""
+    for attribute in ("aria-pressed", "aria-checked"):
+        raw = control.get_attribute(attribute)
+        if raw is None:
+            continue
+        state = raw.strip().lower()
+        if state == "true":
+            return True
+        if state == "false":
+            return False
+        return None
     try:
-        return bool(control.evaluate("(el) => el.checked"))
+        checked = control.evaluate("(el) => el.checked")
     except Exception:  # noqa: BLE001, S110 - not every control is an input
         return None
+    return checked if isinstance(checked, bool) else None
 
 
 # V131-P2: an id/class containing "ogre" may belong to a gradient or filter inside <defs>
@@ -273,6 +284,30 @@ def _pair_metrics(frames: list[list[int]], *, cell_tol: int = 10) -> tuple[float
         changed.append(cells / 3)  # three channels per cell
     return (sum(diffs) / len(diffs) if diffs else 0.0,
             sum(changed) / len(changed) if changed else 0.0)
+
+
+def _window_metrics(frames: list[list[int]], *, cell_tol: int = 10) -> tuple[float, float]:
+    """Mean channel range and changed cells across the whole sampling window.
+
+    Consecutive-frame diffs cancel when movement reverses phase between samples
+    (for example at the turning point of a patrol), while the per-channel range
+    over all frames still records the displacement. Changed channels use the
+    same channels/3 cell units as ``_pair_metrics`` so the relative thresholds
+    compare like for like.
+    """
+    if len(frames) < 2:
+        return 0.0, 0.0
+    width = len(frames[0])
+    if not width or any(len(frame) != width for frame in frames):
+        return 0.0, 0.0
+    total = 0
+    changed = 0
+    for values in zip(*frames):
+        span = max(values) - min(values)
+        total += span
+        if span > cell_tol:
+            changed += 1
+    return total / width, changed / 3
 
 
 def _save_shot(page: Any, target: Path, shot_dir: Path | None, name: str) -> None:
@@ -367,21 +402,28 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
                     return _result(False, "patrol_not_stopped", **details, issues=issues)
             elif is_canvas:
                 canvas = visual
-                idle_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, 250)
+                idle_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, CANVAS_SAMPLE_MS)
                 idle_diff, idle_cells = _pair_metrics(idle_frames)
+                idle_window_diff, idle_window_cells = _window_metrics(idle_frames)
                 details.update(mode="canvas-frames", idle_diff=round(idle_diff, 2),
-                               idle_cells=round(idle_cells, 2))
+                               idle_cells=round(idle_cells, 2),
+                               idle_window_diff=round(idle_window_diff, 2),
+                               idle_window_cells=round(idle_window_cells, 2))
                 if idle_diff <= 0 and idle_cells <= 0:
                     _save_shot(page, target, shots, "torch-static")
                     return _result(False, "torch_static", **details, issues=issues)
 
                 button.click()
                 page.wait_for_timeout(300)
-                patrol_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, 250)
+                patrol_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, CANVAS_SAMPLE_MS)
                 patrol_diff, patrol_cells = _pair_metrics(patrol_frames)
-                details.update(patrol_diff=round(patrol_diff, 2), patrol_cells=round(patrol_cells, 2))
+                patrol_window_diff, patrol_window_cells = _window_metrics(patrol_frames)
+                details.update(patrol_diff=round(patrol_diff, 2), patrol_cells=round(patrol_cells, 2),
+                               patrol_window_diff=round(patrol_window_diff, 2),
+                               patrol_window_cells=round(patrol_window_cells, 2))
                 _save_shot(page, target, shots, "patrol")
-                if patrol_cells <= 1.8 * idle_cells + 2 or patrol_diff <= idle_diff:
+                if (patrol_window_cells <= 1.8 * idle_window_cells + 2
+                        or patrol_window_diff <= idle_window_diff):
                     _save_shot(page, target, shots, "patrol-static")
                     return _result(False, "patrol_static", **details, issues=issues)
 
@@ -389,11 +431,14 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
                 # V131-P2: same settling window for canvas scenes (the ogre may walk
                 # back to its post before coming to rest).
                 page.wait_for_timeout(PATROL_SETTLE_MS)
-                stopped_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, 250)
+                stopped_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, CANVAS_SAMPLE_MS)
                 stopped_diff, stopped_cells = _pair_metrics(stopped_frames)
+                stopped_window_diff, stopped_window_cells = _window_metrics(stopped_frames)
                 details.update(stopped_diff=round(stopped_diff, 2),
-                               stopped_cells=round(stopped_cells, 2))
-                if stopped_cells > 1.8 * idle_cells + 2:
+                               stopped_cells=round(stopped_cells, 2),
+                               stopped_window_diff=round(stopped_window_diff, 2),
+                               stopped_window_cells=round(stopped_window_cells, 2))
+                if stopped_window_cells > 1.8 * idle_window_cells + 2:
                     return _result(False, "patrol_not_stopped", **details, issues=issues)
 
             if issues:
