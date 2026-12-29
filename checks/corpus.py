@@ -42,6 +42,12 @@ PATROL_SETTLE_MS = 1500
 # A wider 4-frame window (900 ms span) avoids reading a patrol reversal between
 # consecutive samples as a static canvas.
 CANVAS_SAMPLE_MS = 300
+# Canvas actors are green-dominant in the first-party ogre scenes (#65a30d,
+# #3f6212, #365314) while torchlight is warm (#fbbf24, #fde68a) and the
+# backdrop is dark blue/gray. Track only green-dominant foreground cells as
+# the actor; when none can be identified, the check fails closed.
+CANVAS_FOREGROUND_MIN_CELLS = 4
+CANVAS_FOREGROUND_MIN_SHIFT = 1.0
 
 
 def sha256_file(path: Path) -> str:
@@ -230,9 +236,17 @@ def _toggle_state(control: Any) -> bool | None:
             return False
         return None
     try:
-        checked = control.evaluate("(el) => el.checked")
+        info = control.evaluate(
+            "(el) => ({tag: String(el.tagName || '').toLowerCase(), "
+            "type: String(el.type || '').toLowerCase(), checked: el.checked})"
+        )
     except Exception:  # noqa: BLE001, S110 - not every control is an input
         return None
+    if not isinstance(info, dict):
+        return None
+    if str(info.get("tag", "")).lower() != "input" or str(info.get("type", "")).lower() != "checkbox":
+        return None
+    checked = info.get("checked")
     return checked if isinstance(checked, bool) else None
 
 
@@ -308,6 +322,47 @@ def _window_metrics(frames: list[list[int]], *, cell_tol: int = 10) -> tuple[flo
         if span > cell_tol:
             changed += 1
     return total / width, changed / 3
+
+
+def _foreground_evidence(frames: list[list[int]]) -> dict[str, Any]:
+    """Green-dominant foreground centroid extent across the sampling window.
+
+    The canvas downsample is 48x36 RGB. First-party ogre actor palette cells
+    have green clearly above both red and blue, unlike warm torchlight
+    (red >= green) and dark blue/gray scenery. If any frame lacks enough
+    foreground cells, the body is unidentified and callers fail closed rather
+    than accept global illumination sway as patrol motion.
+    """
+    width, height = 48, 36
+    if len(frames) < 2:
+        return {"identified": False, "range": 0.0, "min_cells": 0, "max_cells": 0}
+    centroids: list[tuple[float, float]] = []
+    counts: list[int] = []
+    for frame in frames:
+        if len(frame) != width * height * 3:
+            return {"identified": False, "range": 0.0, "min_cells": 0, "max_cells": 0}
+        xs: list[int] = []
+        ys: list[int] = []
+        for cell in range(width * height):
+            index = cell * 3
+            red, green, blue = frame[index], frame[index + 1], frame[index + 2]
+            if green >= red + 16 and green >= blue + 36:
+                xs.append(cell % width)
+                ys.append(cell // width)
+        if not xs:
+            return {"identified": False, "range": 0.0, "min_cells": 0, "max_cells": 0}
+        counts.append(len(xs))
+        centroids.append((sum(xs) / len(xs), sum(ys) / len(ys)))
+    identified = min(counts) >= CANVAS_FOREGROUND_MIN_CELLS
+    xs = [x for x, _ in centroids]
+    ys = [y for _, y in centroids]
+    extent = max(max(xs) - min(xs), max(ys) - min(ys)) if identified else 0.0
+    return {
+        "identified": identified,
+        "range": extent,
+        "min_cells": min(counts),
+        "max_cells": max(counts),
+    }
 
 
 def _save_shot(page: Any, target: Path, shot_dir: Path | None, name: str) -> None:
@@ -405,25 +460,40 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
                 idle_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, CANVAS_SAMPLE_MS)
                 idle_diff, idle_cells = _pair_metrics(idle_frames)
                 idle_window_diff, idle_window_cells = _window_metrics(idle_frames)
+                idle_foreground = _foreground_evidence(idle_frames)
                 details.update(mode="canvas-frames", idle_diff=round(idle_diff, 2),
                                idle_cells=round(idle_cells, 2),
                                idle_window_diff=round(idle_window_diff, 2),
-                               idle_window_cells=round(idle_window_cells, 2))
+                               idle_window_cells=round(idle_window_cells, 2),
+                               idle_foreground_identified=idle_foreground["identified"],
+                               idle_foreground_cells=idle_foreground["min_cells"],
+                               idle_foreground_range=round(idle_foreground["range"], 2))
                 if idle_diff <= 0 and idle_cells <= 0:
                     _save_shot(page, target, shots, "torch-static")
                     return _result(False, "torch_static", **details, issues=issues)
+                if not idle_foreground["identified"]:
+                    _save_shot(page, target, shots, "patrol-unverified")
+                    return _result(False, "patrol_unverified", **details, issues=issues)
 
                 button.click()
                 page.wait_for_timeout(300)
                 patrol_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, CANVAS_SAMPLE_MS)
                 patrol_diff, patrol_cells = _pair_metrics(patrol_frames)
                 patrol_window_diff, patrol_window_cells = _window_metrics(patrol_frames)
+                patrol_foreground = _foreground_evidence(patrol_frames)
+                shift_limit = max(CANVAS_FOREGROUND_MIN_SHIFT, 2 * idle_foreground["range"])
                 details.update(patrol_diff=round(patrol_diff, 2), patrol_cells=round(patrol_cells, 2),
                                patrol_window_diff=round(patrol_window_diff, 2),
-                               patrol_window_cells=round(patrol_window_cells, 2))
+                               patrol_window_cells=round(patrol_window_cells, 2),
+                               patrol_foreground_identified=patrol_foreground["identified"],
+                               patrol_foreground_cells=patrol_foreground["min_cells"],
+                               patrol_foreground_range=round(patrol_foreground["range"], 2),
+                               foreground_shift_limit=round(shift_limit, 2))
                 _save_shot(page, target, shots, "patrol")
-                if (patrol_window_cells <= 1.8 * idle_window_cells + 2
-                        or patrol_window_diff <= idle_window_diff):
+                if not patrol_foreground["identified"]:
+                    _save_shot(page, target, shots, "patrol-unverified")
+                    return _result(False, "patrol_unverified", **details, issues=issues)
+                if patrol_foreground["range"] <= shift_limit:
                     _save_shot(page, target, shots, "patrol-static")
                     return _result(False, "patrol_static", **details, issues=issues)
 
@@ -434,11 +504,17 @@ def check_ogre(path: str | Path, shot_dir: str | Path | None = None) -> dict[str
                 stopped_frames = _sample(page, lambda: canvas.evaluate(_CANVAS_DOWNSAMPLE_JS), 4, CANVAS_SAMPLE_MS)
                 stopped_diff, stopped_cells = _pair_metrics(stopped_frames)
                 stopped_window_diff, stopped_window_cells = _window_metrics(stopped_frames)
+                stopped_foreground = _foreground_evidence(stopped_frames)
                 details.update(stopped_diff=round(stopped_diff, 2),
                                stopped_cells=round(stopped_cells, 2),
                                stopped_window_diff=round(stopped_window_diff, 2),
-                               stopped_window_cells=round(stopped_window_cells, 2))
-                if stopped_window_cells > 1.8 * idle_window_cells + 2:
+                               stopped_window_cells=round(stopped_window_cells, 2),
+                               stopped_foreground_identified=stopped_foreground["identified"],
+                               stopped_foreground_cells=stopped_foreground["min_cells"],
+                               stopped_foreground_range=round(stopped_foreground["range"], 2))
+                if not stopped_foreground["identified"]:
+                    return _result(False, "patrol_unverified", **details, issues=issues)
+                if stopped_foreground["range"] > shift_limit:
                     return _result(False, "patrol_not_stopped", **details, issues=issues)
 
             if issues:
