@@ -663,8 +663,13 @@ def test_no_receipt_path_is_exact_legacy_noop_without_activation(tmp_path, monke
 def test_success_and_blocked_preflight_create_no_failure_evidence(tmp_path):
     receipt_path = tmp_path / "provider-call-receipt.json"
     budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
+    transport_lock_states = []
 
     def succeed(_path, _body, _ordinal):
+        acquired = budget._lock.acquire(blocking=False)
+        transport_lock_states.append(acquired)
+        if acquired:
+            budget._lock.release()
         return 200, _success(), {}, None
 
     with _loopback(succeed) as (url, calls):
@@ -675,6 +680,7 @@ def test_success_and_blocked_preflight_create_no_failure_evidence(tmp_path):
             model.complete([])
         assert len(calls) == 1
     assert sorted(path.name for path in tmp_path.iterdir()) == ["provider-call-receipt.json"]
+    assert transport_lock_states == [True]
     assert budget.receipt()["reserved_attempts"] == budget.receipt()["transport_completed"] == 1
     assert budget.receipt()["blocked_attempts"] == 1
 
@@ -711,6 +717,8 @@ def test_concurrent_failures_use_request_local_ordinals_and_close_cleanly(tmp_pa
         assert errors == []
         assert len(failures) == len(calls) == 2
     assert all(type(failure) is ModelUnavailable for failure in failures)
+    assert all((failure.kind, failure.status, failure.usage_uncertain) == ("server_error", 503, True)
+               for failure in failures)
     paths = [_sidecar(receipt_path, ordinal) for ordinal in (1, 2)]
     assert all(path.is_file() for path in paths)
     assert {json.loads(path.read_bytes())["attempt_ordinal"] for path in paths} == {1, 2}
@@ -719,10 +727,169 @@ def test_concurrent_failures_use_request_local_ordinals_and_close_cleanly(tmp_pa
     ]
     receipt = budget.receipt()
     assert (receipt["reserved_attempts"], receipt["transport_started"], receipt["transport_completed"]) == (2, 2, 0)
+    assert validate_provider_call_receipt(json.loads(receipt_path.read_bytes()), expected_role="builder") == receipt
+    assert receipt_path.read_bytes() == _canonical(receipt)
 
 
 def _file_descriptors() -> set[int]:
     return {int(name) for name in os.listdir("/proc/self/fd")}
+
+
+def test_shared_receipt_writes_stay_monotonic_and_close_descriptors(tmp_path, monkeypatch):
+    import sqwidix.atomic_write as atomic_write
+
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", 2).create(receipt_path=receipt_path)
+    original_write = atomic_write.atomic_write_text
+    first_write_entered = threading.Event()
+    later_epoch_written = threading.Event()
+    pending_first = {"active": True}
+    lock_held = []
+    published_states = []
+
+    def ordered_write(path, text, **kwargs):
+        snapshot = json.loads(text)
+        if Path(path) == receipt_path:
+            state = (snapshot["reserved_attempts"], snapshot["transport_started"],
+                     snapshot["transport_completed"])
+            if pending_first["active"] and state == (1, 0, 0):
+                pending_first["active"] = False
+                first_write_entered.set()
+                if not budget._lock.locked():
+                    # An unfixed budget released its lock before receipt I/O; the
+                    # second request can publish a later epoch before this stale one.
+                    later_epoch_written.wait(timeout=0.75)
+            lock_held.append(budget._lock.locked())
+            result = original_write(path, text, **kwargs)
+            published_states.append(state)
+            if snapshot["reserved_attempts"] == 2 and snapshot["transport_started"] >= 1:
+                later_epoch_written.set()
+            return result
+        return original_write(path, text, **kwargs)
+
+    monkeypatch.setattr("sqwidix.atomic_write.atomic_write_text", ordered_write)
+    descriptors_before = _file_descriptors()
+    errors = []
+    ordinals = []
+
+    def run_request():
+        try:
+            ordinal = budget.reserve()
+            budget.transport_started()
+            budget.transport_completed()
+            ordinals.append(ordinal)
+        except BaseException as exc:
+            errors.append(exc)
+
+    first = threading.Thread(target=run_request)
+    first.start()
+    assert first_write_entered.wait(timeout=5.0)
+    second = threading.Thread(target=run_request)
+    second.start()
+    for thread in (first, second):
+        thread.join(timeout=10)
+    assert all(not thread.is_alive() for thread in (first, second))
+    assert errors == []
+    assert _file_descriptors() == descriptors_before
+    assert sorted(ordinals) == [1, 2]
+    assert len(lock_held) == len(published_states) >= 6
+    assert all(lock_held)
+    assert all(
+        left[index] <= right[index]
+        for left, right in zip(published_states, published_states[1:])
+        for index in range(3)
+    )
+    assert published_states[-1] == (2, 2, 2)
+    receipt = validate_provider_call_receipt(json.loads(receipt_path.read_bytes()), expected_role="builder")
+    assert receipt == budget.receipt()
+    assert receipt_path.read_bytes() == _canonical(receipt)
+    assert (receipt["reserved_attempts"], receipt["transport_started"],
+            receipt["transport_completed"], receipt["remaining_allocation"]) == (2, 2, 2, 0)
+
+
+@pytest.mark.parametrize("limit", [2, 16])
+def test_concurrent_503_receipt_writes_are_serialized_under_budget_lock(tmp_path, monkeypatch, limit):
+    import sqwidix.atomic_write as atomic_write
+
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure.time.time", lambda: OBSERVED_AT)
+    receipt_path = tmp_path / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement("builder", limit).create(receipt_path=receipt_path)
+    original_write = atomic_write.atomic_write_text
+    first_write_entered = threading.Event()
+    later_epoch_written = threading.Event()
+    pending_first = {"active": True}
+    lock_held = []
+    published_states = []
+
+    def ordered_write(path, text, **kwargs):
+        snapshot = json.loads(text)
+        if Path(path) == receipt_path:
+            state = (snapshot["reserved_attempts"], snapshot["transport_started"],
+                     snapshot["transport_completed"])
+            if pending_first["active"] and state == (1, 0, 0):
+                pending_first["active"] = False
+                first_write_entered.set()
+                if not budget._lock.locked():
+                    later_epoch_written.wait(timeout=0.75)
+            lock_held.append(budget._lock.locked())
+            result = original_write(path, text, **kwargs)
+            published_states.append(state)
+            if snapshot["reserved_attempts"] == 2 and snapshot["transport_started"] >= 1:
+                later_epoch_written.set()
+            return result
+        return original_write(path, text, **kwargs)
+
+    monkeypatch.setattr("sqwidix.atomic_write.atomic_write_text", ordered_write)
+    both_started = threading.Barrier(2)
+
+    def synchronized_503(_path, _body, _ordinal):
+        both_started.wait(timeout=5)
+        return 503, {"error": "synthetic"}, {}, None
+
+    with _loopback(synchronized_503) as (url, calls):
+        model = HttpModel(_cfg(url + "/v1"), provider_call_budget=budget)
+        failures = []
+        errors = []
+
+        def invoke():
+            try:
+                model.complete([])
+            except ModelUnavailable as exc:
+                failures.append(exc)
+            except BaseException as exc:
+                errors.append(exc)
+
+        first = threading.Thread(target=invoke)
+        first.start()
+        assert first_write_entered.wait(timeout=5.0)
+        second = threading.Thread(target=invoke)
+        second.start()
+        for thread in (first, second):
+            thread.join(timeout=10)
+        assert all(not thread.is_alive() for thread in (first, second))
+        assert errors == []
+        assert len(failures) == len(calls) == 2
+    assert pending_first["active"] is False
+    assert len(lock_held) == len(published_states) >= 4
+    assert all(lock_held)
+    assert all(
+        left[index] <= right[index]
+        for left, right in zip(published_states, published_states[1:])
+        for index in range(3)
+    )
+    assert published_states[-1] == (2, 2, 0)
+    assert all(type(failure) is ModelUnavailable for failure in failures)
+    assert all((failure.kind, failure.status, failure.usage_uncertain) == ("server_error", 503, True)
+               for failure in failures)
+    paths = [_sidecar(receipt_path, ordinal) for ordinal in (1, 2)]
+    assert all(path.is_file() for path in paths)
+    assert {json.loads(path.read_bytes())["attempt_ordinal"] for path in paths} == {1, 2}
+    receipt = validate_provider_call_receipt(json.loads(receipt_path.read_bytes()), expected_role="builder")
+    assert receipt == budget.receipt()
+    assert receipt_path.read_bytes() == _canonical(receipt)
+    assert (receipt["reserved_attempts"], receipt["transport_started"],
+            receipt["transport_completed"], receipt["transport_incomplete"]) == (2, 2, 0, 2)
+    assert (receipt["limit"], receipt["remaining_allocation"]) == (limit, limit - 2)
 
 
 @pytest.mark.parametrize("replace", ["outer", "bucket"])
