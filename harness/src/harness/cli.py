@@ -93,8 +93,16 @@ from .secret_paths import is_secret_path, is_vcs_or_config_path
 from .session_export_guard import (
     SessionExportGuardError,
     SourceChangedDuringRead,
+    _validate_output_path,
+    check_export_output,
     read_session_journal,
     safe_write_export_text,
+    validate_session_id,
+)
+from .session_summary import (
+    SummaryOutputTooLarge,
+    build_summary_output,
+    read_session_snapshot,
 )
 from . import session as session_module
 from .session import SESSION_ID, VALID_WORKSPACE_STATUSES, Session, SessionError, new_session_id
@@ -1296,6 +1304,34 @@ def _unavailable(env: _Env, what: str, json_mode: bool = False) -> int:
     return EXIT_UNAVAILABLE
 
 
+_SUMMARY_ERROR_TEXT: dict[str, str] = {
+    "invalid_session_id": "недопустимый id сессии",
+    "session_not_found": "сессия не найдена",
+    "unsafe_session_source": "небезопасный или не приватный источник сессии",
+    "unsafe_output_path": "небезопасный путь вывода",
+    "summary_output_too_large": "сводка превышает допустимый размер",
+    "source_changed_during_read": "источник сессии изменён во время чтения",
+    "session_summary_failed": "ошибка сводки сессии",
+    "journal_line_too_large": "строка журнала превышает внутренний предел",
+}
+
+
+def _summary_error(
+    env: _Env, code: str, json_mode: bool, *, exit_code: int = EXIT_USAGE
+) -> int:
+    text = _SUMMARY_ERROR_TEXT.get(code, "ошибка сводки сессии")
+    try:
+        env.err(f"ошибка сводки: {text}")
+    except (OSError, ValueError):
+        pass
+    if json_mode:
+        try:
+            _emit({"type": "error", "code": code, "message": text, "exit_code": exit_code}, env.stdout)
+        except (OSError, ValueError):
+            pass
+    return exit_code
+
+
 def _target_task(env: _Env, client, session_id: str, agent: str) -> str:
     if not _is_uuid(session_id):
         raise ValueError("session_id: нужен UUID серверной задачи")
@@ -1679,6 +1715,83 @@ def _read_local_summary_card(base: Path, sid: str) -> tuple[dict[str, Any] | Non
     return parsed, None
 
 
+def _cmd_sessions_export_summary(env: _Env) -> int:
+    args = env.args
+    json_mode = bool(getattr(args, "json", False))
+    sid = getattr(args, "session_id", None)
+    if not isinstance(sid, str):
+        return _summary_error(env, "invalid_session_id", json_mode)
+    base = Path(env.cfg.session.dir)
+    try:
+        validate_session_id(sid)
+        if getattr(args, "output", None) is not None:
+            # Pure path policy/containment check; no source or environment access yet.
+            _validate_output_path(args.output, (base, sid))
+            check_export_output(args.output, create_parents=True)
+    except SessionExportGuardError as exc:
+        code = exc.code if isinstance(getattr(exc, "code", None), str) else "unsafe_output_path"
+        return _summary_error(env, code, json_mode)
+
+    if env.cfg.server is not None and not getattr(args, "offline", False):
+        return _unavailable(
+            env,
+            "sessions export --summary работает только с локальными сессиями; используйте --offline",
+            json_mode,
+        )
+
+    try:
+        snapshot = read_session_snapshot(base, sid)
+        output = build_summary_output(snapshot, json_mode=json_mode)
+    except SummaryOutputTooLarge:
+        return _summary_error(env, "summary_output_too_large", json_mode)
+    except SessionExportGuardError as exc:
+        code = exc.code if isinstance(getattr(exc, "code", None), str) else "session_summary_failed"
+        return _summary_error(env, code, json_mode)
+    except (SessionError, OSError, ValueError):
+        return _summary_error(env, "session_summary_failed", json_mode)
+
+    if getattr(args, "output", None) is not None:
+        protected_files = [
+            (snapshot.journal.source_identity.st_dev, snapshot.journal.source_identity.st_ino)
+        ]
+        if snapshot.checkpoint.identity is not None:
+            protected_files.append(
+                (snapshot.checkpoint.identity.st_dev, snapshot.checkpoint.identity.st_ino)
+            )
+        if snapshot.changed_during_read:
+            # A stale snapshot is explicitly marked and may be written outside the
+            # protected source dir; do not abort publication only because a source
+            # inode was replaced after the read.  Path/dir overlap and hardlink
+            # checks still run in safe_write_export_text.
+            protected_files = []
+        try:
+            safe_write_export_text(
+                args.output,
+                output.text,
+                protected_session=(base, sid),
+                protected_dir_identity=snapshot.session_dir_identity,
+                protected_file_identities=protected_files,
+                create_parents=True,
+            )
+        except SourceChangedDuringRead:
+            return _summary_error(env, "source_changed_during_read", json_mode, exit_code=EXIT_CONFLICT)
+        except SessionExportGuardError as exc:
+            code = exc.code if isinstance(getattr(exc, "code", None), str) else "unsafe_output_path"
+            return _summary_error(env, code, json_mode)
+        except OSError:
+            return _summary_error(env, "unsafe_output_path", json_mode)
+        return output.exit_code
+
+    try:
+        env.stdout.write(output.text)
+        env.stdout.flush()
+    except BrokenPipeError:
+        return EXIT_OK
+    except (OSError, ValueError):
+        return _summary_error(env, "session_summary_failed", json_mode)
+    return output.exit_code
+
+
 def _cmd_sessions_card(env: _Env, base: Path) -> int:
     args = env.args
     json_mode = bool(getattr(args, "json", False))
@@ -1824,6 +1937,8 @@ def _normalize_last(env: _Env) -> int | None:
 def _cmd_sessions(env: _Env) -> int:
     if _normalize_last(env) is not None:
         return EXIT_USAGE
+    if getattr(env.args, "sessions_cmd", None) == "export" and getattr(env.args, "summary", False):
+        return _cmd_sessions_export_summary(env)
     if env.server_mode:
         return _cmd_sessions_server(env)
     return _cmd_sessions_local(env)

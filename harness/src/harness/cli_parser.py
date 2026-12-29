@@ -219,6 +219,7 @@ def _build_parser() -> SqwidixParser:
     s_show.add_argument("--agent", help="Отфильтровать события конкретного агента (root, root.1...)")
     s_exp = sess("export", positional="session_id")
     s_exp.add_argument("--output", "-o", help="Путь для сохранения Markdown-отчёта")
+    s_exp.add_argument("--summary", action="store_true", help="Ограниченная читаемая сводка записи сессии (не контекст модели)")
     s_card = sess("card", positional="session_id")
     s_card.add_argument("--html", action="store_true", help="Вывести карточку итога как безопасный HTML")
     for name in ("resume", "fork"):
