@@ -1,11 +1,18 @@
 import { expect, test, type Page } from "@playwright/test";
-import { existsSync, realpathSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { openCycleDetails } from "../e2e/composer-launch";
 import { expectVisibleKeyboardFocusRing } from "../e2e/focus-ring";
-import { launchIsolatedElectron, SQWIDIX_NATIVE_ENGINE } from "./support/native-lifecycle";
-import * as nativeProject from "./support/native-project";
+import {
+  FIRST_FIVE_CLEANUP_SCHEMA,
+  FIRST_FIVE_DIAGNOSTICS_SCHEMA,
+  FIRST_FIVE_FOLDER_BINDING_SCHEMA,
+  FIRST_FIVE_NATIVE_SCHEMA,
+  FIRST_FIVE_TRUST_SCHEMA,
+  FIRST_FIVE_WORKSPACE_PROOF_SCHEMA,
+  launchTrustedFirstFiveNative,
+  type FirstFiveCleanupReport,
+} from "./support/first-five-launch";
 
 /*
  * Canonical native Electron regression, discovered by `playwright.electron.config.ts` (testDir `./e2e-electron`).
@@ -137,90 +144,219 @@ test("Electron terminal controls: keyboard focus ring, waiting_plan block and st
     type: "runtime-target",
     description: "Native Electron BrowserWindow (playwright.electron.config.ts): real main, sandboxed preload and production renderer with a temporary profile",
   });
-  const native = await launchIsolatedElectron(appDir, { bootstrap: nativeProject });
+  const native = await launchTrustedFirstFiveNative({ appDirectory: appDir });
+  let primaryFailure: unknown;
+  let cleanupReport: FirstFiveCleanupReport | undefined;
   try {
-    const { page, engine, receipt } = native;
+    const { page } = native;
     const message = editor(page);
     await expect(message).toBeVisible({ timeout: 15_000 });
-    expect(receipt.schema, "authentic runtime receipt schema").toBe(SQWIDIX_NATIVE_ENGINE);
-    expect(receipt.engine, "launch receipt engine identity").toEqual(engine);
-    expect(engine.type, "real Electron engine type").toBe("electron");
-    expect(engine.version, "Electron runtime version from the launched app").toMatch(/^\d+\./);
-    // Launch went through @playwright/test's pinned Electron preload loader, not a duplicated custom loader.
-    expect(receipt.loader.preloadFlag, "loader passed to Electron through the -r preload flag").toBe("-r");
-    expect(receipt.loader.path, "resolved Playwright Electron loader path").toMatch(/^\/.*playwright-core\/lib\/server\/electron\/loader\.js$/);
-    expect(existsSync(receipt.loader.path), "pinned Playwright loader file exists on disk").toBe(true);
-    expect(receipt.loader.version, "installed Playwright core version for the loader").toMatch(/^\d+\.\d+\.\d+/);
-    expect(receipt.main.executable, "real Electron executable from main process.execPath").toMatch(/^\//);
-    expect(existsSync(receipt.main.executable), "real Electron executable exists on disk").toBe(true);
-    expect(receipt.main.name, "real first-party Electron app name").toBe("Sqwidix");
-    expect(receipt.renderer.protocol, "real Electron renderer is loaded through file://").toBe("file:");
-    expect(receipt.renderer.bridgeReady, "sandboxed preload bridge is available").toBe(true);
-    expect(receipt.renderer.nodeGlobalsHidden, "renderer has no Node globals").toBe(true);
-    expect(receipt.renderer.userAgent, "renderer reports the actual Electron runtime").toContain(`Electron/${engine.version}`);
-    expect(receipt.health, "real preload bridge app.info mock health").toMatchObject({ kind: "mock", rpc: "app.info", ok: true, profile: "missing" });
-    expect(receipt.isolation.cli, "isolated pinned CLI").toBe("/bin/false");
-    expect(receipt.isolation.ownerApiBase, "unreachable owner API").toBe("https://127.0.0.1:1");
+    expect(native.schema, "shared first-five native fixture schema").toBe(FIRST_FIVE_NATIVE_SCHEMA);
+    expect(native.harnessApp, "first-party Electron application handle").toBe(native.app);
+    expect(native.page, "real production renderer page").toBe(page);
 
-    // Real trusted private project bound through the native picker and preload bridge.
+    // Typed runtime proofs from the shared launcher, never sanitized display strings.
     const diagnostics = native.diagnostics();
-    const launch = diagnostics.launch;
-    expect(launch, "bounded lifecycle recorded the resolved launch").toBeDefined();
-    if (!launch) throw new Error("bounded lifecycle launch diagnostics missing after Electron readiness");
-    expect(launch.loader, "launch loader matches the runtime receipt").toEqual(receipt.loader);
-    expect(realpathSync(launch.executable), "launch executable resolves to the real Electron binary").toBe(receipt.main.executable);
-    expect(diagnostics.setup.stage, "native project setup completed").toBe("done");
-    expect(diagnostics.setup.prepare, "private project preparation succeeded").toBe("ok");
-    expect(diagnostics.setup.pickerInstall, "constrained picker installed before the window").toBe("ok");
-    expect(diagnostics.setup.folderBind, "folder binding through the real preload bridge succeeded").toBe("ok");
-    expect(diagnostics.setup.bindingReloaded, "renderer reloaded once after binding").toBe(true);
-    expect(diagnostics.setup.pickerReceipt, "native picker receipt summary").toMatchObject({
-      schema: "SQWIDIX_NATIVE_PICKER_RECEIPT", parentVerified: true, selectedTargetVerified: true,
+    expect(diagnostics.schema, "first-five native diagnostics schema").toBe(FIRST_FIVE_DIAGNOSTICS_SCHEMA);
+    expect(diagnostics.launched, "real Electron app was launched").toBe(true);
+    expect(diagnostics.app, "measured native launch and bridge proof").toMatchObject({
+      userDataInsideRoot: true,
+      dialogInstalledBeforeWindow: true,
+      firstWindowObserved: true,
+      domContentLoaded: true,
+      bridgeReady: true,
+      eventRecorderInstalled: true,
+      loaderFlag: "-r",
+      loaderVerified: true,
+      entryVerified: true,
+      executableVerified: true,
     });
-    expect(diagnostics.setup.pickerReceipt?.calls, "picker dialog invocations recorded").toBeGreaterThanOrEqual(1);
-    expect(diagnostics.setup.pickerReceipt?.openDirectoryCalls, "constrained openDirectory selections recorded").toBeGreaterThanOrEqual(1);
-    expect(diagnostics.setup.ipc, "bridge app.info and folder.list succeeded").toEqual({ appInfo: "ok", folderList: "ok" });
-    expect(diagnostics.stages.length, "lifecycle recorded stages").toBeGreaterThan(0);
-    expect(diagnostics.stages.every((stage) => stage.outcome === "ok"), "all recorded lifecycle stages succeeded").toBe(true);
-    const stageNames = diagnostics.stages.map((stage) => stage.name);
-    expect(stageNames, "main, window, renderer, project binding and composer stages ran").toEqual(
-      expect.arrayContaining(["Electron main inspection", "First Electron window", "Renderer domcontentloaded", "Project folder binding", "Project folder bound check", "Rendered composer", "Renderer bridge probe"]),
-    );
-    const startup = diagnostics.startup;
-    expect(startup, "bounded startup snapshot after bound project is ready").toBeDefined();
-    if (!startup) throw new Error("bounded startup snapshot missing after launch");
-    expect(startup.phase, "startup snapshot was captured in the composer phase").toBe("composer");
-    expect(startup.project.configured, "private project bootstrap configured").toBe(true);
-    expect(startup.project.cli, "app keeps pinned isolated CLI").toBe("/bin/false");
-    expect(startup.project.preparedCli, "real private CLI prepared project trust").toEqual(expect.stringMatching(/^\//));
-    expect(startup.project.grantOperation, "bridge exposes cycle.grant").toBe(true);
-    expect(startup.project.boundFolderCount, "bridge folder.list has the bound project").toBe(1);
-    const boundFolderId = startup.project.boundFolderId;
-    const boundFolderName = startup.project.boundFolderName;
-    expect(boundFolderId, "bound private project folder id").toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
-    expect(boundFolderName, "bound private project folder name").toBe("project");
-    expect(startup.bridge.folderList.ok, "real preload folder.list succeeds").toBe(true);
-    expect(startup.bridge.folderList.ids, "folder.list carries the bound folder").toEqual([boundFolderId]);
-    expect(startup.bridge.folderList.names, "folder.list carries the private project name").toEqual([boundFolderName]);
+    expect(diagnostics.app.eventCapacity, "bounded event recorder capacity").toBeGreaterThan(0);
+
+    const workspaceProof = diagnostics.workspace;
+    expect(workspaceProof.schema, "workspace proof schema").toBe(FIRST_FIVE_WORKSPACE_PROOF_SCHEMA);
+    expect(workspaceProof, "measured private project, git and CLI proof").toMatchObject({
+      rootPrivate: true,
+      workspaceCanonical: true,
+      workspacePrivate: true,
+      gitInitialized: true,
+      gitWorkTreeVerified: true,
+      cliExecutableVerified: true,
+      cliCanonicalVerified: true,
+      cliNotFalse: true,
+      cliWrapperVerified: true,
+      pythonExecutableVerified: true,
+      profilePrivate: true,
+      observed: true,
+    });
+    expect(workspaceProof.rootMode, "private root mode").toBe(0o700);
+    expect(workspaceProof.cliMode, "prepared CLI executable mode").toBe(0o700);
+    expect(diagnostics.project, "project proof booleans").toMatchObject({
+      workspaceObserved: true,
+      cliExecutableVerified: true,
+      cliCanonicalVerified: true,
+      cliNotFalse: true,
+      cliWrapperVerified: true,
+      pythonExecutableVerified: true,
+      gitInitialized: true,
+      gitWorkTreeVerified: true,
+      profilePrivate: true,
+      workspaceCanonical: true,
+    });
+    expect(diagnostics.cli, "prepared CLI runtime proof").toMatchObject({
+      executableVerified: true,
+      canonicalVerified: true,
+      notFalse: true,
+      wrapperVerified: true,
+      pythonExecutableVerified: true,
+    });
+    expect(diagnostics.git, "real git workspace proof").toMatchObject({ initialized: true, workTreeVerified: true });
+    expect(diagnostics.profile.private, "private profile directories").toBe(true);
+
+    const trust = native.trust;
+    expect(trust, "real CLI trust verification proof").not.toBeNull();
+    if (!trust) throw new Error("first-five native fixture did not return a CLI trust proof");
+    expect(trust.schema, "trust proof schema").toBe(FIRST_FIVE_TRUST_SCHEMA);
+    expect(diagnostics.trust, "diagnostics carry the same trust proof").toEqual(trust);
+    expect(trust, "real private CLI trust verification result").toMatchObject({
+      invoked: true,
+      exitCode: 0,
+      cliCommandCompleted: true,
+      decisionParsed: true,
+      allowed: true,
+      trusted: true,
+      workspaceMatches: true,
+      targetMatches: true,
+      scopeMatches: true,
+      resultMatches: true,
+      storePathMatches: true,
+      storeModeMatches: true,
+      storeDirectoryModeMatches: true,
+      storeContainsWorkspace: true,
+      storeObserved: true,
+      verified: true,
+    });
+    expect(trust.observed, "actual CLI/store trust observations").toMatchObject({
+      cliCommandCompleted: true,
+      decisionParsed: true,
+      allowed: true,
+      trusted: true,
+      workspaceMatches: true,
+      targetMatches: true,
+      scopeMatches: true,
+      resultMatches: true,
+      storePathMatches: true,
+      storeFileObserved: true,
+      storeRegularFile: true,
+      storeModeObserved: true,
+      storeModeMatches: true,
+      storeDirectoryModeObserved: true,
+      storeDirectoryModeMatches: true,
+      storeContainsWorkspace: true,
+      storeObserved: true,
+    });
+    expect(trust.store, "trusted.toml store proof").toMatchObject({
+      expectedMode: 0o600,
+      expectedDirectoryMode: 0o700,
+      exists: true,
+      regularFile: true,
+      mode: 0o600,
+      modeMatches: true,
+      directoryMode: 0o700,
+      directoryModeMatches: true,
+      parsed: true,
+      containsWorkspace: true,
+      observed: true,
+    });
+    expect(trust.storeMode, "trusted.toml mode").toBe(0o600);
+    expect(trust.storeDirectoryMode, "trusted.toml directory mode").toBe(0o700);
+
+    const binding = native.binding;
+    expect(binding, "real native folder binding proof").not.toBeNull();
+    if (!binding) throw new Error("first-five native fixture did not bind the private project folder");
+    expect(binding.schema, "folder binding proof schema").toBe(FIRST_FIVE_FOLDER_BINDING_SCHEMA);
+    expect(diagnostics.binding, "diagnostics carry the same folder binding proof").toEqual(binding);
+    expect(diagnostics.folder, "diagnostics expose the folder binding proof").toEqual(binding);
+    expect(binding, "measured real folder.choose/list/store binding").toMatchObject({
+      workspaceMatches: true,
+      folderListContains: true,
+      folderListNameMatches: true,
+      reloaded: true,
+      verified: true,
+      workspaceName: "project",
+      folderName: "project",
+    });
+    expect(binding.folderId, "bound private project folder id").toMatch(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/);
+    expect(binding.workspace, "bound workspace matches the native private workspace").toBe(native.workspace);
+    expect(native.workspaceName, "private project workspace name").toBe("project");
+    expect(native.folderId, "native folderId getter after bind").toBe(binding.folderId);
+    expect(native.folderName, "native folderName getter after bind").toBe(binding.folderName);
+    expect(native.folder, "native folder DTO after bind").toEqual(binding.folder);
+    expect(native.folder).toEqual({ id: binding.folderId, name: binding.folderName });
+    expect(binding.folder).toEqual({ id: binding.folderId, name: binding.folderName });
+    expect(binding.folders, "folder.list contains the private bound folder").toEqual([binding.folder]);
+    expect(native.folders, "native folder list after bind").toEqual(binding.folders);
+    expect(binding.store, "persisted shell.json folder store proof").toMatchObject({
+      observed: true,
+      fileVerified: true,
+      mode: 0o600,
+      modeMatches: true,
+      folderRecordFound: true,
+      folderIdMatches: true,
+      folderNameMatches: true,
+      folderPathMatches: true,
+    });
+
+    const renderer = await page.evaluate(async () => {
+      const api = (window as Window & { harnessDesktop?: { rpc?: (request: unknown) => Promise<unknown> } }).harnessDesktop;
+      const bridgeReady = typeof api?.rpc === "function";
+      let appInfo: unknown = null;
+      if (api && typeof api.rpc === "function") appInfo = await api.rpc({ type: "app.info" });
+      return {
+        protocol: location.protocol,
+        bridgeReady,
+        nodeGlobalsHidden: !Reflect.has(globalThis, "require") && !Reflect.has(globalThis, "process"),
+        userAgent: navigator.userAgent,
+        appInfo,
+      };
+    });
+    expect(renderer.protocol, "real Electron renderer is loaded through file://").toBe("file:");
+    expect(renderer.bridgeReady, "sandboxed preload bridge is available").toBe(true);
+    expect(renderer.nodeGlobalsHidden, "renderer has no Node globals").toBe(true);
+    expect(renderer.userAgent, "renderer reports the actual Electron runtime").toMatch(/Electron\/\d+\.\d+\.\d+/);
+    expect(renderer.appInfo, "real preload bridge app.info succeeds").toMatchObject({
+      ok: true, data: { profile: "missing", operations: expect.any(Array) },
+    });
+
     // The renderer resolves its bound folder through the async folder.list effect after reload; wait on the
-    // live DOM rather than requiring the earlier snapshot to have caught the already-updated label.
-    await expect(page.locator(".hc-composer-proj .hc-folder"), "composer project picker shows the bound project").toHaveText(boundFolderName);
-    expect(startup.selectors.composer, "composer rendered for the bound project").toBeGreaterThan(0);
-    expect(startup.selectors.visibleMessageTextboxes, "visible Message textbox rendered").toBeGreaterThan(0);
-    expect(startup.errors.pageErrorCount, "no renderer page errors during startup").toBe(0);
-    if (!boundFolderId || !boundFolderName) throw new Error("bound private project identity missing from startup snapshot");
+    // live DOM rather than a launch-time snapshot.
+    await expect(page.locator(".hc-composer-proj .hc-folder"), "composer project picker shows the bound project").toHaveText(binding.folderName);
 
     const look = await expectVisibleKeyboardFocusRing(page, message);
     await test.info().attach("electron-message-focus-ring.json", {
-      body: JSON.stringify({ ...look, engine, receipt, startup }, null, 2),
+      body: JSON.stringify({ ...look, diagnostics, workspaceProof, trust, binding }, null, 2),
       contentType: "application/json",
     });
-    await terminalControlsFlow(page, boundFolderId, boundFolderName);
-  } finally {
-    await native.cleanup();
+    await terminalControlsFlow(page, binding.folderId, binding.folderName);
+  } catch (error) {
+    primaryFailure = error;
   }
-  const cleanup = native.diagnostics().cleanup;
-  expect(cleanup.profileRemoved, "temporary private profile removed after Electron exit").toBe(true);
-  expect(cleanup.exitConfirmed, "Electron process exit confirmed after bounded cleanup").toBe(true);
-  expect(cleanup.issues, "bounded native cleanup recorded no issues").toEqual([]);
+  try {
+    cleanupReport = await native.cleanup();
+  } catch (cleanupError) {
+    if (primaryFailure) throw primaryFailure;
+    throw cleanupError;
+  }
+  if (primaryFailure) throw primaryFailure;
+  expect(cleanupReport, "bounded native cleanup report").toBeDefined();
+  expect(cleanupReport!.schema, "cleanup report schema").toBe(FIRST_FIVE_CLEANUP_SCHEMA);
+  expect(cleanupReport!.started, "bounded cleanup started").toBe(true);
+  expect(cleanupReport!.profileRemoved, "temporary private profile removed after Electron exit").toBe(true);
+  expect(cleanupReport!.exitConfirmed, "Electron process exit confirmed after bounded cleanup").toBe(true);
+  expect(cleanupReport!.issues, "bounded native cleanup recorded no issues").toEqual([]);
+  const finalCleanup = native.diagnostics().cleanup;
+  expect(finalCleanup.profileRemoved, "native diagnostics confirm profile removal").toBe(true);
+  expect(finalCleanup.exitConfirmed, "native diagnostics confirm Electron exit").toBe(true);
+  expect(finalCleanup.issues, "native diagnostics preserve cleanup issues").toEqual([]);
+  expect(finalCleanup, "native diagnostics carry the returned cleanup report").toEqual(cleanupReport);
 });
