@@ -822,7 +822,7 @@ def test_receipt_read_shell_distinguishes_absent_empty_and_wrong_type(tmp_path: 
 def _local_shell_remote() -> FakeRemote:
     class LocalShellRemote(FakeRemote):
         def runner(self, argv, **kwargs):
-            if argv[-1].startswith("python3 -c "):
+            if argv[-1].startswith(("python3 -c ", "if [ ! -e ")):
                 proc = subprocess.run(["sh", "-c", argv[-1]], capture_output=True, text=True, check=False)
                 return subprocess.CompletedProcess(argv, proc.returncode, proc.stdout, proc.stderr)
             return super().runner(argv, **kwargs)
