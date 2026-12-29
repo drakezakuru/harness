@@ -1849,15 +1849,16 @@ _RESET_ACTOR_CENTER = (230.0, 502.0)
 _RESET_STALE_SHIFT = (600.0, 0.0)
 
 
-def _reset_scene_frame(t_ms: float) -> list[int]:
-    """Static green bar at fillRect(140,470,180,64) with a moving warm torch."""
+def _reset_scene_frame(t_ms: float, *, actor_x_px: float = 140.0) -> list[int]:
+    """Green actor bar (fillRect at actor_x_px,470,180,64) with a moving warm torch."""
     width, height = 48, 36
     background = (11, 17, 32)
     green = (101, 163, 13)
     warm = (251, 191, 36)
     cells = [background] * (width * height)
+    left_column = int(round(actor_x_px / 20.0))
     for y in range(23, 27):
-        for x in range(7, 16):
+        for x in range(left_column, left_column + 9):
             cells[y * width + x] = green
     torch_x = 790.0 / 20.0
     torch_y = 170.0 / 20.0
@@ -1880,6 +1881,88 @@ def _reset_scene_frame(t_ms: float) -> list[int]:
     return frame
 
 
+def _source_trace_observes_attribute_reset(kind: str) -> bool:
+    """Whether the active source trace script instruments this attribute path.
+
+    The deterministic fake models the tracer's shadow state: native DOM
+    attribute/alias mutations always reset the fake browser context, while
+    reset evidence becomes visible in the synthetic trace only when the
+    injected source tracer actually hooks that mutation path. Pre-fix b469
+    only wrapped HTMLCanvasElement property/setAttribute methods, so Attr,
+    NamedNodeMap and Element.prototype alias resets remained invisible. A
+    bounded MutationObserver or the exact native wrapper surface makes the
+    corresponding path traceable; missing instrumentation stays fail-closed.
+    """
+    script = getattr(corpus, "_CANVAS_TRACE_SCRIPT", "")
+    if "MutationObserver" in script and "attributes" in script:
+        return True
+    element_only = script.replace("HTMLCanvasElement.prototype", "")
+    if kind in {"attr-node-width-value", "attr-node-height-value"}:
+        return "Attr.prototype" in script and "value" in script
+    if kind.startswith("namednodemap-removeNamedItem"):
+        return "NamedNodeMap.prototype" in script and "removeNamedItem" in script
+    if kind.startswith("namednodemap-setNamedItem"):
+        return "NamedNodeMap.prototype" in script and "setNamedItem" in script
+    if kind.startswith("removeAttributeNode"):
+        return "Element.prototype" in element_only and "removeAttributeNode" in script
+    if kind.startswith("Element.prototype.setAttributeNS"):
+        return "Element.prototype" in element_only and "setAttributeNS" in script
+    if kind.startswith("Element.prototype.setAttribute"):
+        return "Element.prototype" in element_only and "setAttribute" in script
+    return False
+
+
+class _CanvasAttr:
+    """Minimal Attr node whose .value mutation triggers the owning element."""
+
+    def __init__(self, element: _ResetCanvasElement | None, name: str, value: str,
+                 namespace: str | None = None) -> None:
+        self.owner = element
+        self.name = name
+        self.localName = name
+        self.namespaceURI = namespace
+        self._value = value
+
+    @property
+    def value(self) -> str:
+        return self._value
+
+    @value.setter
+    def value(self, new_value: object) -> None:
+        text = str(new_value)
+        self._value = text
+        if self.owner is not None:
+            self.owner._attribute_node_value_changed(self, text)
+
+
+class _NamedNodeMap:
+    """Minimal NamedNodeMap/attributes implementation preserving native resets."""
+
+    def __init__(self, element: _ResetCanvasElement) -> None:
+        self._element = element
+
+    def setNamedItem(self, attr: _CanvasAttr) -> _CanvasAttr | None:
+        return self._element._set_attribute_node(attr, namespaced=False)
+
+    def setNamedItemNS(self, attr: _CanvasAttr) -> _CanvasAttr | None:
+        return self._element._set_attribute_node(attr, namespaced=True)
+
+    def removeNamedItem(self, name: str) -> _CanvasAttr:
+        return self._element._remove_named_item(name, namespaced=False)
+
+    def removeNamedItemNS(self, namespace: object, local_name: str) -> _CanvasAttr:
+        return self._element._remove_named_item(local_name, namespaced=True)
+
+    def getNamedItem(self, name: str) -> _CanvasAttr | None:
+        return self._element.get_attribute_node(name)
+
+    def getNamedItemNS(self, namespace: object, local_name: str) -> _CanvasAttr | None:
+        return self._element.get_attribute_node(local_name)
+
+    def __len__(self) -> int:
+        return len(self._element._attrs)
+
+
 class _ResetCanvasElement:
     """Fake canvas element with native width/height/attribute reset semantics."""
 
@@ -1890,14 +1973,41 @@ class _ResetCanvasElement:
         self.reset_count = 0
         self.reset_records: list[str] = []
         self.other_attributes: list[tuple[str, str]] = []
+        self.trace_active = False
+        self._attrs: dict[str, _CanvasAttr] = {
+            "width": _CanvasAttr(self, "width", "960"),
+            "height": _CanvasAttr(self, "height", "720"),
+        }
+        self._attributes_view = _NamedNodeMap(self)
+
+    @property
+    def attributes(self) -> _NamedNodeMap:
+        return self._attributes_view
+
+    def _parse_dimension(self, value: object, fallback: int) -> int:
+        try:
+            parsed = int(str(value))
+        except (TypeError, ValueError):
+            return fallback
+        return parsed if parsed >= 0 else fallback
+
+    def _sync_attribute(self, name: str, value: int) -> None:
+        attr = self._attrs.get(name)
+        if attr is not None:
+            attr._value = str(value)
 
     def _apply_native_reset(self, kind: str, *, width: int | None = None, height: int | None = None) -> None:
         if width is not None:
             self._width = width
+            self._sync_attribute("width", width)
         if height is not None:
             self._height = height
-        self.reset_count += 1
-        self.reset_records.append(kind)
+            self._sync_attribute("height", height)
+        if self.trace_active:
+            self.reset_count += 1
+            self.reset_records.append(kind)
+        else:
+            self.page.pretrace_native_resets.append(kind)
         self.page._native_context_reset()
 
     @property
@@ -1916,14 +2026,90 @@ class _ResetCanvasElement:
     def height(self, value: int) -> None:
         self._apply_native_reset("height-setter", height=int(value))
 
+    def get_attribute_node(self, name: object) -> _CanvasAttr | None:
+        return self._attrs.get(str(name).strip().lower())
+
     def set_attribute(self, name: object, value: object) -> None:
         attribute = str(name).strip().lower()
         if attribute == "width":
-            self._apply_native_reset("setAttribute:width", width=int(str(value)))
+            self._apply_native_reset("setAttribute:width", width=self._parse_dimension(value, self.width))
         elif attribute == "height":
-            self._apply_native_reset("setAttribute:height", height=int(str(value)))
+            self._apply_native_reset("setAttribute:height", height=self._parse_dimension(value, self.height))
         else:
             self.other_attributes.append((attribute, str(value)))
+
+    def remove_attribute(self, name: object) -> None:
+        attribute = str(name).strip().lower()
+        self._attrs.pop(attribute, None)
+        if attribute == "width":
+            self._apply_native_reset("removeAttribute:width", width=300)
+        elif attribute == "height":
+            self._apply_native_reset("removeAttribute:height", height=150)
+        else:
+            self.other_attributes.append((attribute, "<removed>"))
+
+    def _attribute_node_value_changed(self, attr: _CanvasAttr, value: str) -> None:
+        name = attr.name.strip().lower()
+        if name == "width":
+            self._apply_native_reset("attr-node-width-value",
+                                     width=self._parse_dimension(value, self.width))
+        elif name == "height":
+            self._apply_native_reset("attr-node-height-value",
+                                     height=self._parse_dimension(value, self.height))
+
+    def _set_attribute_node(self, attr: _CanvasAttr, *, namespaced: bool) -> _CanvasAttr | None:
+        name = attr.name.strip().lower()
+        previous = self._attrs.get(name)
+        self._attrs[name] = attr
+        attr.owner = self
+        if name == "width":
+            kind = "namednodemap-setNamedItemNS:width" if namespaced else "namednodemap-setNamedItem:width"
+            self._apply_native_reset(kind, width=self._parse_dimension(attr.value, self.width))
+        elif name == "height":
+            kind = "namednodemap-setNamedItemNS:height" if namespaced else "namednodemap-setNamedItem:height"
+            self._apply_native_reset(kind, height=self._parse_dimension(attr.value, self.height))
+        return previous
+
+    def _remove_named_item(self, name: str, *, namespaced: bool) -> _CanvasAttr:
+        attribute = str(name).strip().lower()
+        removed = self._attrs.pop(attribute)
+        if attribute == "width":
+            kind = "namednodemap-removeNamedItemNS:width" if namespaced else "namednodemap-removeNamedItem:width"
+            self._apply_native_reset(kind, width=300)
+        elif attribute == "height":
+            kind = "namednodemap-removeNamedItemNS:height" if namespaced else "namednodemap-removeNamedItem:height"
+            self._apply_native_reset(kind, height=150)
+        return removed
+
+    def remove_attribute_node(self, attr: _CanvasAttr) -> _CanvasAttr:
+        attribute = attr.name.strip().lower()
+        current = self._attrs.get(attribute)
+        if current is not attr:
+            raise KeyError(attribute)
+        del self._attrs[attribute]
+        if attribute == "width":
+            self._apply_native_reset("removeAttributeNode:width", width=300)
+        elif attribute == "height":
+            self._apply_native_reset("removeAttributeNode:height", height=150)
+        return attr
+
+    def element_prototype_set_attribute(self, name: object, value: object) -> None:
+        attribute = str(name).strip().lower()
+        if attribute == "width":
+            self._apply_native_reset("Element.prototype.setAttribute:width",
+                                     width=self._parse_dimension(value, self.width))
+        elif attribute == "height":
+            self._apply_native_reset("Element.prototype.setAttribute:height",
+                                     height=self._parse_dimension(value, self.height))
+
+    def element_prototype_set_attribute_ns(self, namespace: object, name: object, value: object) -> None:
+        attribute = str(name).strip().lower()
+        if attribute == "width":
+            self._apply_native_reset("Element.prototype.setAttributeNS:width",
+                                     width=self._parse_dimension(value, self.width))
+        elif attribute == "height":
+            self._apply_native_reset("Element.prototype.setAttributeNS:height",
+                                     height=self._parse_dimension(value, self.height))
 
 
 class _ResetTracePage:
@@ -1934,20 +2120,40 @@ class _ResetTracePage:
     Pixels never move: the actor bbox stays at (140,470,320,534).
     """
 
-    _RESET_DRAW_SEQUENCE = (
+    _DIRECT_RESET_KINDS = (
         "width-setter",
         "height-setter",
         "setAttribute:width",
         "setAttribute:height",
     )
+    _ATTRIBUTE_RESET_KINDS = (
+        "attr-node-width-value",
+        "attr-node-height-value",
+        "namednodemap-setNamedItem:width",
+        "namednodemap-setNamedItem:height",
+        "namednodemap-setNamedItemNS:width",
+        "namednodemap-removeNamedItem:width",
+        "namednodemap-removeNamedItem:height",
+        "removeAttributeNode:width",
+        "removeAttributeNode:height",
+        "Element.prototype.setAttribute:width",
+        "Element.prototype.setAttribute:height",
+        "Element.prototype.setAttributeNS:width",
+    )
+    _RESET_DRAW_SEQUENCE = _DIRECT_RESET_KINDS + _ATTRIBUTE_RESET_KINDS
 
-    def __init__(self, *, reset_kind: str) -> None:
+    def __init__(self, *, reset_kind: str = "width-setter", moving: bool = False,
+                 pretrace_resizes: bool = False, benign_attribute_mutations: bool = False) -> None:
         if reset_kind not in self._RESET_DRAW_SEQUENCE:
             raise ValueError(f"unknown reset kind: {reset_kind}")
         self.now = 0.0
         self.active = False
         self.active_start = 0.0
+        self.moving = moving
+        self.benign_attribute_mutations = benign_attribute_mutations
         self.reset_kind = reset_kind
+        self.pretrace_native_resets: list[str] = []
+        self.pretrace_resizes = pretrace_resizes
         self.element = _ResetCanvasElement(self)
         self.native_transform = (0.0, 0.0)
         self.native_stack: list[tuple[float, float]] = []
@@ -1960,6 +2166,21 @@ class _ResetTracePage:
         self.frame_count = 0
         self.button = _BarButton(self)  # type: ignore[arg-type]
         self.canvas = _BarCanvas(self)  # type: ignore[arg-type]
+        if pretrace_resizes:
+            self._pretrace_size_canvas()
+
+    def _pretrace_size_canvas(self) -> None:
+        """Legitimate native sizing before any trace state exists."""
+        element = self.element
+        width_attr = element.get_attribute_node("width")
+        height_attr = element.get_attribute_node("height")
+        assert width_attr is not None and height_attr is not None
+        width_attr.value = str(element.width)
+        height_attr.value = str(element.height)
+        element.attributes.setNamedItem(_CanvasAttr(element, "width", "960"))
+        element.attributes.setNamedItem(_CanvasAttr(element, "height", "720"))
+        element.element_prototype_set_attribute("width", "960")
+        element.element_prototype_set_attribute_ns(None, "height", "720")
 
     def add_init_script(self, script: str) -> None:
         self.init_scripts.append(script)
@@ -1982,15 +2203,67 @@ class _ResetTracePage:
         if self.shadow_stack:
             self.shadow_transform = self.shadow_stack.pop()
 
+    def _restore_size_through_named_map(self, name: str) -> None:
+        value = "960" if name == "width" else "720"
+        self.element.attributes.setNamedItem(_CanvasAttr(self.element, name, value))
+
     def _invoke_reset(self) -> None:
-        if self.reset_kind == "width-setter":
-            self.element.width = self.element.width
-        elif self.reset_kind == "height-setter":
-            self.element.height = self.element.height
-        elif self.reset_kind == "setAttribute:width":
-            self.element.set_attribute("width", str(self.element.width))
-        elif self.reset_kind == "setAttribute:height":
-            self.element.set_attribute("height", str(self.element.height))
+        element = self.element
+        kind = self.reset_kind
+        if kind == "width-setter":
+            element.width = element.width
+        elif kind == "height-setter":
+            element.height = element.height
+        elif kind == "setAttribute:width":
+            element.set_attribute("width", str(element.width))
+        elif kind == "setAttribute:height":
+            element.set_attribute("height", str(element.height))
+        elif kind == "attr-node-width-value":
+            node = element.get_attribute_node("width")
+            assert node is not None
+            node.value = str(element.width)
+        elif kind == "attr-node-height-value":
+            node = element.get_attribute_node("height")
+            assert node is not None
+            node.value = str(element.height)
+        elif kind == "namednodemap-setNamedItem:width":
+            element.attributes.setNamedItem(_CanvasAttr(element, "width", str(element.width)))
+        elif kind == "namednodemap-setNamedItem:height":
+            element.attributes.setNamedItem(_CanvasAttr(element, "height", str(element.height)))
+        elif kind == "namednodemap-setNamedItemNS:width":
+            element.attributes.setNamedItemNS(
+                _CanvasAttr(element, "width", str(element.width), namespace=None)
+            )
+        elif kind == "namednodemap-removeNamedItem:width":
+            element.attributes.removeNamedItem("width")
+            self._restore_size_through_named_map("width")
+        elif kind == "namednodemap-removeNamedItem:height":
+            element.attributes.removeNamedItem("height")
+            self._restore_size_through_named_map("height")
+        elif kind == "removeAttributeNode:width":
+            node = element.get_attribute_node("width")
+            assert node is not None
+            element.remove_attribute_node(node)
+            self._restore_size_through_named_map("width")
+        elif kind == "removeAttributeNode:height":
+            node = element.get_attribute_node("height")
+            assert node is not None
+            element.remove_attribute_node(node)
+            self._restore_size_through_named_map("height")
+        elif kind == "Element.prototype.setAttribute:width":
+            element.element_prototype_set_attribute("width", str(element.width))
+        elif kind == "Element.prototype.setAttribute:height":
+            element.element_prototype_set_attribute("height", str(element.height))
+        elif kind == "Element.prototype.setAttributeNS:width":
+            element.element_prototype_set_attribute_ns(None, "width", str(element.width))
+
+    def _trace_observes_reset(self, kind: str) -> bool:
+        if kind in self._DIRECT_RESET_KINDS:
+            return True
+        return _source_trace_observes_attribute_reset(kind)
+
+    def _visible_reset_records(self) -> list[str]:
+        return [kind for kind in self.element.reset_records if self._trace_observes_reset(kind)]
 
     def _actor_op(self, center_x: float, center_y: float) -> dict:
         return {
@@ -2004,11 +2277,22 @@ class _ResetTracePage:
         }
 
     def render_current_frame(self) -> list[int]:
+        if not self.element.trace_active:
+            self.element.trace_active = True
         self.frame_count += 1
         if self.active:
             self._save()
             self._translate(*_RESET_STALE_SHIFT)
-            self._invoke_reset()
+            if not self.moving:
+                self._invoke_reset()
+            if self.benign_attribute_mutations:
+                # Detached Attr and non-size attributes must not invalidate a
+                # traced canvas or alter its native context state.
+                _CanvasAttr(None, "width", "500").value = "640"
+                self.element.set_attribute("data-state", "patrol")
+                self.element.attributes.setNamedItem(
+                    _CanvasAttr(self.element, "data-phase", "active")
+                )
         native_at_draw = self.native_transform
         shadow_at_draw = self.shadow_transform
         trace_center = (
@@ -2018,25 +2302,31 @@ class _ResetTracePage:
         op = self._actor_op(*trace_center)
         if self.active:
             self._restore()
+        actor_x_px = _RESET_ACTOR_BBOX[0] + (shadow_at_draw[0] if (self.active and self.moving) else 0.0)
         self.draw_records.append({
             "active": self.active,
-            "native_bbox": list(_RESET_ACTOR_BBOX),
+            "native_bbox": [_RESET_ACTOR_BBOX[0] + (native_at_draw[0] if (self.active and self.moving) else 0.0),
+                            _RESET_ACTOR_BBOX[1],
+                            _RESET_ACTOR_BBOX[2] + (native_at_draw[0] if (self.active and self.moving) else 0.0),
+                            _RESET_ACTOR_BBOX[3]],
             "native_transform_at_draw": [native_at_draw[0], native_at_draw[1]],
             "shadow_transform_at_draw": [shadow_at_draw[0], shadow_at_draw[1]],
             "trace_center": [trace_center[0], trace_center[1]],
             "reset_count": self.element.reset_count,
+            "actor_x_px": actor_x_px,
         })
+        visible_resets = self._visible_reset_records()
         self.current_trace = {
             "available": True,
             "frames_completed": self.frame_count,
             "frame_id": self.frame_count,
             "draw_count": 4,
             "ops": [op],
-            "unsupported": [],
+            "unsupported": ["canvas_state_reset"] if visible_resets else [],
             "malformed": False,
-            "reset_count": self.element.reset_count,
+            "reset_count": len(visible_resets),
         }
-        return _reset_scene_frame(self.now)
+        return _reset_scene_frame(self.now, actor_x_px=actor_x_px)
 
     def on(self, event: str, handler: object) -> None:
         return None
@@ -2125,3 +2415,165 @@ def test_canvas_state_reset_invalidates_stale_trace_motion(
         assert all(record["trace_center"] == list(_RESET_ACTOR_CENTER) for record in page.draw_records[8:])
         assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in page.draw_records[8:])
         assert all(record["shadow_transform_at_draw"] == [0.0, 0.0] for record in page.draw_records[8:])
+
+
+@pytest.mark.parametrize(
+    ("reset_kind", "expected_records"),
+    [
+        ("attr-node-width-value", ["attr-node-width-value"]),
+        ("attr-node-height-value", ["attr-node-height-value"]),
+        ("namednodemap-setNamedItem:width", ["namednodemap-setNamedItem:width"]),
+        ("namednodemap-setNamedItem:height", ["namednodemap-setNamedItem:height"]),
+        ("namednodemap-setNamedItemNS:width", ["namednodemap-setNamedItemNS:width"]),
+        ("namednodemap-removeNamedItem:width",
+         ["namednodemap-removeNamedItem:width", "namednodemap-setNamedItem:width"]),
+        ("namednodemap-removeNamedItem:height",
+         ["namednodemap-removeNamedItem:height", "namednodemap-setNamedItem:height"]),
+        ("removeAttributeNode:width",
+         ["removeAttributeNode:width", "namednodemap-setNamedItem:width"]),
+        ("removeAttributeNode:height",
+         ["removeAttributeNode:height", "namednodemap-setNamedItem:height"]),
+        ("Element.prototype.setAttribute:width", ["Element.prototype.setAttribute:width"]),
+        ("Element.prototype.setAttribute:height", ["Element.prototype.setAttribute:height"]),
+        ("Element.prototype.setAttributeNS:width", ["Element.prototype.setAttributeNS:width"]),
+    ],
+    ids=[
+        "attr-node-width-value",
+        "attr-node-height-value",
+        "namednodemap-setNamedItem-width",
+        "namednodemap-setNamedItem-height",
+        "namednodemap-setNamedItemNS-width",
+        "namednodemap-removeNamedItem-width",
+        "namednodemap-removeNamedItem-height",
+        "removeAttributeNode-width",
+        "removeAttributeNode-height",
+        "Element.prototype.setAttribute-width",
+        "Element.prototype.setAttribute-height",
+        "Element.prototype.setAttributeNS-width",
+    ],
+)
+def test_canvas_attribute_api_reset_invalidates_stale_trace_motion(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    reset_kind: str,
+    expected_records: list[str],
+):
+    page = _ResetTracePage(reset_kind=reset_kind)
+    target = tmp_path / "canvas-attribute-reset.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_artifact("CAN-02", target)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert details["patrol_trace_status"] == "unsupported", result
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_actor_ops"] == 0, result
+    assert details["trace_shift_limit"] >= 1.0, result
+    assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
+    assert page.trace_reads >= 8
+    # Native DOM reset semantics preserved: dimensions end where they started,
+    # rendered pixels never move, and the actual context transform resets while
+    # the untrusted shadow geometry claims translation.
+    assert page.element.width == 960
+    assert page.element.height == 720
+    per_frame = len(expected_records)
+    assert page.element.reset_records == expected_records * 4, page.element.reset_records
+    assert page.element.reset_count == per_frame * 4
+    assert len(page.draw_records) >= 8
+    for record in page.draw_records:
+        assert record["native_bbox"] == list(_RESET_ACTOR_BBOX), record
+        assert record["actor_x_px"] == _RESET_ACTOR_BBOX[0], record
+    patrol_records = page.draw_records[4:8]
+    assert all(record["active"] for record in patrol_records)
+    assert all(record["reset_count"] >= per_frame for record in patrol_records)
+    assert all(
+        record["trace_center"] == [
+            _RESET_ACTOR_CENTER[0] + _RESET_STALE_SHIFT[0],
+            _RESET_ACTOR_CENTER[1] + _RESET_STALE_SHIFT[1],
+        ]
+        for record in patrol_records
+    )
+    assert all(record["trace_center"] == list(_RESET_ACTOR_CENTER) for record in page.draw_records[:4])
+    assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in page.draw_records[:4])
+    assert all(record["shadow_transform_at_draw"] == [0.0, 0.0] for record in page.draw_records[:4])
+    assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in patrol_records)
+    assert all(record["shadow_transform_at_draw"] == list(_RESET_STALE_SHIFT) for record in patrol_records)
+    if len(page.draw_records) > 8:
+        assert all(record["trace_center"] == list(_RESET_ACTOR_CENTER) for record in page.draw_records[8:])
+        assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in page.draw_records[8:])
+        assert all(record["shadow_transform_at_draw"] == [0.0, 0.0] for record in page.draw_records[8:])
+
+
+def test_pretrace_canvas_sizing_keeps_supported_motion_verified(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _ResetTracePage(moving=True, pretrace_resizes=True)
+    target = tmp_path / "canvas-pretrace-sizing.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_artifact("CAN-02", target)
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_status"] == "ok", result
+    assert details["stopped_trace_status"] == "ok", result
+    assert details["idle_trace_actor_ops"] >= 1, result
+    assert details["patrol_trace_actor_ops"] >= 1, result
+    assert details["patrol_trace_range"] > details["trace_shift_limit"], result
+    assert details["stopped_trace_range"] <= details["trace_shift_limit"], result
+    assert page.element.width == 960
+    assert page.element.height == 720
+    assert page.element.reset_count == 0
+    assert page.element.reset_records == []
+    assert len(page.pretrace_native_resets) >= 6
+    assert page.trace_reads >= 12
+    assert page.frame_count == 12
+    idle_records = page.draw_records[:4]
+    patrol_records = page.draw_records[4:8]
+    stopped_records = page.draw_records[8:12]
+    assert all(record["actor_x_px"] == 140.0 for record in idle_records)
+    assert all(record["actor_x_px"] == 740.0 for record in patrol_records)
+    assert all(record["actor_x_px"] == 140.0 for record in stopped_records)
+    assert all(record["trace_center"] == list(_RESET_ACTOR_CENTER) for record in idle_records + stopped_records)
+    assert all(
+        record["trace_center"] == [
+            _RESET_ACTOR_CENTER[0] + _RESET_STALE_SHIFT[0],
+            _RESET_ACTOR_CENTER[1] + _RESET_STALE_SHIFT[1],
+        ]
+        for record in patrol_records
+    )
+    assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
+
+
+def test_detached_and_non_size_attributes_do_not_reset_traced_canvas(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _ResetTracePage(moving=True, benign_attribute_mutations=True)
+    target = tmp_path / "canvas-benign-attributes.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_artifact("CAN-02", target)
+    assert result["passed"] is True, result
+    assert result["reason"] == "ok", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_status"] == "ok", result
+    assert details["stopped_trace_status"] == "ok", result
+    assert details["patrol_trace_range"] > details["trace_shift_limit"], result
+    assert page.element.width == 960
+    assert page.element.height == 720
+    assert page.element.reset_count == 0
+    assert page.element.reset_records == []
+    assert page.pretrace_native_resets == []
+    assert page.trace_reads >= 12
+    assert len(page.draw_records) == 12
+    patrol_records = page.draw_records[4:8]
+    assert all(record["native_transform_at_draw"] == list(_RESET_STALE_SHIFT) for record in patrol_records)
+    assert all(record["actor_x_px"] == 740.0 for record in patrol_records)
+    assert all(record["actor_x_px"] == 140.0 for record in page.draw_records[:4] + page.draw_records[8:])
+    assert all(record["reset_count"] == 0 for record in page.draw_records)
+    assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
