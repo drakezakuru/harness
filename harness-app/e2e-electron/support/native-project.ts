@@ -15,6 +15,7 @@ import { fileURLToPath } from "node:url";
 
 export const NATIVE_PROJECT_SCHEMA = "SQWIDIX_NATIVE_PROJECT" as const;
 export const NATIVE_PROJECT_BINDING_SCHEMA = "SQWIDIX_NATIVE_PROJECT_BINDING" as const;
+export const NATIVE_PICKER_RECEIPT_SCHEMA = "SQWIDIX_NATIVE_PICKER_RECEIPT" as const;
 
 export type NativeProjectFailure =
   | "unsupported_platform"
@@ -31,6 +32,7 @@ export type NativeProjectFailure =
   | "trust_failed"
   | "trust_store_invalid"
   | "picker_failed"
+  | "picker_receipt_invalid"
   | "folder_bind_failed"
   | "folder_outcome_mismatch"
   | "renderer_reload_failed"
@@ -88,6 +90,14 @@ export type NativeProject = {
   cleanup: () => Promise<void>;
 };
 
+export type NativePickerReceiptSummary = {
+  schema: typeof NATIVE_PICKER_RECEIPT_SCHEMA;
+  calls: number;
+  openDirectoryCalls: number;
+  parentVerified: true;
+  selectedTargetVerified: true;
+};
+
 export type NativeProjectBinding = {
   schema: typeof NATIVE_PROJECT_BINDING_SCHEMA;
   workspace: string;
@@ -97,6 +107,7 @@ export type NativeProjectBinding = {
   folders: { id: string; name: string }[];
   shell: { userData: string; file: string; mode: 0o600 };
   picker: NativeProjectPickerSettings;
+  pickerReceipt: NativePickerReceiptSummary;
   reloaded: boolean;
 };
 
@@ -113,10 +124,50 @@ type FixtureCleanup = {
   profileHome: string;
   removeWorkspace: boolean;
   removeTrustStore: boolean;
+  receiptPath: string;
+  removeReceipt: boolean;
   generatedCli?: CliResolution;
 };
 
+type PickerCallRecord = {
+  sequence: number;
+  operation: "showOpenDialog";
+  pre: {
+    openDirectory: boolean;
+    properties: string[];
+    hasParent: boolean;
+    parentDestroyed: boolean | null;
+    titlePresent: boolean;
+  };
+  post: {
+    resolved: true;
+    canceled: boolean;
+    selectedTargetMatched: boolean;
+  };
+};
+
+type PickerReceipt = {
+  schema: typeof NATIVE_PICKER_RECEIPT_SCHEMA;
+  version: 1;
+  calls: PickerCallRecord[];
+  truncated: boolean;
+};
+
+type PickerInstallation = {
+  root: string;
+  workspace: string;
+  workspaceName: string;
+  userData: string;
+  receiptPath: string;
+};
+
 const PROJECT_DIR_NAME = "project" as const;
+const PICKER_RECEIPT_FILE = ".native-picker-receipt.json" as const;
+const PICKER_PROPERTIES = new Set([
+  "openDirectory", "openFile", "noResolveAliases", "multiSelections", "showHiddenFiles", "createDirectory", "promptToCreate", "treatPackageAsDirectory", "dontAddToRecent",
+]);
+const pickerInstallations = new WeakMap<ElectronApplication, PickerInstallation>();
+const fixtureCleanups = new Map<string, FixtureCleanup>();
 const LIMITS = {
   cli: 10_000,
   git: 10_000,
@@ -132,6 +183,7 @@ const LIMITS = {
   maxCliStderr: 16 * 1024,
   maxTrustStoreBytes: 64 * 1024,
   maxShellStoreBytes: 256 * 1024,
+  maxPickerReceiptBytes: 16 * 1024,
 } as const;
 
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -735,6 +787,13 @@ async function cleanupOwnedFixture(fixture: FixtureCleanup): Promise<void> {
     await removeBounded(fixture.workspace, "Private project removal");
     if (existsSync(fixture.workspace)) fail("cleanup_failed", "Private project directory remained after removal");
   }
+  if (fixture.removeReceipt) {
+    if (!relativeInside(fixture.root, fixture.receiptPath) || basename(fixture.receiptPath) !== PICKER_RECEIPT_FILE) {
+      fail("cleanup_failed", "Refusing to remove a picker receipt outside the private root");
+    }
+    await removeBounded(fixture.receiptPath, "Picker instrumentation receipt removal", false);
+    if (existsSync(fixture.receiptPath)) fail("cleanup_failed", "Picker instrumentation receipt remained after removal");
+  }
   if (fixture.removeTrustStore) {
     if (!relativeInside(fixture.root, fixture.profileHome)) fail("cleanup_failed", "Refusing to remove trust outside the private root");
     const store = join(fixture.profileHome, ".sqwidix", "trusted.toml");
@@ -756,6 +815,7 @@ async function cleanupOwnedFixture(fixture: FixtureCleanup): Promise<void> {
       await removeEmptyDir(fixture.generatedCli.binDir);
     }
   }
+  fixtureCleanups.delete(fixture.workspace);
 }
 
 /**
@@ -773,7 +833,9 @@ export async function prepareNativeProject(options: { root: string; cli?: string
   const root = await validatePrivateRoot(options.root);
   const profile = await ensurePrivateProfile(root);
   const workspace = join(root, PROJECT_DIR_NAME);
+  const receiptPath = join(root, PICKER_RECEIPT_FILE);
   await assertAbsent(workspace, "project_exists", "Private project directory");
+  await assertAbsent(receiptPath, "picker_receipt_invalid", "Picker instrumentation receipt");
   await assertFreshTrustLocation(profile.home);
 
   const cliResolution = await resolveRealCli(root, typeof options.cli === "string" ? options.cli : undefined);
@@ -803,8 +865,11 @@ export async function prepareNativeProject(options: { root: string; cli?: string
       profileHome: profile.home,
       removeWorkspace: true,
       removeTrustStore: true,
+      receiptPath,
+      removeReceipt: false,
       generatedCli: cliResolution,
     };
+    fixtureCleanups.set(workspace, fixture);
     let cleanupPromise: Promise<void> | undefined;
     const cleanup = (): Promise<void> => {
       if (!cleanupPromise) cleanupPromise = cleanupOwnedFixture(fixture);
@@ -839,6 +904,8 @@ export async function prepareNativeProject(options: { root: string; cli?: string
         profileHome: profile.home,
         removeWorkspace: workspaceCreated,
         removeTrustStore: trustCommandStarted,
+        receiptPath,
+        removeReceipt: false,
         generatedCli: cliResolution,
       });
     } catch {
@@ -878,20 +945,187 @@ function assertPage(page: Page): void {
   }
 }
 
-/** Constrain Electron's real open-directory dialog to the exact private project; other pickers cancel. */
+/**
+ * Constrain Electron's real open-directory dialog to the exact private project; other pickers cancel.
+ * Must be installed before firstWindow so binding never needs a main-process evaluate after the window exists.
+ * The installed wrapper records a bounded pre/post call receipt inside the private root.
+ */
 export async function installNativeProjectPicker(application: ElectronApplication, project: NativeProject): Promise<void> {
   assertApplication(application);
-  const { workspace } = await assertPreparedProject(project);
-  await runBounded("Constrained native folder picker", "picker_failed", LIMITS.picker, () => application.evaluate(({ dialog }, target) => {
+  const { root, workspace, workspaceName } = await assertPreparedProject(project);
+  const receiptPath = join(root, PICKER_RECEIPT_FILE);
+  if (!relativeInside(root, receiptPath) || basename(receiptPath) !== PICKER_RECEIPT_FILE) {
+    fail("picker_failed", "Picker instrumentation receipt escaped the private root");
+  }
+  const existing = pickerInstallations.get(application);
+  if (existing) {
+    if (existing.root !== root || existing.workspace !== workspace || existing.workspaceName !== workspaceName) {
+      fail("picker_failed", "Native project picker is already installed for another private project");
+    }
+    return;
+  }
+  await assertAbsent(receiptPath, "picker_receipt_invalid", "Picker instrumentation receipt");
+  const fixture = fixtureCleanups.get(workspace);
+  if (fixture) fixture.removeReceipt = true;
+  const info = await runBounded("Constrained native folder picker", "picker_failed", LIMITS.picker, () => application.evaluate(({ dialog, app }, payload) => {
     const picker = dialog as unknown as { showOpenDialog?: unknown };
     if (!picker || typeof picker.showOpenDialog !== "function") throw new Error("Electron dialog.showOpenDialog is unavailable");
-    picker.showOpenDialog = async (...args: unknown[]) => {
-      const options = args.at(-1) as { properties?: unknown } | undefined;
-      const properties = options && Array.isArray(options.properties) ? options.properties : [];
-      if (properties.includes("openDirectory")) return { canceled: false, filePaths: [target] };
-      return { canceled: true, filePaths: [] };
+    if (!app || typeof app.getPath !== "function") throw new Error("Electron app.getPath is unavailable");
+    const allowedProperties = new Set([
+      "openDirectory", "openFile", "noResolveAliases", "multiSelections", "showHiddenFiles",
+      "createDirectory", "promptToCreate", "treatPackageAsDirectory", "dontAddToRecent",
+    ]);
+    const state: { calls: PickerCallRecord[]; truncated: boolean } = { calls: [], truncated: false };
+    const loadNodeModule = (name: string): unknown => {
+      const proc = process as unknown as {
+        getBuiltinModule?: (id: string) => unknown;
+        mainModule?: { require?: (id: string) => unknown };
+      };
+      if (typeof proc?.getBuiltinModule === "function") {
+        for (const id of [name, name.replace(/^node:/, "")]) {
+          try {
+            const loaded = proc.getBuiltinModule(id);
+            if (loaded) return loaded;
+          } catch { /* try the next loader */ }
+        }
+      }
+      if (proc?.mainModule && typeof proc.mainModule.require === "function") return proc.mainModule.require(name);
+      const runtime = globalThis as unknown as { require?: (id: string) => unknown };
+      if (runtime && typeof runtime.require === "function") return runtime.require(name);
+      if (typeof require === "function") return require(name);
+      throw new Error("Node module loader is unavailable");
     };
-  }, workspace));
+    const writeReceipt = () => {
+      try {
+        const fsModule = loadNodeModule("node:fs") as { writeFileSync?: (path: string, data: string, options: { encoding: string; mode: number }) => void };
+        if (!fsModule || typeof fsModule.writeFileSync !== "function") return;
+        fsModule.writeFileSync(payload.receiptPath, JSON.stringify({
+          schema: "SQWIDIX_NATIVE_PICKER_RECEIPT",
+          version: 1,
+          calls: state.calls,
+          truncated: state.truncated,
+        }), { encoding: "utf8", mode: 0o600 });
+      } catch { /* the helper validates the receipt file after the bridge call */ }
+    };
+    picker.showOpenDialog = async (...args: unknown[]) => {
+      const hasPair = args.length >= 2;
+      const parent = hasPair ? args[0] : undefined;
+      const rawOptions = hasPair ? args[1] : args[0];
+      const options = rawOptions && typeof rawOptions === "object" ? rawOptions as Record<string, unknown> : {};
+      const rawProperties = Array.isArray(options.properties) ? options.properties : [];
+      const properties = rawProperties.filter((value): value is string => typeof value === "string" && allowedProperties.has(value)).slice(0, 8);
+      const openDirectory = rawProperties.includes("openDirectory");
+      const hasParent = Boolean(hasPair && parent && typeof parent === "object");
+      let parentDestroyed: boolean | null = null;
+      if (hasParent) {
+        const candidate = parent as { isDestroyed?: unknown };
+        if (typeof candidate.isDestroyed === "function") {
+          try { parentDestroyed = Boolean((candidate.isDestroyed as () => boolean)()); } catch { parentDestroyed = null; }
+        }
+      }
+      const result = openDirectory ? { canceled: false, filePaths: [payload.target] } : { canceled: true, filePaths: [] as string[] };
+      if (state.calls.length < 8) {
+        state.calls.push({
+          sequence: state.calls.length + 1,
+          operation: "showOpenDialog",
+          pre: {
+            openDirectory,
+            properties,
+            hasParent,
+            parentDestroyed,
+            titlePresent: typeof options.title === "string" && options.title.trim().length > 0,
+          },
+          post: {
+            resolved: true,
+            canceled: result.canceled,
+            selectedTargetMatched: openDirectory && result.filePaths.length === 1 && result.filePaths[0] === payload.target,
+          },
+        });
+      } else state.truncated = true;
+      writeReceipt();
+      return result;
+    };
+    return { installed: true, userData: app.getPath("userData") };
+  }, { target: workspace, receiptPath }));
+  if (!isRecord(info) || info.installed !== true || typeof info.userData !== "string" ||
+      !info.userData || info.userData.includes("\0") || !isAbsolute(info.userData)) {
+    fail("picker_failed", "Constrained native folder picker did not report a usable userData directory");
+  }
+  const realUserData = await realpath(info.userData).catch((error) => fail("picker_failed", "Electron userData directory is missing", error));
+  if (!relativeInside(root, realUserData)) fail("picker_failed", "Electron userData escaped the private project root");
+  const userDataInfo = await lstatOptional(realUserData, "picker_failed", "Electron userData directory");
+  if (!userDataInfo || userDataInfo.isSymbolicLink() || !userDataInfo.isDirectory()) {
+    fail("picker_failed", "Electron userData must be a real directory inside the private root");
+  }
+  assertOwned(userDataInfo, "picker_failed", "Electron userData directory");
+  pickerInstallations.set(application, { root, workspace, workspaceName, userData: realUserData, receiptPath });
+}
+
+function pickerInstallationFor(application: ElectronApplication, root: string, workspace: string, workspaceName: string): PickerInstallation {
+  const installation = pickerInstallations.get(application);
+  if (!installation || installation.root !== root || installation.workspace !== workspace || installation.workspaceName !== workspaceName) {
+    fail("picker_failed", "Native project picker is not installed for this Electron application; installNativeProjectPicker must run before firstWindow");
+  }
+  return installation;
+}
+
+async function validatePickerReceipt(installation: PickerInstallation): Promise<NativePickerReceiptSummary> {
+  if (!relativeInside(installation.root, installation.receiptPath) || basename(installation.receiptPath) !== PICKER_RECEIPT_FILE) {
+    fail("picker_receipt_invalid", "Picker instrumentation receipt escaped the private root");
+  }
+  const body = await assertRegularPrivateFile(installation.receiptPath, "picker_receipt_invalid", "Picker instrumentation receipt", 0o600, LIMITS.maxPickerReceiptBytes);
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch (error) {
+    fail("picker_receipt_invalid", "Picker instrumentation receipt is not valid JSON", error);
+  }
+  if (!isRecord(parsed) || parsed.schema !== NATIVE_PICKER_RECEIPT_SCHEMA || parsed.version !== 1 ||
+      !Array.isArray(parsed.calls) || typeof parsed.truncated !== "boolean") {
+    fail("picker_receipt_invalid", "Picker instrumentation receipt has an invalid envelope");
+  }
+  const calls = parsed.calls;
+  if (calls.length < 1 || calls.length > 8) fail("picker_receipt_invalid", "Picker instrumentation receipt must contain 1 to 8 calls");
+  let openDirectoryCalls = 0;
+  let parentVerified = false;
+  let selectedTargetVerified = false;
+  for (const [index, raw] of calls.entries()) {
+    if (!isRecord(raw) || raw.sequence !== index + 1 || raw.operation !== "showOpenDialog" || !isRecord(raw.pre) || !isRecord(raw.post)) {
+      fail("picker_receipt_invalid", "Picker instrumentation receipt contains an invalid call record");
+    }
+    const pre = raw.pre;
+    const post = raw.post;
+    if (typeof pre.openDirectory !== "boolean" || !Array.isArray(pre.properties) ||
+        pre.properties.length > 8 || pre.properties.some((value) => typeof value !== "string" || !PICKER_PROPERTIES.has(value)) ||
+        typeof pre.hasParent !== "boolean" || (pre.parentDestroyed !== null && typeof pre.parentDestroyed !== "boolean") ||
+        typeof pre.titlePresent !== "boolean" || post.resolved !== true || typeof post.canceled !== "boolean" ||
+        typeof post.selectedTargetMatched !== "boolean") {
+      fail("picker_receipt_invalid", "Picker instrumentation receipt contains malformed pre/post fields");
+    }
+    if (pre.openDirectory) {
+      openDirectoryCalls += 1;
+      if (pre.hasParent !== true || pre.parentDestroyed !== false) {
+        fail("picker_receipt_invalid", "Dialog pre-check did not observe a live parent for the open-directory request");
+      }
+      if (post.canceled !== false || post.selectedTargetMatched !== true || pre.properties.includes("openDirectory") !== true) {
+        fail("picker_receipt_invalid", "Dialog post-check did not confirm the constrained private workspace selection");
+      }
+      parentVerified = true;
+      selectedTargetVerified = true;
+    } else if (post.canceled !== true || post.selectedTargetMatched !== false) {
+      fail("picker_receipt_invalid", "Non-directory picker request was not canceled by the constrained dialog");
+    }
+  }
+  if (openDirectoryCalls < 1 || !parentVerified || !selectedTargetVerified) {
+    fail("picker_receipt_invalid", "Picker instrumentation did not confirm a constrained openDirectory call with a live parent");
+  }
+  return {
+    schema: NATIVE_PICKER_RECEIPT_SCHEMA,
+    calls: calls.length,
+    openDirectoryCalls,
+    parentVerified: true,
+    selectedTargetVerified: true,
+  };
 }
 
 async function waitForBridge(page: Page): Promise<void> {
@@ -1014,13 +1248,12 @@ async function waitForBoundFolderList(
 }
 
 async function validateShellStore(
-  application: ElectronApplication,
   root: string,
   workspace: string,
   workspaceName: string,
   expectedId: string,
+  rawUserData: string,
 ): Promise<{ userData: string; file: string }> {
-  const rawUserData = await runBounded("Electron userData probe", "folder_outcome_mismatch", LIMITS.evaluate, () => application.evaluate(({ app }) => app.getPath("userData")));
   if (typeof rawUserData !== "string" || !rawUserData || rawUserData.includes("\0") || !isAbsolute(rawUserData)) {
     fail("folder_outcome_mismatch", "Electron userData path is invalid");
   }
@@ -1111,6 +1344,7 @@ function bindingOf(
   folderToken: string,
   folders: { id: string; name: string }[],
   shell: { userData: string; file: string },
+  pickerReceipt: NativePickerReceiptSummary,
   reloaded: boolean,
 ): NativeProjectBinding {
   return {
@@ -1122,6 +1356,7 @@ function bindingOf(
     folders: folders.map((entry) => ({ id: entry.id, name: entry.name })),
     shell: { userData: shell.userData, file: shell.file, mode: 0o600 },
     picker: { kind: "openDirectory", directory: workspace, otherRequests: "canceled" },
+    pickerReceipt,
     reloaded,
   };
 }
@@ -1136,18 +1371,21 @@ export async function verifyNativeProjectBinding(
   assertApplication(application);
   assertPage(page);
   const { root, workspace, workspaceName } = await assertPreparedProject(project);
+  const installation = pickerInstallationFor(application, root, workspace, workspaceName);
   await waitForBridge(page);
   const folders = await waitForBoundFolderList(page, { id: options.expectedFolderId, name: workspaceName });
   const folder = folders[0]!;
-  const shell = await validateShellStore(application, root, workspace, workspaceName, folder.id);
+  const shell = await validateShellStore(root, workspace, workspaceName, folder.id, installation.userData);
+  const pickerReceipt = await validatePickerReceipt(installation);
   const folderToken = await proveBridgeFolderToken(page, folder.id, workspace);
-  return bindingOf(workspace, workspaceName, folder, folderToken, folders, shell, false);
+  return bindingOf(workspace, workspaceName, folder, folderToken, folders, shell, pickerReceipt, false);
 }
 
 /**
- * Install the constrained picker, bind the project through the real preload bridge, validate the
- * actual app folder store on disk, then (by default) reload the renderer once and re-verify so the
- * renderer's initial folder.list sees the bound project deterministically before waiting for Message.
+ * Bind the project through the real preload bridge using the picker installed before firstWindow,
+ * validate the actual app folder store on disk and the bounded dialog receipt, then (by default)
+ * reload the renderer once and re-verify so the renderer's initial folder.list sees the bound
+ * project deterministically before waiting for Message. No main-process evaluate runs after firstWindow.
  */
 export async function bindNativeProject(
   application: ElectronApplication,
@@ -1158,7 +1396,7 @@ export async function bindNativeProject(
   assertApplication(application);
   assertPage(page);
   const { root, workspace, workspaceName } = await assertPreparedProject(project);
-  await installNativeProjectPicker(application, project);
+  const installation = pickerInstallationFor(application, root, workspace, workspaceName);
   await waitForBridge(page);
   const chooseResponse = await runBounded("Native project folder binding", "folder_bind_failed", LIMITS.bridge, () => page.evaluate(async () => {
     const runtime = globalThis as unknown as { harnessDesktop?: { rpc?: (request: unknown) => Promise<unknown> } };
@@ -1172,9 +1410,10 @@ export async function bindNativeProject(
     fail("folder_outcome_mismatch", `folder.choose bound "${chosen.name}" instead of the private project "${workspaceName}"`);
   }
   const folders = await waitForBoundFolderList(page, { id: chosen.id, name: chosen.name });
-  const shell = await validateShellStore(application, root, workspace, workspaceName, chosen.id);
+  const shell = await validateShellStore(root, workspace, workspaceName, chosen.id, installation.userData);
+  const pickerReceipt = await validatePickerReceipt(installation);
   const folderToken = await proveBridgeFolderToken(page, chosen.id, workspace);
-  const binding = bindingOf(workspace, workspaceName, chosen, folderToken, folders, shell, false);
+  const binding = bindingOf(workspace, workspaceName, chosen, folderToken, folders, shell, pickerReceipt, false);
   if (options.reload === false) return binding;
   await runBounded("Renderer reload after project binding", "renderer_reload_failed", LIMITS.reload + 1_000, () => page.reload({
     waitUntil: "domcontentloaded",
