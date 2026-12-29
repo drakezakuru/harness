@@ -21,7 +21,7 @@ license file in the local reference checkout (not from memory or a summary).
     Use in this package: architectural and behavioural reference only.
                          No source code was copied into this package.
 
-Project rule (AGENTS.md, harness/docs/ИСТОЧНИКИ-ИДЕЙ.md §"Лицензии"): ideas are
+Project rule (AGENTS.md, docs/harness/ИСТОЧНИКИ-ИДЕЙ.md §"Лицензии"): ideas are
 used as knowledge; third-party code may be copied only with a verified
 license and a source note in the copied file's header. No file under
 harness/src/ carries such a note, so no third-party code is included in this
@@ -39,14 +39,26 @@ Hermes MIT permission notice, preserved for attribution:
     The above copyright notice and this permission notice shall be included in all
     copies or substantial portions of the Software.
 
+Hermes MIT warranty disclaimer and liability limitation, preserved verbatim
+from the canonical MIT license text in LICENSE:
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 License compatibility
 ---------------------
 
 MIT -> MIT is compatible: the upstream MIT license permits copying and
-redistribution provided that the copyright notice and the permission notice
-are included. This harness is distributed under the same MIT terms, and the
-upstream copyright and permission notice are preserved above, so any future
-inclusion of verified MIT-licensed material remains compliant.
+redistribution provided that the copyright notice, permission notice, and
+warranty disclaimer are included. This harness is distributed under the same
+MIT terms, and the upstream copyright, permission notice, and warranty
+disclaimer are preserved above, so any future inclusion of verified
+MIT-licensed material remains compliant.
 
 Contributors: before copying any code into this package, verify the upstream
 license is MIT-compatible, record the source and verification in this NOTICE,

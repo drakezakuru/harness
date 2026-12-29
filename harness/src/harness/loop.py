@@ -8,6 +8,7 @@ import inspect
 import logging
 import math
 import re
+import stat
 import threading
 import time
 import uuid
@@ -208,6 +209,9 @@ TRUST_REQUIRED_TEXT = (
 
 # S136-05: примечание шага для таймаута инструмента; по нему цикл отличает таймаут от ошибки.
 TOOL_TIMEOUT_NOTE = "таймаут"
+# Terminal-definitive failure of an intent whose caught error provably predates mutation.
+TOOL_INTENT_FAILURE_OUTCOME = "failed_before_mutation"
+MAX_MUTATION_SNAPSHOT_BYTES = 64 * 1024 * 1024
 # S132-13: наблюдение напоминания в журнале — не длиннее; обрезка помечается явно.
 REMINDER_JOURNAL_CHARS = 1500
 
@@ -3128,6 +3132,14 @@ class AgentLoop:
         if action.type in {"write", "edit", "delete", "mcp_call"}:
             intent = {"intent_id": uuid.uuid4().hex, "tool": f"intent:{action.type}", "step": self.step}
             s.session.record_tool_intent(**intent, status="running")
+        intent_finalized = False
+        mutation_applied = False
+        mcp_invoked = False
+        before_target_state = (
+            self._mutation_target_state(action)
+            if intent is not None and action.type in {"write", "edit", "delete"}
+            else None
+        )
         claimed = False
         if (s.file_claims is not None and self._local_port is not None
                 and action.type in {"write", "edit", "delete"} and isinstance(action.params.get("path"), str)):
@@ -3144,6 +3156,7 @@ class AgentLoop:
                 if s.mcp_call is None or not self.is_root or self.role_spec.read_only:
                     raise ToolError("MCP unavailable in this phase")
                 args = (action.params["server"], action.params["tool"])
+                mcp_invoked = True
                 if "arguments" in action.params:
                     arguments = action.params["arguments"]
                     result = self._call_tool(lambda: s.mcp_call(*args, arguments), action)
@@ -3162,6 +3175,7 @@ class AgentLoop:
                                        "tool": "read", "ok": True, "chars": len(result), "hashline": True})
             elif action.type == "edit":
                 result = self._execute_edit(action)
+                mutation_applied = True
             elif action.type == "write" and (journal := self._write_journal) is not None and self._local_port is not None:
                 rel = self._local_port.write_path(str(action.params["path"]))
                 if s.repair_target is not None and rel != s.repair_target:
@@ -3184,6 +3198,7 @@ class AgentLoop:
                     lambda *args: journal.transaction(*args, step=self.step, checkpoint_cb=checkpoint),
                     check_expected=s.repair_target is not None, expected=s.repair_digest,
                 )
+                mutation_applied = True
                 s.session.append_step({"agent": self.agent_id, "step": self.step, "tool": "write", "ok": True, "chars": len(result)})
                 self._edit_failures = 0  # a full write ends the SEARCH/REPLACE failure streak
                 if self._autocommit is not None:
@@ -3198,11 +3213,14 @@ class AgentLoop:
                     plain_write_rel = self._local_port.write_path(str(action.params["path"]))
                     self._autocommit.before_write(plain_write_rel)
                 result = self._call_tool(lambda: call(self.port, action), action)
+                if action.type in {"write", "edit", "delete"}:
+                    mutation_applied = True
                 if plain_write_rel is not None:
                     self._edit_failures = 0
                     self._autocommit.note_written("write", plain_write_rel)  # type: ignore[union-attr]
             if intent is not None:
                 s.session.record_tool_intent(**intent, status="completed")
+                intent_finalized = True
             note = "ok" + (f" (JEV: {decision.label})" if decision.label == "почти-нет" else "")
             if s.hooks is not None:
                 post_res = s.hooks.dispatch(
@@ -3222,6 +3240,16 @@ class AgentLoop:
             result, note = self._tool_timeout(action, exc), TOOL_TIMEOUT_NOTE
         except (ToolError, TypeError, ValueError, OSError) as exc:
             result, note = f"Ошибка инструмента: {exc}", "ошибка"
+            if (intent is not None and not intent_finalized
+                    and self._is_definitive_pre_mutation_failure(
+                        action, before_target_state,
+                        mutation_applied=mutation_applied, mcp_invoked=mcp_invoked)):
+                try:
+                    s.session.record_tool_intent(
+                        **intent, status="failed", outcome=TOOL_INTENT_FAILURE_OUTCOME)
+                    intent_finalized = True
+                except (OSError, TypeError, ValueError):
+                    LOGGER.warning("Не удалось записать tool_intent failed")
         finally:
             # A timed-out call may still be running. Keep that claim until TTL.
             if claimed and self._local_port is not None and timed_out is None:
@@ -4154,6 +4182,66 @@ class AgentLoop:
             return hashlib.sha256(candidate.read_bytes()).hexdigest()
         except OSError:
             return None
+
+    def _mutation_target_state(self, action: Action) -> tuple[Any, ...] | None:
+        """Best-effort target snapshot used only to prove a failed mutation changed nothing.
+
+        Fails closed to None for any path whose resolved target leaves the resolved
+        workspace root, so an unvalidated model path can never lstat/hash outside it.
+        """
+        if action.type not in {"write", "edit", "delete"}:
+            return None
+        raw_path = action.params.get("path")
+        if not isinstance(raw_path, str) or not raw_path.strip():
+            return None
+        try:
+            root = self.s.workspace.resolve()
+            candidate = (root / raw_path).resolve()
+            rel = candidate.relative_to(root)
+        except (OSError, RuntimeError, ValueError):
+            return None
+        if not rel.parts:
+            return None
+        try:
+            st = candidate.lstat()
+        except FileNotFoundError:
+            return ("missing",)
+        except (OSError, RuntimeError, ValueError):
+            return None
+        digest: str | None = None
+        if stat.S_ISREG(st.st_mode):
+            if st.st_size > MAX_MUTATION_SNAPSHOT_BYTES:
+                return None
+            try:
+                sha = hashlib.sha256()
+                with candidate.open("rb") as fh:
+                    for chunk in iter(lambda: fh.read(65536), b""):
+                        sha.update(chunk)
+                digest = sha.hexdigest()
+            except (OSError, RuntimeError, ValueError):
+                return None
+        return (
+            stat.S_IFMT(st.st_mode), int(st.st_dev), int(st.st_ino), int(st.st_size),
+            int(st.st_mtime_ns), int(st.st_ctime_ns), int(st.st_mode), digest,
+        )
+
+    def _is_definitive_pre_mutation_failure(
+        self,
+        action: Action,
+        before_state: tuple[Any, ...] | None,
+        *,
+        mutation_applied: bool,
+        mcp_invoked: bool,
+    ) -> bool:
+        """True only when a caught tool error provably happened before any side effect."""
+        if mutation_applied:
+            return False
+        if action.type == "mcp_call":
+            return not mcp_invoked
+        if action.type not in {"write", "edit", "delete"} or before_state is None:
+            return False
+        after_state = self._mutation_target_state(action)
+        return after_state is not None and after_state == before_state
 
     def _classify_mutation(self, action: Action, note: str, before_digest: str | None) -> tuple[bool, bool]:
         """Return `(committed_file_change, noop_edit)` for a completed action."""
