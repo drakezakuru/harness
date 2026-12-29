@@ -278,6 +278,10 @@ class SpawnOptions:
     brief: Mapping[str, Any] | None = None
     isolation_note: str | None = None
     parent_conversation_id: str | None = None
+    # Явный `isolation="worktree"` (не legacy `worktree=true`): провал изоляции — отказ.
+    strict_worktree: bool = False
+    # Фоновый запуск: нужен runner-у для политики писателя даже при явной деградации.
+    background: bool = False
 
 
 def _brief_list(value: object, name: str) -> tuple[str, ...]:
@@ -540,6 +544,34 @@ class ChildManager:
         except Exception:  # noqa: BLE001 — событие не должно ломать порождение
             pass
 
+    def _emit_strict_isolation(self, name: str, payload: dict[str, Any]) -> None:
+        """Строгая деградация допустима только после успешной записи доказательства."""
+        if self._on_child_event is None:
+            raise ToolError(
+                f"worktree_unavailable: событие {name} не сохранено: нет durable-канала; shared fallback запрещён"
+            )
+        try:
+            self._on_child_event(name, payload)
+        except Exception as exc:  # noqa: BLE001 — fail closed on persistence failure
+            raise ToolError(
+                f"worktree_unavailable: событие {name} не сохранено ({type(exc).__name__}); shared fallback запрещён"
+            ) from None
+
+    def _rollback_spawn(self, child_id: str) -> None:
+        """Откатить выделение ребёнка, если durable-событие строгой деградации не записалось."""
+        with self._lock:
+            self._pending = [item for item in self._pending if item[0] != child_id]
+            self._live.discard(child_id)
+            for mapping in (self._child_limits, self._child_models, self._child_worktrees,
+                            self._child_tasks, self._child_resume, self._child_recipes,
+                            self._child_spawn, self._child_rights, self._child_mcp):
+                mapping.pop(child_id, None)
+            tail = child_id.rsplit(".", 1)[-1]
+            if tail.isdigit() and self._counter == int(tail):
+                self._counter -= 1
+                self._spawn_attempts = max(0, self._spawn_attempts - 1)
+                self._spawns_since_wait = max(0, self._spawns_since_wait - 1)
+
     # --- S134-18: recipe файлов субагент-сессий ---------------------------------------------------------
     def _recipe_path(self, task_id: str) -> Path:
         assert self._recipe_dir is not None
@@ -683,6 +715,7 @@ class ChildManager:
             raise ToolError("target_unavailable: серверный транспорт не подключён; local-fallback запрещён")
         # S134-02: изоляция из параметра; legacy worktree=true эквивалентен isolation=worktree.
         explicit_isolation = isolation == "worktree"
+        strict_requested = explicit_isolation
         if explicit_isolation and brief is None:
             raise ToolError("brief обязателен при isolation=worktree")
         if worktree and brief is None and not explicit_isolation:
@@ -692,25 +725,8 @@ class ChildManager:
             brief = normalize_brief(brief)
         note = _validate_isolation_note(isolation_note)
         parent_id = _validate_parent_conversation_id(parent_conversation_id)
-        if self._workspace is not None and (worktree or explicit_isolation) \
-                and not (self._workspace / ".git").exists():
-            # Провал worktree виден и не маскируется: без note — отказ.
-            if note is None:
-                raise ToolError(
-                    "worktree_unavailable: workspace не git-репозиторий; нужен isolation_note для shared"
-                )
-            self._emit("child_isolation_degraded", {
-                "role": role, "requested": "worktree", "fallback": "shared",
-                "note": note, **({"parent_conversation_id": parent_id} if parent_id else {}),
-            })
-            worktree = False
-            explicit_isolation = False
-        elif explicit_isolation:
-            worktree = True
-        if background:
-            if "write" in effective_rights and not worktree:
-                raise ToolError("фоновая писательская роль требует worktree=true: родитель продолжает работу")
-        # S134-18: an existing recipe wins over the new call's role/goal/limits.
+        # S134-18: an existing recipe wins over the new call's role/goal/limits, except
+        # that an explicit strict isolation request must never be erased by a shared recipe.
         resume_state: dict[str, Any] | None = None
         attempts = 1
         recipe: dict[str, Any] | None = None
@@ -736,6 +752,31 @@ class ChildManager:
                         limits = replace(base, steps=saved_turns)
                 attempts = int(recipe["attempts"]) + 1
                 resume_state = self._load_resume_state(task_id)
+        if strict_requested:
+            worktree = True
+        strict_active = strict_requested
+        degrade_reason: str | None = None
+        # Strict explicit `isolation="worktree"` fails closed outside Git, unless the
+        # bounded isolation_note permits the visible degradation to shared. Legacy
+        # `worktree=true` keeps its documented fallback semantics.
+        if self._workspace is not None and strict_requested \
+                and not (self._workspace / ".git").exists():
+            if note is None:
+                raise ToolError(
+                    "worktree_unavailable: workspace не git-репозиторий; нужен isolation_note для shared"
+                )
+            worktree = False
+            strict_active = False
+            degrade_reason = "not_git_workspace"
+        # Re-evaluate background-writer isolation after the effective recipe/isolation is known.
+        if background:
+            if "write" in effective_rights and not worktree:
+                raise ToolError("фоновая писательская роль требует worktree=true: родитель продолжает работу")
+        if degrade_reason is not None and self._on_child_event is None:
+            raise ToolError(
+                "worktree_unavailable: событие child_isolation_degraded не сохранено: "
+                "нет durable-канала; shared fallback запрещён"
+            )
         if brief is not None:
             goal = _brief_goal(goal, brief)
         with self._lock:
@@ -765,10 +806,11 @@ class ChildManager:
                 self._child_models[child_id] = model
             if worktree:
                 self._child_worktrees[child_id] = True
-            if brief is not None or parent_id is not None or note is not None:
+            if brief is not None or parent_id is not None or note is not None or background:
                 self._child_spawn[child_id] = SpawnOptions(
                     target=target, isolation="worktree" if worktree else "shared",
                     brief=brief, isolation_note=note, parent_conversation_id=parent_id,
+                    strict_worktree=bool(strict_active and worktree), background=bool(background),
                 )
             if task_id is not None:
                 self._child_tasks[child_id] = task_id
@@ -782,6 +824,16 @@ class ChildManager:
                 self._child_rights[child_id] = effective_rights
             if self._parent_mcp_config is not None or child_mcp_config is not None:
                 self._child_mcp[child_id] = inherited_mcp
+        if degrade_reason is not None:
+            try:
+                self._emit_strict_isolation("child_isolation_degraded", {
+                    "child_id": child_id, "role": role, "requested": "worktree",
+                    "fallback": "shared", "note": note, "reason": degrade_reason,
+                    **({"parent_conversation_id": parent_id} if parent_id else {}),
+                })
+            except Exception:
+                self._rollback_spawn(child_id)
+                raise
         if task_id is not None:
             self._save_recipe(task_id, role, goal, limits=limits, model=model, worktree=worktree,
                               attempts=attempts, status="spawned", brief=brief,
@@ -1044,7 +1096,12 @@ class ChildManager:
                 if report is None:
                     report = ChildReport(child_id, role, "фон завершился без отчёта", True, "crash")
         except ToolError as exc:
-            report = ChildReport(child_id, role, f"фоновый ребёнок не запущен: {exc}", True, "crash")
+            message = str(exc)
+            if message.startswith("worktree_unavailable:"):
+                report = ChildReport(child_id, role, redact(message), True, "crash",
+                                     status="failed", reason="worktree_unavailable")
+            else:
+                report = ChildReport(child_id, role, f"фоновый ребёнок не запущен: {exc}", True, "crash")
         except Exception as exc:  # noqa: BLE001 — падение фонового ребёнка не валит родителя
             report = ChildReport(child_id, role, f"ребёнок упал: {type(exc).__name__}", True, "crash")
         self._finalize(child_id, report)
@@ -1254,11 +1311,21 @@ class ChildManager:
 
         def work(child_id: str, role: str, goal: str) -> None:
             try:
+                options = self._child_spawn.get(child_id)
                 kwargs: dict[str, Any] = {"limits": limits_by_id.get(child_id)}
                 if child_id in models_by_id:
                     kwargs["per_invocation_model"] = models_by_id[child_id]
                 if worktrees_by_id.get(child_id):
                     kwargs["worktree"] = True
+                if options is not None and options.background and self._runner_accepts_kwarg("background"):
+                    kwargs["background"] = True
+                if options is not None and options.strict_worktree:
+                    # Strict marker + bounded note travel from SpawnOptions to the runner
+                    # without changing ToolPort/ChildStrategy.spawn signatures.
+                    if self._runner_accepts_kwarg("strict_worktree"):
+                        kwargs["strict_worktree"] = True
+                    if options.isolation_note is not None and self._runner_accepts_kwarg("isolation_note"):
+                        kwargs["isolation_note"] = options.isolation_note
                 if child_id in self._child_tasks:
                     kwargs["task_id"] = self._child_tasks[child_id]
                 resume_state = self._child_resume.pop(child_id, None)
@@ -1282,12 +1349,24 @@ class ChildManager:
                     effective_rights,
                     **kwargs,
                 )
-                options = self._child_spawn.get(child_id)
                 if options is not None and options.parent_conversation_id is not None:
                     report = replace(report, parent_conversation_id=options.parent_conversation_id)
                 if zone is not None:
                     report = self._finalize_zone(child_id, zone, report)
                 results[child_id] = report
+            except ToolError as exc:
+                message = str(exc)
+                if message.startswith("worktree_unavailable:"):
+                    # Strict worktree refusal stays typed instead of becoming a generic crash.
+                    failed = ChildReport(child_id, role, redact(message), True, "crash",
+                                         status="failed", reason="worktree_unavailable")
+                else:
+                    failed = ChildReport(child_id, role, f"ребёнок упал: {type(exc).__name__}", True, "crash",
+                                         status="failed", reason="crash")
+                zone = self._zone_children.get(child_id)
+                if zone is not None:
+                    failed = self._finalize_zone(child_id, zone, failed)
+                results[child_id] = failed
             except Exception as exc:  # noqa: BLE001 — падение ребёнка не валит родителя
                 failed = ChildReport(child_id, role, f"ребёнок упал: {type(exc).__name__}", True, "crash",
                                      status="failed", reason="crash")
