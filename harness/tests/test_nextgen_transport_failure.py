@@ -1709,3 +1709,253 @@ def test_persisted_record_rejects_invalid_reservations_and_final_snapshot(tmp_pa
     foreign["role"] = "technical"
     with pytest.raises(ValueError, match="record_invalid"):
         transport._validate_persisted_record(record, foreign, 1)
+
+
+def _private_receipt_budget(tmp_path: Path, role: str = "builder", limit: int = 1):
+    private_dir = tmp_path / "private"
+    private_dir.mkdir(mode=0o700)
+    private_dir.chmod(0o700)
+    receipt_path = private_dir / "provider-call-receipt.json"
+    budget = ProviderCallEntitlement(role, limit).create(receipt_path=receipt_path)
+    return private_dir, receipt_path, budget
+
+
+@pytest.mark.parametrize(("payload", "expected_line"), [
+    (b"data: null\n\ndata: [DONE]\n\n", 1),
+    (b'data: {"choices":[{"delta":{"content":"shape-uncommitted-text"}}]}\n\n'
+     b'data: {"choices":"' + CANARY.encode() + b'"}\n\n'
+     b"data: [DONE]\n\n", 3),
+], ids=["scalar-null", "choices-non-list-after-content"])
+def test_real_http_malformed_sse_shape_records_stream_partial_evidence(
+    tmp_path, monkeypatch, payload, expected_line,
+):
+    private_dir, receipt_path, budget = _private_receipt_budget(tmp_path)
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure.time.time", lambda: OBSERVED_AT)
+
+    def malformed_sse(_path, _body, _ordinal):
+        return 200, payload, {"Content-Type": "text/event-stream"}, None
+
+    with _loopback(malformed_sse) as (url, calls):
+        model = HttpModel(_cfg(url + "/v1", stream=True), provider_call_budget=budget)
+        with pytest.raises(ModelUnavailable) as caught:
+            model.complete([])
+        assert len(calls) == 1
+    failure = caught.value
+    assert type(failure) is ModelUnavailable
+    assert failure.kind == "stream_partial"
+    assert failure.status is None and failure.usage_uncertain is True
+    assert failure.fallback_allowed is False and failure.retryable is False
+    assert failure.reason == f"malformed_sse:shape:line={expected_line}"
+    assert "shape-uncommitted-text" not in str(failure)
+    assert CANARY not in str(failure)
+    sidecar = _sidecar(receipt_path, 1)
+    raw = sidecar.read_bytes()
+    evidence = json.loads(raw)
+    assert evidence["format"] == "nextgen.provider-transport-failure.v1"
+    assert evidence["attempt_ordinal"] == 1
+    assert evidence["kind"] == "stream_partial"
+    assert evidence["http_status"] is None
+    assert evidence["response_field_observed"] is True
+    assert evidence["usage_uncertain"] is True
+    assert evidence["model_verified"] is False
+    assert evidence["retry_after_seconds"] is None
+    assert evidence["retry_after_hint_only"] is False
+    assert evidence["automatic_retry"] == "forbidden"
+    assert evidence["retry_eligibility"] == "owner_reconcile_and_new_ack_required"
+    assert evidence["allocation"] == {
+        "role": "builder", "limit": 1, "reserved_attempts": 1,
+        "transport_started": 1, "transport_completed": 0, "transport_incomplete": 1,
+        "blocked_attempts": 0, "remaining_allocation": 0,
+    }
+    assert CANARY.encode() not in raw and b"shape-uncommitted-text" not in raw
+    assert stat.S_IMODE(sidecar.stat().st_mode) == 0o600
+    assert stat.S_IMODE(sidecar.parent.stat().st_mode) == 0o700
+    assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(private_dir.stat().st_mode) == 0o700
+    assert sorted(path.name for path in private_dir.iterdir()) == ["provider-call-receipt.json"]
+    receipt = validate_provider_call_receipt(json.loads(receipt_path.read_bytes()), expected_role="builder")
+    assert receipt == budget.receipt()
+    assert receipt_path.read_bytes() == _canonical(receipt)
+    assert (receipt["reserved_attempts"], receipt["transport_started"],
+            receipt["transport_completed"], receipt["transport_incomplete"]) == (1, 1, 0, 1)
+
+
+def test_real_http_429_retry_after_ms_is_bounded_hint_only(tmp_path, monkeypatch):
+    private_dir, receipt_path, budget = _private_receipt_budget(tmp_path)
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure.time.time", lambda: OBSERVED_AT)
+
+    def limited(_path, _body, _ordinal):
+        return 429, {"error": {"message": CANARY}}, {
+            "Retry-After": "garbage", "Retry-After-Ms": "1250",
+        }, CANARY
+
+    with _loopback(limited) as (url, calls):
+        model = HttpModel(_cfg(url + "/v1?fixture=" + CANARY), provider_call_budget=budget, retry_max=0)
+        with pytest.raises(ModelUnavailable) as caught:
+            model.complete([{"role": "user", "content": CANARY}])
+        assert len(calls) == 1
+    failure = caught.value
+    assert (failure.kind, failure.status, failure.retry_after_s, failure.usage_uncertain) == (
+        "rate_limited", 429, 1.25, False,
+    )
+    assert CANARY not in str(failure)
+    assert "garbage" not in str(failure) and "1250" not in str(failure)
+    sidecar = _sidecar(receipt_path, 1)
+    raw = sidecar.read_bytes()
+    evidence = json.loads(raw)
+    assert evidence["kind"] == "rate_limited"
+    assert evidence["http_status"] == 429
+    assert evidence["retry_after_seconds"] == 1.25
+    assert evidence["retry_after_hint_only"] is True
+    assert evidence["automatic_retry"] == "forbidden"
+    assert evidence["retry_eligibility"] == "no_automatic_retry"
+    assert evidence["usage_uncertain"] is False
+    assert evidence["model_verified"] is False
+    assert evidence["response_field_observed"] is True
+    assert evidence["next_attempt_authorization"] == "owner_reconcile_and_new_ack_required"
+    assert len(raw) <= MAX_RECORD_BYTES
+    assert CANARY.encode() not in raw
+    assert b"garbage" not in raw and b"1250" not in raw and b"Retry-After-Ms" not in raw
+    assert stat.S_IMODE(sidecar.stat().st_mode) == 0o600
+    assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(private_dir.stat().st_mode) == 0o700
+    assert sorted(path.name for path in private_dir.iterdir()) == ["provider-call-receipt.json"]
+    receipt = validate_provider_call_receipt(json.loads(receipt_path.read_bytes()), expected_role="builder")
+    assert receipt == budget.receipt()
+    assert receipt_path.read_bytes() == _canonical(receipt)
+    assert (receipt["reserved_attempts"], receipt["transport_started"], receipt["transport_completed"],
+            receipt["transport_incomplete"], receipt["blocked_attempts"],
+            receipt["exhaustion_count"]) == (1, 1, 0, 1, 0, 0)
+
+
+def test_invalid_retry_after_ms_is_conservative_without_raw_header(tmp_path, monkeypatch):
+    private_dir, receipt_path, budget = _private_receipt_budget(tmp_path)
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure.time.time", lambda: OBSERVED_AT)
+    raw_ms = CANARY + "_604800001"
+    calls = []
+
+    def fail_local_transport(request, *, timeout):
+        calls.append((request.get_method(), timeout))
+        raise urllib.error.HTTPError(
+            request.full_url, 429, CANARY,
+            {"Retry-After": "not-a-date", "Retry-After-Ms": raw_ms},
+            io.BytesIO(b'{"error":{"message":"' + CANARY.encode() + b'"}}'),
+        )
+
+    monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", fail_local_transport)
+    model = HttpModel(_cfg("http://127.0.0.1:9/v1?fixture=" + CANARY), provider_call_budget=budget)
+    with pytest.raises(ModelUnavailable) as caught:
+        model.complete([{"role": "user", "content": CANARY}])
+    assert calls == [("POST", 2.0)]
+    failure = caught.value
+    assert failure.kind == "http_429" and failure.status == 429
+    assert failure.retry_after_s is None and failure.usage_uncertain is False
+    assert CANARY not in str(failure)
+    assert raw_ms not in str(failure) and "not-a-date" not in str(failure)
+    assert "Retry-After" not in str(failure)
+    sidecar = _sidecar(receipt_path, 1)
+    raw = sidecar.read_bytes()
+    evidence = json.loads(raw)
+    assert evidence["kind"] == "http_429"
+    assert evidence["http_status"] == 429
+    assert evidence["retry_after_seconds"] is None
+    assert evidence["retry_after_hint_only"] is False
+    assert evidence["automatic_retry"] == "forbidden"
+    assert evidence["retry_eligibility"] == "no_automatic_retry"
+    assert evidence["usage_uncertain"] is False
+    assert evidence["response_field_observed"] is True
+    assert CANARY.encode() not in raw
+    assert b"not-a-date" not in raw and b"Retry-After" not in raw
+    assert stat.S_IMODE(sidecar.stat().st_mode) == 0o600
+    assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(private_dir.stat().st_mode) == 0o700
+    receipt = validate_provider_call_receipt(json.loads(receipt_path.read_bytes()), expected_role="builder")
+    assert receipt == budget.receipt()
+    assert receipt_path.read_bytes() == _canonical(receipt)
+    assert (receipt["reserved_attempts"], receipt["transport_started"], receipt["transport_completed"],
+            receipt["transport_incomplete"]) == (1, 1, 0, 1)
+
+
+def test_pre_reserved_concurrent_denial_disk_receipt_matches_memory_under_lock(tmp_path, monkeypatch):
+    from sqwidix.model import ProviderCallBudget
+
+    private_dir = tmp_path / "private"
+    private_dir.mkdir(mode=0o700)
+    private_dir.chmod(0o700)
+    receipt_path = private_dir / "provider-call-receipt.json"
+    original_write = ProviderCallBudget._write
+    receipt_writes = []
+    lock_held = []
+    published = []
+
+    def observe_receipt_write(budget, snapshot):
+        if budget._receipt_path == receipt_path:
+            receipt_writes.append(dict(snapshot))
+            lock_held.append(budget._lock.locked())
+            published.append((
+                snapshot["reserved_attempts"], snapshot["transport_started"],
+                snapshot["transport_completed"], snapshot["blocked_attempts"],
+                snapshot["exhaustion_count"], snapshot["remaining_allocation"],
+            ))
+        return original_write(budget, snapshot)
+
+    monkeypatch.setattr(ProviderCallBudget, "_write", observe_receipt_write)
+    budget = ProviderCallEntitlement("builder", 1).create(receipt_path=receipt_path)
+    assert budget.reserve() == 1
+    budget.transport_started()
+    url_calls = []
+
+    def forbidden_transport(request, *, timeout):
+        url_calls.append(request.full_url)
+        raise AssertionError("denied pre-reserved attempts must never reach transport")
+
+    monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", forbidden_transport)
+    denied = []
+    errors = []
+    both = threading.Barrier(2)
+
+    def invoke():
+        try:
+            both.wait(timeout=5)
+            HttpModel(_cfg("http://127.0.0.1:9/v1"), provider_call_budget=budget).complete([])
+        except ProviderCallLimit as exc:
+            denied.append(exc)
+        except BaseException as exc:  # surfaced through the assertion below
+            errors.append(exc)
+
+    threads = [threading.Thread(target=invoke) for _ in range(2)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join(timeout=10)
+    assert all(not thread.is_alive() for thread in threads)
+    assert errors == []
+    assert len(denied) == 2 and all(type(exc) is ProviderCallLimit for exc in denied)
+    assert url_calls == []
+    assert len(receipt_writes) == len(lock_held) == len(published) == 5
+    assert all(lock_held)
+    assert published == [
+        (0, 0, 0, 0, 0, 1),
+        (1, 0, 0, 0, 0, 0),
+        (1, 1, 0, 0, 0, 0),
+        (1, 1, 0, 1, 1, 0),
+        (1, 1, 0, 2, 2, 0),
+    ]
+    assert all(
+        left[index] <= right[index]
+        for left, right in zip(published, published[1:])
+        for index in range(5)
+    )
+    assert all(entry[3] == entry[4] for entry in published)
+    memory = budget.receipt()
+    disk = json.loads(receipt_path.read_bytes())
+    assert validate_provider_call_receipt(memory, expected_role="builder") == memory
+    assert disk == memory
+    assert receipt_path.read_bytes() == _canonical(memory)
+    assert (memory["reserved_attempts"], memory["transport_started"], memory["transport_completed"],
+            memory["transport_incomplete"], memory["blocked_attempts"], memory["exhaustion_count"],
+            memory["remaining_allocation"]) == (1, 1, 0, 1, 2, 2, 0)
+    assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(private_dir.stat().st_mode) == 0o700
+    assert sorted(path.name for path in private_dir.iterdir()) == ["provider-call-receipt.json"]
+    assert not private_dir.with_name(private_dir.name + ".transport-failures").exists()
