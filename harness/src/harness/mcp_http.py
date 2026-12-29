@@ -151,8 +151,10 @@ class _HttpSession:
                 raise McpError("HTTP MCP redirect is denied.")
             if response.status >= 400:
                 raise McpError(f"HTTP MCP request failed with status {response.status}.")
-            session_id = _valid_session_id(response.getheader("Mcp-Session-Id")) or self._session_id
-            return _Reply(response.status, response.getheader("Content-Type") or "", raw, session_id)
+            session_id = _valid_session_id(response.getheader("Mcp-Session-Id"))
+            if session_id is not None:
+                self._session_id = session_id
+            return _Reply(response.status, response.getheader("Content-Type") or "", raw, self._session_id)
         except (OSError, http.client.HTTPException):
             raise McpError("HTTP MCP transport failed.") from None
         finally:

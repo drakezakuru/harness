@@ -63,7 +63,8 @@ class _McpHandler(http.server.BaseHTTPRequestHandler):
         if self.server.sse:
             self._send(200, b"event: message\ndata: " + payload + b"\n\n", "text/event-stream")
         else:
-            self._send(200, payload, "application/json", {"Mcp-Session-Id": "fixture-session"})
+            extra = {"Mcp-Session-Id": self.server.session_id} if self.server.session_id else {}
+            self._send(200, payload, "application/json", extra)
 
     def log_message(self, *args: object) -> None:
         return
@@ -76,6 +77,7 @@ def mcp_server():
     server.sse = False
     server.redirect = False
     server.fail_status = 0
+    server.session_id = "fixture-session"
     thread = threading.Thread(target=server.serve_forever, daemon=True)
     thread.start()
     try:
@@ -122,6 +124,30 @@ def test_http_mcp_really_calls_the_tool(mcp_server) -> None:
     assert methods == ["initialize", "notifications/initialized", "tools/call"]
     assert mcp_server.requests[0]["headers"].get("X-Test-Secret") == FAKE_HTTP_SECRET
     assert FAKE_HTTP_SECRET not in result
+
+
+def test_http_mcp_remembers_server_session_id(mcp_server) -> None:
+    port = mcp_server.server_address[1]
+    result = _call(_config(port), _network(), arguments={"q": "session"})
+    assert "echo: session" in result
+    assert [entry["message"].get("method") for entry in mcp_server.requests] == [
+        "initialize", "notifications/initialized", "tools/call",
+    ]
+    headers = [{key.casefold(): value for key, value in entry["headers"].items()} for entry in mcp_server.requests]
+    assert "mcp-session-id" not in headers[0]
+    assert headers[1].get("mcp-session-id") == "fixture-session"
+    assert headers[2].get("mcp-session-id") == "fixture-session"
+    assert [entry.get("x-test-secret") for entry in headers] == [FAKE_HTTP_SECRET] * 3
+    assert FAKE_HTTP_SECRET not in result
+
+
+def test_http_mcp_rejects_an_invalid_server_session_id(mcp_server) -> None:
+    mcp_server.session_id = "fixture session id"
+    port = mcp_server.server_address[1]
+    result = _call(_config(port), _network())
+    assert "echo: " in result
+    headers = [{key.casefold(): value for key, value in entry["headers"].items()} for entry in mcp_server.requests]
+    assert all("mcp-session-id" not in entry for entry in headers)
 
 
 def test_http_mcp_reads_sse_replies(mcp_server) -> None:
