@@ -1847,6 +1847,24 @@ def test_stateful_initial_on_actor_motion_is_normalized_with_trace(
 _RESET_ACTOR_BBOX = (140.0, 470.0, 320.0, 534.0)
 _RESET_ACTOR_CENTER = (230.0, 502.0)
 _RESET_STALE_SHIFT = (600.0, 0.0)
+_STATE_NAMED_RESET_KINDS = (
+    "stateful-setAttribute-width",
+    "stateful-setAttributeNS-width",
+    "stateful-removeAttribute-width",
+    "stateful-removeNamedItem-width",
+    "stateful-removeAttributeNS-width",
+)
+_ATTR_IDENTITY_RESET_KINDS = (
+    "attr-shadow-local-name-width",
+    "attr-shadow-local-name-height",
+    "attr-shadow-owner-null-width",
+    "attr-shadow-owner-null-height",
+    "attr-shadow-owner-other-width",
+    "attr-shadow-owner-other-height",
+)
+_ATTR_OPAQUE_IDENTITY_KINDS = (
+    "attr-opaque-identity-width",
+)
 
 
 def _reset_scene_frame(t_ms: float, *, actor_x_px: float = 140.0) -> list[int]:
@@ -1881,6 +1899,29 @@ def _reset_scene_frame(t_ms: float, *, actor_x_px: float = 140.0) -> list[int]:
     return frame
 
 
+def _source_trace_normalizes_name_once(kind: str) -> bool:
+    """Whether the active source wrapper normalizes DOMString once.
+
+    Old a45 source passes original objects to the native call and coerces
+    them again in isCanvasSizeAttribute. The fixed tracer performs one
+    bounded WebIDL-order coercion through prepareLeadingStrings /
+    callPreparedStrings before invoking the native method with primitives.
+    """
+    script = getattr(corpus, "_CANVAS_TRACE_SCRIPT", "")
+    return "function prepareLeadingStrings" in script and "function callPreparedStrings" in script
+
+
+def _source_trace_uses_native_attr_identity(kind: str) -> bool:
+    """Whether the active source tracer reads native Attr identity getters."""
+    script = getattr(corpus, "_CANVAS_TRACE_SCRIPT", "")
+    return (
+        "function readAttrIdentity" in script
+        and 'savedGetter(Attr.prototype, "localName")' in script
+        and 'savedGetter(Attr.prototype, "ownerElement")' in script
+        and 'savedGetter(Attr.prototype, "namespaceURI")' in script
+    )
+
+
 def _source_trace_observes_attribute_reset(kind: str) -> bool:
     """Whether the active source trace script instruments this attribute path.
 
@@ -1896,6 +1937,10 @@ def _source_trace_observes_attribute_reset(kind: str) -> bool:
     script = getattr(corpus, "_CANVAS_TRACE_SCRIPT", "")
     if "MutationObserver" in script and "attributes" in script:
         return True
+    if kind in _STATE_NAMED_RESET_KINDS:
+        return _source_trace_normalizes_name_once(kind)
+    if kind in _ATTR_IDENTITY_RESET_KINDS:
+        return _source_trace_uses_native_attr_identity(kind)
     element_only = script.replace("HTMLCanvasElement.prototype", "")
     if kind in {"attr-node-width-value", "attr-node-height-value"}:
         return "Attr.prototype" in script and "value" in script
@@ -1912,16 +1957,102 @@ def _source_trace_observes_attribute_reset(kind: str) -> bool:
     return False
 
 
+_UNSET = object()
+
+
+class _DOMException(Exception):
+    """Minimal DOMException carrying the native error name."""
+
+    def __init__(self, name: str, message: str = "") -> None:
+        self.name = name
+        self.message = message
+        super().__init__(f"{name}: {message}" if message else name)
+
+
+class _StatefulName:
+    """DOMString argument whose first coercion is a size name.
+
+    Subsequent coercions return a non-size name, reproducing the reviewer's
+    stateful WebIDL coercion counterexample. A correct wrapper performs one
+    primitive normalization; the old wrapper coerced once in the native call
+    and again in its post-check.
+    """
+
+    def __init__(self, values: tuple[str, ...] = ("width", "data-x")) -> None:
+        self.values = values
+        self.calls = 0
+        self.seen: list[str] = []
+
+    def next_value(self) -> str:
+        value = self.values[min(self.calls, len(self.values) - 1)]
+        self.calls += 1
+        self.seen.append(value)
+        return value
+
+    def __str__(self) -> str:
+        return self.next_value()
+
+    def __repr__(self) -> str:
+        return f"_StatefulName(calls={self.calls})"
+
+
 class _CanvasAttr:
-    """Minimal Attr node whose .value mutation triggers the owning element."""
+    """Minimal Attr node with intrinsic native identity and JS own shadows.
+
+    Native operations (setting value, removeAttributeNode, NamedNodeMap
+    membership) use the intrinsic owner/local name. The `localName`, `name`
+    and `ownerElement` properties expose mutable JavaScript-visible values,
+    which can be shadowed by own properties exactly like a real Attr node.
+    """
 
     def __init__(self, element: _ResetCanvasElement | None, name: str, value: str,
-                 namespace: str | None = None) -> None:
-        self.owner = element
-        self.name = name
-        self.localName = name
+                 namespace: str | None = None, *, identity_available: bool = True) -> None:
+        self._native_owner = element
+        self._native_local_name = name
+        self._native_identity_available = identity_available
         self.namespaceURI = namespace
         self._value = value
+        self._own_local_name: object = _UNSET
+        self._own_name: object = _UNSET
+        self._own_owner: object = _UNSET
+
+    def native_identity(self) -> tuple[str | None, _ResetCanvasElement | None]:
+        if not self._native_identity_available:
+            return None, None
+        return self._native_local_name, self._native_owner
+
+    def native_local_name(self) -> str | None:
+        return self.native_identity()[0]
+
+    def native_owner(self) -> _ResetCanvasElement | None:
+        return self.native_identity()[1]
+
+    @property
+    def localName(self) -> str | None:
+        if not self._native_identity_available:
+            return None
+        return self._native_local_name if self._own_local_name is _UNSET else self._own_local_name
+
+    @property
+    def name(self) -> str | None:
+        if not self._native_identity_available:
+            return None
+        return self._native_local_name if self._own_name is _UNSET else self._own_name
+
+    @property
+    def ownerElement(self) -> _ResetCanvasElement | None:
+        if not self._native_identity_available:
+            return None
+        return self._native_owner if self._own_owner is _UNSET else self._own_owner
+
+    def shadow_local_name(self, value: object) -> None:
+        self._own_local_name = value
+
+    def shadow_name(self, value: object) -> None:
+        self._own_name = value
+
+    def shadow_owner_element(self, value: object) -> None:
+        self._own_owner = value
 
     @property
     def value(self) -> str:
@@ -1931,8 +2062,9 @@ class _CanvasAttr:
     def value(self, new_value: object) -> None:
         text = str(new_value)
         self._value = text
-        if self.owner is not None:
-            self.owner._attribute_node_value_changed(self, text)
+        owner = self._native_owner
+        if owner is not None:
+            owner._attribute_node_value_changed(self, text)
 
 
 class _NamedNodeMap:
@@ -1963,6 +2095,27 @@ class _NamedNodeMap:
         return len(self._element._attrs)
 
 
+class _SecondaryCanvas:
+    """Unrelated second canvas; its native size resets never touch the target."""
+
+    def __init__(self) -> None:
+        self.width = 480
+        self.height = 360
+        self.reset_count = 0
+        self.reset_records: list[str] = []
+
+    def set_width(self, value: int) -> None:
+        self.width = value
+        self.reset_count += 1
+        self.reset_records.append("secondary-width")
+
+    def set_attribute(self, name: str, value: str) -> None:
+        if name.strip().lower() == "width":
+            self.width = int(value)
+        self.reset_count += 1
+        self.reset_records.append(f"secondary-{name}")
+
+
 class _ResetCanvasElement:
     """Fake canvas element with native width/height/attribute reset semantics."""
 
@@ -1974,6 +2127,8 @@ class _ResetCanvasElement:
         self.reset_records: list[str] = []
         self.other_attributes: list[tuple[str, str]] = []
         self.trace_active = False
+        self.native_name_arguments: list[tuple[str, object]] = []
+        self.native_receivers: list[tuple[str, object]] = []
         self._attrs: dict[str, _CanvasAttr] = {
             "width": _CanvasAttr(self, "width", "960"),
             "height": _CanvasAttr(self, "height", "720"),
@@ -2030,6 +2185,8 @@ class _ResetCanvasElement:
         return self._attrs.get(str(name).strip().lower())
 
     def set_attribute(self, name: object, value: object) -> None:
+        self.native_name_arguments.append(("setAttribute", name))
+        self.native_receivers.append(("setAttribute", self))
         attribute = str(name).strip().lower()
         if attribute == "width":
             self._apply_native_reset("setAttribute:width", width=self._parse_dimension(value, self.width))
@@ -2039,6 +2196,8 @@ class _ResetCanvasElement:
             self.other_attributes.append((attribute, str(value)))
 
     def remove_attribute(self, name: object) -> None:
+        self.native_name_arguments.append(("removeAttribute", name))
+        self.native_receivers.append(("removeAttribute", self))
         attribute = str(name).strip().lower()
         self._attrs.pop(attribute, None)
         if attribute == "width":
@@ -2048,8 +2207,27 @@ class _ResetCanvasElement:
         else:
             self.other_attributes.append((attribute, "<removed>"))
 
+    def remove_attribute_ns(self, namespace: object, name: object) -> None:
+        self.native_name_arguments.append(("removeAttributeNS", name))
+        self.native_receivers.append(("removeAttributeNS", self))
+        attribute = str(name).strip().lower()
+        self._attrs.pop(attribute, None)
+        if namespace is None and attribute == "width":
+            self._apply_native_reset("removeAttributeNS:width", width=300)
+        elif namespace is None and attribute == "height":
+            self._apply_native_reset("removeAttributeNS:height", height=150)
+        else:
+            self.other_attributes.append((attribute, "<removedNS>"))
+
     def _attribute_node_value_changed(self, attr: _CanvasAttr, value: str) -> None:
-        name = attr.name.strip().lower()
+        # Native Attr.value mutation follows the attribute's intrinsic
+        # identity; an own JS property shadow must not change which element
+        # or local name the browser resets. Foreign-namespace attributes do
+        # not map to the canvas size properties.
+        name = attr._native_local_name.strip().lower()
+        if attr.namespaceURI not in (None, ""):
+            self.other_attributes.append((name, value))
+            return
         if name == "width":
             self._apply_native_reset("attr-node-width-value",
                                      width=self._parse_dimension(value, self.width))
@@ -2058,10 +2236,15 @@ class _ResetCanvasElement:
                                      height=self._parse_dimension(value, self.height))
 
     def _set_attribute_node(self, attr: _CanvasAttr, *, namespaced: bool) -> _CanvasAttr | None:
-        name = attr.name.strip().lower()
+        if attr._native_owner is not None and attr._native_owner is not self:
+            raise _DOMException("InUseAttributeError", "attribute is already in use")
+        name = attr._native_local_name.strip().lower()
         previous = self._attrs.get(name)
         self._attrs[name] = attr
-        attr.owner = self
+        attr._native_owner = self
+        if attr.namespaceURI not in (None, ""):
+            self.other_attributes.append((name, attr.value))
+            return previous
         if name == "width":
             kind = "namednodemap-setNamedItemNS:width" if namespaced else "namednodemap-setNamedItem:width"
             self._apply_native_reset(kind, width=self._parse_dimension(attr.value, self.width))
@@ -2071,7 +2254,12 @@ class _ResetCanvasElement:
         return previous
 
     def _remove_named_item(self, name: str, *, namespaced: bool) -> _CanvasAttr:
+        method_name = "removeNamedItemNS" if namespaced else "removeNamedItem"
+        self.native_name_arguments.append((method_name, name))
+        self.native_receivers.append((method_name, self))
         attribute = str(name).strip().lower()
+        if attribute not in self._attrs:
+            raise _DOMException("NotFoundError", f"attribute {attribute!r} not found")
         removed = self._attrs.pop(attribute)
         if attribute == "width":
             kind = "namednodemap-removeNamedItemNS:width" if namespaced else "namednodemap-removeNamedItem:width"
@@ -2082,10 +2270,10 @@ class _ResetCanvasElement:
         return removed
 
     def remove_attribute_node(self, attr: _CanvasAttr) -> _CanvasAttr:
-        attribute = attr.name.strip().lower()
+        attribute = attr._native_local_name.strip().lower()
         current = self._attrs.get(attribute)
         if current is not attr:
-            raise KeyError(attribute)
+            raise _DOMException("NotFoundError", f"attribute {attribute!r} is not attached")
         del self._attrs[attribute]
         if attribute == "width":
             self._apply_native_reset("removeAttributeNode:width", width=300)
@@ -2094,6 +2282,8 @@ class _ResetCanvasElement:
         return attr
 
     def element_prototype_set_attribute(self, name: object, value: object) -> None:
+        self.native_name_arguments.append(("Element.setAttribute", name))
+        self.native_receivers.append(("Element.setAttribute", self))
         attribute = str(name).strip().lower()
         if attribute == "width":
             self._apply_native_reset("Element.prototype.setAttribute:width",
@@ -2103,13 +2293,17 @@ class _ResetCanvasElement:
                                      height=self._parse_dimension(value, self.height))
 
     def element_prototype_set_attribute_ns(self, namespace: object, name: object, value: object) -> None:
+        self.native_name_arguments.append(("Element.setAttributeNS", name))
+        self.native_receivers.append(("Element.setAttributeNS", self))
         attribute = str(name).strip().lower()
-        if attribute == "width":
+        if namespace is None and attribute == "width":
             self._apply_native_reset("Element.prototype.setAttributeNS:width",
                                      width=self._parse_dimension(value, self.width))
-        elif attribute == "height":
+        elif namespace is None and attribute == "height":
             self._apply_native_reset("Element.prototype.setAttributeNS:height",
                                      height=self._parse_dimension(value, self.height))
+        else:
+            self.other_attributes.append((attribute, str(value)))
 
 
 class _ResetTracePage:
@@ -2140,7 +2334,13 @@ class _ResetTracePage:
         "Element.prototype.setAttribute:height",
         "Element.prototype.setAttributeNS:width",
     )
-    _RESET_DRAW_SEQUENCE = _DIRECT_RESET_KINDS + _ATTRIBUTE_RESET_KINDS
+    _STATE_NAMED_RESET_KINDS = _STATE_NAMED_RESET_KINDS
+    _ATTR_IDENTITY_RESET_KINDS = _ATTR_IDENTITY_RESET_KINDS
+    _ATTR_OPAQUE_IDENTITY_KINDS = _ATTR_OPAQUE_IDENTITY_KINDS
+    _RESET_DRAW_SEQUENCE = (
+        _DIRECT_RESET_KINDS + _ATTRIBUTE_RESET_KINDS + _STATE_NAMED_RESET_KINDS
+        + _ATTR_IDENTITY_RESET_KINDS + _ATTR_OPAQUE_IDENTITY_KINDS
+    )
 
     def __init__(self, *, reset_kind: str = "width-setter", moving: bool = False,
                  pretrace_resizes: bool = False, benign_attribute_mutations: bool = False) -> None:
@@ -2153,6 +2353,12 @@ class _ResetTracePage:
         self.benign_attribute_mutations = benign_attribute_mutations
         self.reset_kind = reset_kind
         self.pretrace_native_resets: list[str] = []
+        self.stateful_names: list[_StatefulName] = []
+        self.shadow_attrs: list[tuple[str, _CanvasAttr]] = []
+        self.other_canvas = SimpleNamespace(width=480, height=360, __sqwidixTrace=None,
+                                            tagName="CANVAS")
+        self.secondary_canvas: _SecondaryCanvas | None = None
+        self.opaque_identity_active = False
         self.pretrace_resizes = pretrace_resizes
         self.element = _ResetCanvasElement(self)
         self.native_transform = (0.0, 0.0)
@@ -2256,6 +2462,56 @@ class _ResetTracePage:
             element.element_prototype_set_attribute("height", str(element.height))
         elif kind == "Element.prototype.setAttributeNS:width":
             element.element_prototype_set_attribute_ns(None, "width", str(element.width))
+        elif kind in self._STATE_NAMED_RESET_KINDS:
+            self._invoke_stateful_name(kind)
+        elif kind in self._ATTR_IDENTITY_RESET_KINDS:
+            self._invoke_shadow_attr(kind)
+        elif kind in self._ATTR_OPAQUE_IDENTITY_KINDS:
+            node = _CanvasAttr(element, "width", str(element.width), identity_available=False)
+            element._attrs["width"] = node
+            self.opaque_identity_active = True
+            self.shadow_attrs.append((kind, node))
+            node.value = str(element.width)
+
+    def _stateful_native_call(self, kind: str, name_arg: object) -> None:
+        element = self.element
+        if kind == "stateful-setAttribute-width":
+            element.element_prototype_set_attribute(name_arg, str(element.width))
+        elif kind == "stateful-setAttributeNS-width":
+            element.element_prototype_set_attribute_ns(None, name_arg, str(element.width))
+        elif kind == "stateful-removeAttribute-width":
+            element.remove_attribute(name_arg)
+        elif kind == "stateful-removeNamedItem-width":
+            element.attributes.removeNamedItem(name_arg)
+        elif kind == "stateful-removeAttributeNS-width":
+            element.remove_attribute_ns(None, name_arg)
+
+    def _invoke_stateful_name(self, kind: str) -> None:
+        arg = _StatefulName(("width", "data-x"))
+        self.stateful_names.append(arg)
+        if _source_trace_normalizes_name_once(kind):
+            primitive = str(arg)
+            self._stateful_native_call(kind, primitive)
+        else:
+            self._stateful_native_call(kind, arg)
+            # Old wrapper coerced the original argument again in its post-check.
+            str(arg)
+
+    def _invoke_shadow_attr(self, kind: str) -> None:
+        element = self.element
+        attr_name = "height" if kind.endswith("height") else "width"
+        node = element.get_attribute_node(attr_name)
+        assert node is not None
+        if "shadow-local-name" in kind:
+            node.shadow_local_name("data-x")
+        elif "shadow-name" in kind:
+            node.shadow_name("data-x")
+        elif "owner-null" in kind:
+            node.shadow_owner_element(None)
+        elif "owner-other" in kind:
+            node.shadow_owner_element(self.other_canvas)
+        self.shadow_attrs.append((kind, node))
+        node.value = str(getattr(element, attr_name))
 
     def _trace_observes_reset(self, kind: str) -> bool:
         if kind in self._DIRECT_RESET_KINDS:
@@ -2263,6 +2519,18 @@ class _ResetTracePage:
         return _source_trace_observes_attribute_reset(kind)
 
     def _visible_reset_records(self) -> list[str]:
+        if self.reset_kind in self._STATE_NAMED_RESET_KINDS:
+            if not self.element.reset_records:
+                return []
+            return list(self.element.reset_records) if _source_trace_normalizes_name_once(self.reset_kind) else []
+        if self.reset_kind in self._ATTR_IDENTITY_RESET_KINDS + self._ATTR_OPAQUE_IDENTITY_KINDS:
+            if not self.element.reset_records:
+                return []
+            return (
+                list(self.element.reset_records)
+                if _source_trace_uses_native_attr_identity(self.reset_kind)
+                else []
+            )
         return [kind for kind in self.element.reset_records if self._trace_observes_reset(kind)]
 
     def _actor_op(self, center_x: float, center_y: float) -> dict:
@@ -2281,6 +2549,16 @@ class _ResetTracePage:
             self.element.trace_active = True
         self.frame_count += 1
         if self.active:
+            if self.reset_kind in {
+                "stateful-removeAttribute-width",
+                "stateful-removeNamedItem-width",
+                "stateful-removeAttributeNS-width",
+            }:
+                # Each active frame starts from the fixture's initial width attr
+                # so the native removal reset is exercised coherently.
+                if "width" not in self.element._attrs:
+                    self.element._attrs["width"] = _CanvasAttr(self.element, "width", "960")
+                self.element._width = 960
             self._save()
             self._translate(*_RESET_STALE_SHIFT)
             if not self.moving:
@@ -2293,6 +2571,13 @@ class _ResetTracePage:
                 self.element.attributes.setNamedItem(
                     _CanvasAttr(self.element, "data-phase", "active")
                 )
+                if self.secondary_canvas is None:
+                    self.secondary_canvas = _SecondaryCanvas()
+                self.secondary_canvas.set_width(480)
+                self.secondary_canvas.set_attribute("width", "480")
+                foreign_attr = _CanvasAttr(self.element, "width", "500",
+                                           namespace="urn:foreign")
+                foreign_attr.value = "700"
         native_at_draw = self.native_transform
         shadow_at_draw = self.shadow_transform
         trace_center = (
@@ -2316,16 +2601,19 @@ class _ResetTracePage:
             "actor_x_px": actor_x_px,
         })
         visible_resets = self._visible_reset_records()
-        self.current_trace = {
-            "available": True,
-            "frames_completed": self.frame_count,
-            "frame_id": self.frame_count,
-            "draw_count": 4,
-            "ops": [op],
-            "unsupported": ["canvas_state_reset"] if visible_resets else [],
-            "malformed": False,
-            "reset_count": len(visible_resets),
-        }
+        if self.opaque_identity_active and _source_trace_uses_native_attr_identity(self.reset_kind):
+            self.current_trace = {"available": False, "error": "trace_identity_unavailable"}
+        else:
+            self.current_trace = {
+                "available": True,
+                "frames_completed": self.frame_count,
+                "frame_id": self.frame_count,
+                "draw_count": 4,
+                "ops": [op],
+                "unsupported": ["canvas_state_reset"] if visible_resets else [],
+                "malformed": False,
+                "reset_count": len(visible_resets),
+            }
         return _reset_scene_frame(self.now, actor_x_px=actor_x_px)
 
     def on(self, event: str, handler: object) -> None:
@@ -2576,4 +2864,199 @@ def test_detached_and_non_size_attributes_do_not_reset_traced_canvas(
     assert all(record["actor_x_px"] == 740.0 for record in patrol_records)
     assert all(record["actor_x_px"] == 140.0 for record in page.draw_records[:4] + page.draw_records[8:])
     assert all(record["reset_count"] == 0 for record in page.draw_records)
+    assert page.secondary_canvas is not None
+    assert page.secondary_canvas.reset_count == 8
+    assert page.secondary_canvas.reset_records
     assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
+
+
+@pytest.mark.parametrize(
+    ("reset_kind", "expected_native_method", "expected_final_width"),
+    [
+        ("stateful-setAttribute-width", "Element.setAttribute", 960),
+        ("stateful-setAttributeNS-width", "Element.setAttributeNS", 960),
+        ("stateful-removeAttribute-width", "removeAttribute", 300),
+        ("stateful-removeNamedItem-width", "removeNamedItem", 300),
+        ("stateful-removeAttributeNS-width", "removeAttributeNS", 300),
+    ],
+    ids=[
+        "setAttribute",
+        "setAttributeNS",
+        "removeAttribute",
+        "removeNamedItem",
+        "removeAttributeNS",
+    ],
+)
+def test_stateful_domstring_name_reset_is_normalized_once_and_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    reset_kind: str,
+    expected_native_method: str,
+    expected_final_width: int,
+):
+    page = _ResetTracePage(reset_kind=reset_kind)
+    target = tmp_path / "canvas-stateful-name-reset.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_artifact("CAN-02", target)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", result
+    assert details["patrol_trace_status"] == "unsupported", result
+    assert details["patrol_trace_actor_ops"] == 0, result
+    assert details["trace_shift_limit"] >= 1.0, result
+    assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
+    assert page.trace_reads >= 8
+    # Native reset happened from the first-coerced width name and the final
+    # native dimension reflects the real width remove/set operation.
+    assert page.element.width == expected_final_width
+    assert page.element.height == 720
+    assert page.element.reset_count == 4
+    assert len(page.element.reset_records) == 4
+    assert len(page.stateful_names) == 4
+    for stateful_name in page.stateful_names:
+        assert stateful_name.calls == 1, stateful_name.seen
+        assert stateful_name.seen == ["width"]
+    recorded = [
+        argument
+        for method, argument in page.element.native_name_arguments
+        if method == expected_native_method
+    ]
+    assert len(recorded) == 4, page.element.native_name_arguments
+    assert all(isinstance(argument, str) and argument == "width" for argument in recorded)
+    # Actor geometry is stationary in the rendered frames; only the stale
+    # shadow matrix claims translation.
+    assert len(page.draw_records) == 8
+    assert all(record["native_bbox"] == list(_RESET_ACTOR_BBOX) for record in page.draw_records)
+    assert all(record["actor_x_px"] == 140.0 for record in page.draw_records)
+    patrol_records = page.draw_records[4:8]
+    assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in patrol_records)
+    assert all(record["shadow_transform_at_draw"] == list(_RESET_STALE_SHIFT) for record in patrol_records)
+    assert all(record["reset_count"] >= 1 for record in patrol_records)
+    assert all(
+        record["trace_center"] == [
+            _RESET_ACTOR_CENTER[0] + _RESET_STALE_SHIFT[0],
+            _RESET_ACTOR_CENTER[1] + _RESET_STALE_SHIFT[1],
+        ]
+        for record in patrol_records
+    )
+
+
+@pytest.mark.parametrize(
+    ("reset_kind", "shadow_field", "expected_native_width", "expected_native_height"),
+    [
+        ("attr-shadow-local-name-width", "localName", 960, 720),
+        ("attr-shadow-local-name-height", "localName", 960, 720),
+        ("attr-shadow-owner-null-width", "ownerElement", 960, 720),
+        ("attr-shadow-owner-null-height", "ownerElement", 960, 720),
+        ("attr-shadow-owner-other-width", "ownerElement", 960, 720),
+        ("attr-shadow-owner-other-height", "ownerElement", 960, 720),
+        ("attr-opaque-identity-width", "opaque", 960, 720),
+    ],
+    ids=[
+        "localName-width",
+        "localName-height",
+        "owner-null-width",
+        "owner-null-height",
+        "owner-other-width",
+        "owner-other-height",
+        "opaque-identity-width",
+    ],
+)
+def test_shadowed_attr_identity_native_reset_is_rejected(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    reset_kind: str,
+    shadow_field: str,
+    expected_native_width: int,
+    expected_native_height: int,
+):
+    page = _ResetTracePage(reset_kind=reset_kind)
+    target = tmp_path / "canvas-attr-shadow-reset.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_artifact("CAN-02", target)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    details = result["details"]
+    assert details["idle_trace_status"] == "ok", result
+    if reset_kind in _ATTR_OPAQUE_IDENTITY_KINDS:
+        assert details["patrol_trace_status"] in {"missing", "unsupported", "malformed"}, result
+    else:
+        assert details["patrol_trace_status"] == "unsupported", result
+    assert details["patrol_trace_actor_ops"] == 0, result
+    assert page.element.width == expected_native_width
+    assert page.element.height == expected_native_height
+    assert page.element.reset_count == 4
+    assert len(page.element.reset_records) == 4
+    assert page.draw_records
+    shadowed = [node for kind, node in page.shadow_attrs if kind == reset_kind]
+    assert len(shadowed) == 4
+    assert all(isinstance(node.value, str) for node in shadowed)
+    if shadow_field == "localName":
+        assert all(node.localName == "data-x" for node in shadowed)
+        assert all(node.native_local_name() in {"width", "height"} for node in shadowed)
+    elif shadow_field == "ownerElement":
+        assert all(node.ownerElement is not page.element for node in shadowed)
+        assert all(node.native_owner() is page.element for node in shadowed)
+    assert all(record["native_bbox"] == list(_RESET_ACTOR_BBOX) for record in page.draw_records)
+    assert all(record["actor_x_px"] == 140.0 for record in page.draw_records)
+    patrol_records = page.draw_records[4:8]
+    assert all(record["native_transform_at_draw"] == [0.0, 0.0] for record in patrol_records)
+    assert all(record["shadow_transform_at_draw"] == list(_RESET_STALE_SHIFT) for record in patrol_records)
+    assert all(record["reset_count"] >= 1 for record in patrol_records)
+    assert getattr(corpus, "_CANVAS_TRACE_SCRIPT", None) in page.init_scripts
+
+
+def test_ordinary_string_attribute_alias_keeps_native_receiver(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+):
+    page = _ResetTracePage(reset_kind="Element.prototype.setAttribute:width")
+    target = tmp_path / "canvas-ordinary-string-reset.html"
+    target.write_text("<!doctype html><canvas id='scene'></canvas>", encoding="utf-8")
+    monkeypatch.setattr(corpus, "_playwright", lambda: _FakeSyncPlaywright(page))
+    result = corpus.check_artifact("CAN-02", target)
+    assert result["passed"] is False, result
+    assert result["reason"] == "patrol_unverified", result
+    assert page.element.width == 960
+    assert page.stateful_names == []
+    recorded = [
+        argument
+        for method, argument in page.element.native_name_arguments
+        if method == "Element.setAttribute"
+    ]
+    assert recorded == ["width"] * 4
+    assert all(isinstance(argument, str) for argument in recorded)
+    receivers = [
+        receiver
+        for method, receiver in page.element.native_receivers
+        if method == "Element.setAttribute"
+    ]
+    assert len(receivers) == 4
+    assert all(receiver is page.element for receiver in receivers)
+
+
+def test_attribute_native_error_paths_do_not_reset_traced_canvas():
+    page = _ResetTracePage()
+    element = page.element
+    element.trace_active = True
+    with pytest.raises(_DOMException) as missing:
+        element.attributes.removeNamedItem("missing")
+    assert missing.value.name == "NotFoundError"
+    assert element.reset_count == 0
+    assert element.reset_records == []
+    with pytest.raises(_DOMException) as not_attached:
+        element.remove_attribute_node(_CanvasAttr(None, "width", "960"))
+    assert not_attached.value.name == "NotFoundError"
+    assert element.reset_count == 0
+    other = _SecondaryCanvas()
+    in_use = _CanvasAttr(other, "width", "480")  # type: ignore[arg-type]
+    with pytest.raises(_DOMException) as in_use_error:
+        element.attributes.setNamedItem(in_use)
+    assert in_use_error.value.name == "InUseAttributeError"
+    assert element.reset_count == 0
+    assert element.reset_records == []
+    assert element.width == 960
+    assert element.height == 720
