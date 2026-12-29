@@ -90,6 +90,12 @@ from .project import (
 from .safety import APPROVAL_MODES, redact
 from .saved_approvals import CONFIRM_PROMPT, owner_answer
 from .secret_paths import is_secret_path, is_vcs_or_config_path
+from .session_export_guard import (
+    SessionExportGuardError,
+    SourceChangedDuringRead,
+    read_session_journal,
+    safe_write_export_text,
+)
 from . import session as session_module
 from .session import SESSION_ID, VALID_WORKSPACE_STATUSES, Session, SessionError, new_session_id
 from .stdout_guard import take_over_stdout, takeOverStdout
@@ -118,6 +124,7 @@ from .tui.chat_repl import (
     run_chat_repl,
     run_server_repl,
 )
+from .tui.chat_sessions import render_session_markdown
 
 REMOTE_COMMANDS: frozenset[str] = frozenset({
     "sync",
@@ -1375,7 +1382,11 @@ def _cmd_sessions_server(env: _Env) -> int:
                 client.reset_cursor(sid)
             md = "\n".join(lines) + "\n"
             if args.output:
-                Path(args.output).write_text(md, encoding="utf-8")
+                try:
+                    safe_write_export_text(args.output, md, create_parents=True)
+                except SessionExportGuardError as exc:
+                    env.err(f"ошибка экспорта: {exc}")
+                    return EXIT_USAGE
                 env.out(f"отчёт сохранён в {args.output}")
             else:
                 env.stdout.write(md)
@@ -1755,16 +1766,24 @@ def _cmd_sessions_local(env: _Env) -> int:
                     env.out(format_step_line(rec))
             return EXIT_OK
         if cmd == "export":
-            md = export_session_markdown(base, args.session_id)
+            journal = read_session_journal(base, args.session_id)
+            if journal.changed_during_read:
+                raise SourceChangedDuringRead()
+            md = render_session_markdown(args.session_id, journal.records, journal.skipped_lines)
             if args.output:
-                out_path = Path(args.output)
-                if is_secret_path(str(out_path)) or is_vcs_or_config_path(str(out_path)):
-                    env.err(f"ошибка: экспорт в защищённый путь запрещён ({args.output})")
-                    return EXIT_USAGE
-                if os.path.lexists(out_path) and out_path.is_symlink():
-                    env.err(f"ошибка: экспорт через symlink запрещён ({args.output})")
-                    return EXIT_USAGE
-                atomic_write_text(out_path, md, mode=0o600, create_parents=True)
+                safe_write_export_text(
+                    args.output,
+                    md,
+                    protected_session=(base, args.session_id),
+                    protected_dir_identity=(
+                        journal.session_dir_identity.st_dev,
+                        journal.session_dir_identity.st_ino,
+                    ),
+                    protected_file_identities=[
+                        (journal.source_identity.st_dev, journal.source_identity.st_ino),
+                    ],
+                    create_parents=True,
+                )
                 env.out(f"отчёт сохранён в {args.output}")
             else:
                 env.stdout.write(md)
@@ -1781,6 +1800,9 @@ def _cmd_sessions_local(env: _Env) -> int:
         if cmd in ("fork", "archive", "unarchive", "status", "events", "steer", "pause", "unpause", "cancel"):
             return _unavailable(env, f"sessions {cmd} требует серверного режима ([server]+[owner]); локальная имитация не предоставляется",
                                 getattr(args, "json", False))
+    except SessionExportGuardError as exc:
+        env.err(f"ошибка экспорта: {exc}")
+        return EXIT_USAGE
     except SessionError as exc:
         env.err(f"ошибка сессии: {exc}")
         return EXIT_USAGE

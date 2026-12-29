@@ -2,39 +2,31 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 from . import format_agent_tree, format_step_line
 from ..observability import agent_summaries
 from ..safety import redact
-from ..session import SESSION_ID, SessionError
+from ..session import SESSION_ID
+from ..session_export_guard import (
+    SourceChangedDuringRead,
+    read_session_journal,
+    read_session_journal_legacy,
+)
 
 
 def read_session_records_with_skips(base_dir: Path, session_id: str) -> tuple[list[dict[str, Any]], int]:
-    """Read session.jsonl line-by-line, skipping corrupt/truncated/non-dict lines."""
-    if not SESSION_ID.match(session_id):
-        raise SessionError(f"недопустимое имя сессии: {session_id!r}")
-    path = Path(base_dir) / session_id / "session.jsonl"
-    if not path.is_file():
-        raise SessionError(f"сессия {session_id} не найдена")
-    records: list[dict[str, Any]] = []
-    skipped = 0
-    for line in path.read_text(encoding="utf-8", errors="replace").splitlines():
-        line = line.strip()
-        if not line:
-            continue
-        try:
-            obj = json.loads(line)
-        except ValueError:
-            skipped += 1
-            continue
-        if not isinstance(obj, dict):
-            skipped += 1
-            continue
-        records.append(obj)
-    return records, skipped
+    """Read session.jsonl line-by-line, skipping corrupt/truncated/non-dict lines.
+
+    Physical boundaries are raw LF bytes (not ``str.splitlines``), so literal
+    U+2028/U+2029 inside a JSON string remain part of the valid row.  This legacy
+    helper keeps its historical permissive owner/mode handling for existing callers,
+    but refuses symlink/FIFO/non-regular paths without following them; export/review
+    use :func:`read_session_journal` for strict private no-follow reads.
+    """
+    parsed = read_session_journal_legacy(base_dir, session_id)
+    return parsed.records, parsed.skipped_lines
 
 
 def read_session_records(base_dir: Path, session_id: str) -> list[dict[str, Any]]:
@@ -48,10 +40,10 @@ def list_sessions(base_dir: Path) -> list[dict[str, Any]]:
         return []
     items: list[dict[str, Any]] = []
     for entry in sorted(base.iterdir(), key=lambda p: p.name):
-        if not entry.is_dir() or not SESSION_ID.match(entry.name):
+        if entry.is_symlink() or not entry.is_dir() or not SESSION_ID.fullmatch(entry.name):
             continue
         jsonl = entry / "session.jsonl"
-        if not jsonl.is_file():
+        if jsonl.is_symlink() or not jsonl.is_file():
             continue
         records = read_session_records(base, entry.name)
         summaries = agent_summaries(records)
@@ -73,8 +65,8 @@ def list_sessions(base_dir: Path) -> list[dict[str, Any]]:
     return items
 
 
-def export_session_markdown(base_dir: Path, session_id: str) -> str:
-    records, skipped = read_session_records_with_skips(base_dir, session_id)
+def render_session_markdown(session_id: str, records: list[dict[str, Any]], skipped: int) -> str:
+    """Render the existing Markdown report shape with whole-artifact redaction."""
     lines = [
         f"# Отчёт сессии `{session_id}`",
         "",
@@ -99,3 +91,10 @@ def export_session_markdown(base_dir: Path, session_id: str) -> str:
     for rec in records:
         lines.append(f"- {redact(format_step_line(rec))}")
     return redact("\n".join(lines) + "\n")
+
+
+def export_session_markdown(base_dir: Path, session_id: str) -> str:
+    journal = read_session_journal(base_dir, session_id)
+    if journal.changed_during_read:
+        raise SourceChangedDuringRead()
+    return render_session_markdown(session_id, journal.records, journal.skipped_lines)
