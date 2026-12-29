@@ -343,14 +343,38 @@ def _retry_after_ms(value: str | None) -> float | None:
     return int(digits) / 1000.0
 
 
+def _header_value(headers: Any, name: str) -> str | None:
+    """Pure case-insensitive lookup over header mapping items.
+
+    HTTPMessage and ordinary dictionaries both expose ``items()``; compare
+    exact string keys case-insensitively instead of assuming normalized names
+    or string-only mappings, and return only string values.
+    """
+    if not headers:
+        return None
+    items = getattr(headers, "items", None)
+    if callable(items):
+        target = name.lower()
+        for key, value in items():
+            if type(key) is str and isinstance(value, str) and key.lower() == target:
+                return value
+        return None
+    get = getattr(headers, "get", None)
+    if callable(get):
+        value = get(name)
+        if isinstance(value, str):
+            return value
+    return None
+
+
 def _retry_after_from_headers(headers: Any) -> float | None:
     """Keep valid standard Retry-After precedence, else bounded Retry-After-Ms."""
     if not headers:
         return None
-    standard = _retry_after(headers.get("Retry-After"))
+    standard = _retry_after(_header_value(headers, "Retry-After"))
     if standard is not None:
         return standard
-    return _retry_after_ms(headers.get("Retry-After-Ms"))
+    return _retry_after_ms(_header_value(headers, "Retry-After-Ms"))
 
 
 def _provider_code(payload: Any) -> str:

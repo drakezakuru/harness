@@ -1959,3 +1959,106 @@ def test_pre_reserved_concurrent_denial_disk_receipt_matches_memory_under_lock(t
     assert stat.S_IMODE(private_dir.stat().st_mode) == 0o700
     assert sorted(path.name for path in private_dir.iterdir()) == ["provider-call-receipt.json"]
     assert not private_dir.with_name(private_dir.name + ".transport-failures").exists()
+
+
+def test_quota_json_lowercase_retry_after_ms_keeps_bounded_hint_only_metadata(tmp_path, monkeypatch):
+    private_dir, receipt_path, budget = _private_receipt_budget(tmp_path)
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure.time.time", lambda: OBSERVED_AT)
+    calls = []
+
+    class _QuotaResponse(io.BytesIO):
+        status = 200
+        headers = {"Content-Type": "application/json", "retry-after-ms": "1250"}
+
+    def local_transport(request, *, timeout):
+        calls.append((request.get_method(), timeout))
+        return _QuotaResponse(json.dumps({"base_resp": {"status_code": 2056}}).encode())
+
+    monkeypatch.setattr("sqwidix.model.urllib.request.urlopen", local_transport)
+    model = HttpModel(_cfg("http://127.0.0.1:9/v1?fixture=" + CANARY), provider_call_budget=budget)
+    with pytest.raises(ModelUnavailable) as caught:
+        model.complete([{"role": "user", "content": CANARY}])
+    assert calls == [("POST", 2.0)]
+    failure = caught.value
+    assert (failure.kind, failure.status, failure.retry_after_s, failure.usage_uncertain) == (
+        "quota_exhausted", 200, 1.25, False,
+    )
+    assert CANARY not in str(failure)
+    assert "Retry-After-Ms" not in str(failure) and "1250" not in str(failure)
+    sidecar = _sidecar(receipt_path, 1)
+    raw = sidecar.read_bytes()
+    evidence = json.loads(raw)
+    assert evidence["format"] == "nextgen.provider-transport-failure.v1"
+    assert evidence["attempt_ordinal"] == 1
+    assert evidence["kind"] == "quota_exhausted"
+    assert evidence["http_status"] == 200
+    assert evidence["retry_after_seconds"] == 1.25
+    assert evidence["retry_after_hint_only"] is True
+    assert evidence["automatic_retry"] == "forbidden"
+    assert evidence["retry_eligibility"] == "configuration_refusal_no_retry"
+    assert evidence["next_attempt_authorization"] == "owner_reconcile_and_new_ack_required"
+    assert evidence["usage_uncertain"] is False
+    assert evidence["model_verified"] is False
+    assert evidence["response_field_observed"] is True
+    assert len(raw) <= MAX_RECORD_BYTES
+    assert CANARY.encode() not in raw
+    assert b"retry-after-ms" not in raw and b"1250" not in raw
+    assert stat.S_IMODE(sidecar.stat().st_mode) == 0o600
+    assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(private_dir.stat().st_mode) == 0o700
+    receipt = validate_provider_call_receipt(json.loads(receipt_path.read_bytes()), expected_role="builder")
+    assert receipt == budget.receipt()
+    assert receipt_path.read_bytes() == _canonical(receipt)
+    assert (receipt["reserved_attempts"], receipt["transport_started"], receipt["transport_completed"],
+            receipt["transport_incomplete"], receipt["remaining_allocation"]) == (1, 1, 0, 1, 0)
+    assert sorted(path.name for path in private_dir.iterdir()) == ["provider-call-receipt.json"]
+
+
+@pytest.mark.parametrize(("server_headers", "expected_seconds"), [
+    ({"retry-after-ms": "1250"}, 1.25),
+    ({"retry-after": "5", "Retry-After-Ms": "1250"}, 5.0),
+    ({"Retry-After": "garbage", "retry-after-ms": "1250"}, 1.25),
+], ids=["lowercase-ms", "mixed-standard-wins", "mixed-invalid-standard-ms-fallback"])
+def test_real_http_message_retry_headers_preserve_case_folding_and_hint_only(
+    tmp_path, monkeypatch, server_headers, expected_seconds,
+):
+    private_dir, receipt_path, budget = _private_receipt_budget(tmp_path)
+    monkeypatch.setattr("sqwidix.nextgen_transport_failure.time.time", lambda: OBSERVED_AT)
+
+    def limited(_path, _body, _ordinal):
+        return 429, {"error": {"message": CANARY}}, server_headers, CANARY
+
+    with _loopback(limited) as (url, calls):
+        model = HttpModel(_cfg(url + "/v1?fixture=" + CANARY), provider_call_budget=budget, retry_max=0)
+        with pytest.raises(ModelUnavailable) as caught:
+            model.complete([{"role": "user", "content": CANARY}])
+        assert len(calls) == 1
+    failure = caught.value
+    assert (failure.kind, failure.status, failure.retry_after_s, failure.usage_uncertain) == (
+        "rate_limited", 429, expected_seconds, False,
+    )
+    assert CANARY not in str(failure)
+    assert "Retry-After-Ms" not in str(failure)
+    assert "garbage" not in str(failure) and "1250" not in str(failure)
+    sidecar = _sidecar(receipt_path, 1)
+    raw = sidecar.read_bytes()
+    evidence = json.loads(raw)
+    assert evidence["kind"] == "rate_limited"
+    assert evidence["http_status"] == 429
+    assert evidence["retry_after_seconds"] == expected_seconds
+    assert evidence["retry_after_hint_only"] is True
+    assert evidence["automatic_retry"] == "forbidden"
+    assert evidence["retry_eligibility"] == "no_automatic_retry"
+    assert evidence["usage_uncertain"] is False
+    assert evidence["model_verified"] is False
+    assert CANARY.encode() not in raw
+    assert b"garbage" not in raw and b"1250" not in raw
+    assert b"retry-after-ms" not in raw
+    receipt = validate_provider_call_receipt(json.loads(receipt_path.read_bytes()), expected_role="builder")
+    assert receipt == budget.receipt()
+    assert receipt_path.read_bytes() == _canonical(receipt)
+    assert (receipt["reserved_attempts"], receipt["transport_started"], receipt["transport_completed"],
+            receipt["transport_incomplete"]) == (1, 1, 0, 1)
+    assert stat.S_IMODE(sidecar.stat().st_mode) == 0o600
+    assert stat.S_IMODE(receipt_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(private_dir.stat().st_mode) == 0o700

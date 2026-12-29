@@ -3,6 +3,8 @@ from __future__ import annotations
 import io
 import json
 import urllib.error
+from collections.abc import Mapping
+from http.client import HTTPMessage
 
 import pytest
 
@@ -585,9 +587,121 @@ def test_invalid_retry_after_ms_never_raises_or_leaks_header(monkeypatch, raw):
 
 
 @pytest.mark.parametrize(("headers", "expected"), [
+    ({"retry-after-ms": "1250"}, 1.25),
+    ({"retry-after": "5", "Retry-After-Ms": "1250"}, 5.0),
+    ({"Retry-After": "garbage", "retry-after-ms": "1250"}, 1.25),
+    ({"RETRY-AFTER": "7", "retry-after-ms": "1250"}, 7.0),
+    ({"retry-after": "garbage", "RETRY-AFTER-MS": "1250"}, 1.25),
+], ids=[
+    "lowercase-ms-only", "mixed-standard-wins", "mixed-invalid-standard-ms-fallback",
+    "uppercase-standard-wins", "uppercase-ms-fallback",
+])
+def test_plain_dict_retry_headers_are_case_insensitive_with_precedence(monkeypatch, headers, expected):
+    def request(req, timeout):
+        raise _http_error(429, headers=headers)
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    with pytest.raises(ModelUnavailable) as caught:
+        HttpModel(ModelConfig(model="picked")).complete([])
+    failure = caught.value
+    assert (failure.kind, failure.status, failure.retry_after_s, failure.usage_uncertain) == (
+        "rate_limited", 429, expected, False,
+    )
+    assert failure.fallback_allowed is True and failure.retryable is True
+    assert "Retry-After-Ms" not in str(failure)
+    assert "garbage" not in str(failure)
+
+
+class _PlainHeaderMapping(Mapping):
+    def __init__(self, data):
+        self._data = dict(data)
+
+    def __getitem__(self, key):
+        return self._data[key]
+
+    def __iter__(self):
+        return iter(self._data)
+
+    def __len__(self):
+        return len(self._data)
+
+
+@pytest.mark.parametrize(("headers", "expected_kind", "expected"), [
+    (_PlainHeaderMapping({"retry-after-ms": "1250"}), "rate_limited", 1.25),
+    (_PlainHeaderMapping({"retry-after": "5", "Retry-After-Ms": "1250"}), "rate_limited", 5.0),
+    (_PlainHeaderMapping({0: "1250", None: "1250", ("retry-after-ms",): "1250"}), "http_429", None),
+    (_PlainHeaderMapping({0: "1250", "retry-after-ms": "1250"}), "rate_limited", 1.25),
+    ({0: "1250", None: "1250", ("retry-after-ms",): "1250"}, "http_429", None),
+    ({0: "1250", "retry-after-ms": "1250"}, "rate_limited", 1.25),
+    ({"retry-after-ms": 1250, "Retry-After": 3}, "http_429", None),
+    ({"retry-after-ms": None, "retry-after": {"value": "1250"}}, "http_429", None),
+], ids=[
+    "mapping-lowercase-ms", "mapping-mixed-precedence", "mapping-non-string-keys-only",
+    "mapping-non-string-key-plus-valid", "dict-non-string-keys-only",
+    "dict-non-string-key-plus-valid", "non-string-values", "none-and-dict-values",
+])
+def test_header_lookup_handles_mapping_items_and_non_string_keys_or_values(
+    monkeypatch, headers, expected_kind, expected,
+):
+    def request(req, timeout):
+        raise _http_error(429, headers=headers)
+
+    monkeypatch.setattr("urllib.request.urlopen", request)
+    with pytest.raises(ModelUnavailable) as caught:
+        HttpModel(ModelConfig(model="picked")).complete([])
+    failure = caught.value
+    assert (failure.kind, failure.status, failure.retry_after_s, failure.usage_uncertain) == (
+        expected_kind, 429, expected, False,
+    )
+    assert "Retry-After-Ms" not in str(failure)
+
+
+def test_http_message_case_insensitive_headers_remain_supported(monkeypatch):
+    cases = []
+    lower = HTTPMessage()
+    lower["retry-after-ms"] = "1250"
+    cases.append((lower, 1.25))
+    mixed = HTTPMessage()
+    mixed["retry-after"] = "5"
+    mixed["Retry-After-Ms"] = "1250"
+    cases.append((mixed, 5.0))
+    fallback = HTTPMessage()
+    fallback["Retry-After"] = "garbage"
+    fallback["retry-after-ms"] = "1250"
+    cases.append((fallback, 1.25))
+    for headers, expected in cases:
+        def request(req, timeout, headers=headers):
+            raise _http_error(429, headers=headers)
+
+        monkeypatch.setattr("urllib.request.urlopen", request)
+        with pytest.raises(ModelUnavailable) as caught:
+            HttpModel(ModelConfig(model="picked")).complete([])
+        assert caught.value.kind == "rate_limited"
+        assert caught.value.retry_after_s == expected
+        assert "Retry-After-Ms" not in str(caught.value)
+    quota_headers = HTTPMessage()
+    quota_headers["Content-Type"] = "application/json"
+    quota_headers["retry-after-ms"] = "1250"
+    response = io.BytesIO(json.dumps({"base_resp": {"status_code": 2056}}).encode())
+    response.headers = quota_headers
+    monkeypatch.setattr("urllib.request.urlopen", lambda req, timeout: response)
+    with pytest.raises(ModelUnavailable) as caught:
+        HttpModel(ModelConfig(model="picked")).complete([])
+    assert caught.value.kind == "quota_exhausted" and caught.value.status == 200
+    assert caught.value.retry_after_s == 1.25
+    assert "Retry-After-Ms" not in str(caught.value)
+
+
+@pytest.mark.parametrize(("headers", "expected"), [
     ({"Content-Type": "application/json", "Retry-After-Ms": "1250"}, 1.25),
     ({"Content-Type": "application/json", "Retry-After": "7", "Retry-After-Ms": "1250"}, 7.0),
     ({"Content-Type": "application/json", "Retry-After": "garbage", "Retry-After-Ms": "1250"}, 1.25),
+    ({"Content-Type": "application/json", "retry-after-ms": "1250"}, 1.25),
+    ({"Content-Type": "application/json", "retry-after": "7", "Retry-After-Ms": "1250"}, 7.0),
+    ({"Content-Type": "application/json", "Retry-After": "garbage", "retry-after-ms": "1250"}, 1.25),
+], ids=[
+    "exact-ms", "exact-standard-wins", "exact-invalid-standard-ms-fallback",
+    "lowercase-ms", "mixed-standard-wins", "mixed-invalid-standard-ms-fallback",
 ])
 def test_quota_exhausted_json_response_uses_bounded_retry_after_ms_hint(monkeypatch, headers, expected):
     class _JsonResponse(io.BytesIO):
