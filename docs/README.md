@@ -8,17 +8,25 @@
 
 - [NextGenSqX — experimental intake/registry](../nextgensqx/README.md) — pinned CURRENT sources, separate historical/intent claims, no-source evidence, owner/model configuration boundaries, experimental JSON schemas, and a stdlib validator. **No accepted autonomous supervisor, production deployment, release queue change, or passing implementation fixture is claimed.** [Registry](../nextgensqx/registry.json), [contract](../nextgensqx/SCHEMA.md), [Phase 0 handoff](../nextgensqx/RUNBOOK.md).
 - [NextGen curated memory — offline operator CLI](./NEXTGEN-OPERATOR-MEMORY.md) — explicit `python -m sqwidix.nextgen_curated_memory_cli` foreground status/put/forget/recall on trusted configured roots, with bounded stdin evidence, optional put expiry, read-only `recall --as-of` (strict timestamp, expired view omits fact text), replay/head CAS, tombstones, and sanitized outcomes. This is not automatic project memory, a provider/model tool, or a new core command.
+- NextGen experimental fixture supervisor — `sqwidix nextgen` ([nextgen_supervisor.py](../harness/src/harness/nextgen_supervisor.py)) — foreground fixture-only CLI (`start`/`status`/`stop`/`run-once`/`investigate-once`/`conformance-once`) on explicit `--fixture-root`, `--config` and (for lifecycle commands) `--state-dir`; deterministic fixtures, no provider calls and no persistent service. Module CLIs: [provider composition](./NEXTGEN-PROVIDER-COMPOSITION.md) and [curated memory](./NEXTGEN-OPERATOR-MEMORY.md).
 
 ## Версии
 
 Папка версии содержит план (`PLAN.md`, `PHASES.md`, `decisions.json`), а после гейта — `WORK.md`,
 `ACCEPTANCE-EVIDENCE.md` и `USER-GUIDE.md`. Внутренняя версия — semver пакетов и `.deb`
-(тег `v0.1.4.x` ↔ `0.1.y`, см. CHANGELOG). Статус берётся из PLAN-QUEUE: `waiting` →
+(теги `v0.1.4.x` ↔ `0.1.y` по таблице ниже; `v0.1.5.N` ↔ `0.1.(50+N)`, см. CHANGELOG). Статус берётся из PLAN-QUEUE: `waiting` →
 `in_progress` → `done`; публикация в `done` не входит.
 
 | Версия | Папка | Внутр. версия | Статус | Главный документ |
 |---|---|---|---|---|
-| `0.1.4.5` | `sqwidix-v0.1.4.5/` | `0.1.16` | waiting | [sqwidix-v0.1.4.5/PLAN.md](./sqwidix-v0.1.4.5/PLAN.md) |
+| `0.1.5.2` | `sqwidix-v0.1.5.2/` | `0.1.52` | in_progress | [sqwidix-v0.1.5.2/PLAN.md](./sqwidix-v0.1.5.2/PLAN.md) |
+| `0.1.5.1` | `sqwidix-v0.1.5.1/` | `0.1.51` | done | [sqwidix-v0.1.5.1/PLAN.md](./sqwidix-v0.1.5.1/PLAN.md) |
+| `0.1.5.0` | `sqwidix-v0.1.5.0/` | `0.1.50` | done | [sqwidix-v0.1.5.0/PLAN.md](./sqwidix-v0.1.5.0/PLAN.md) |
+| `0.1.4.9` | `sqwidix-v0.1.4.9/` | `0.1.20` | done | [sqwidix-v0.1.4.9/PLAN.md](./sqwidix-v0.1.4.9/PLAN.md) |
+| `0.1.4.8` | `sqwidix-v0.1.4.8/` | `0.1.19` | done | [sqwidix-v0.1.4.8/PLAN.md](./sqwidix-v0.1.4.8/PLAN.md) |
+| `0.1.4.7` | `sqwidix-v0.1.4.7/` | `0.1.18` | done | [sqwidix-v0.1.4.7/PLAN.md](./sqwidix-v0.1.4.7/PLAN.md) |
+| `0.1.4.6` | `sqwidix-v0.1.4.6/` | `0.1.17` | done | [sqwidix-v0.1.4.6/PLAN.md](./sqwidix-v0.1.4.6/PLAN.md) |
+| `0.1.4.5` | `sqwidix-v0.1.4.5/` | `0.1.16` | done | [sqwidix-v0.1.4.5/PLAN.md](./sqwidix-v0.1.4.5/PLAN.md) |
 | `0.1.4.4` | `sqwidix-v0.1.4.4/` | `0.1.15` | done | [sqwidix-v0.1.4.4/PLAN.md](./sqwidix-v0.1.4.4/PLAN.md) |
 | `0.1.4.3` | `sqwidix-v0.1.4.3/` | `0.1.14` | done | [sqwidix-v0.1.4.3/PLAN.md](./sqwidix-v0.1.4.3/PLAN.md) |
 | `0.1.4.2` | `sqwidix-v0.1.4.2/` | `0.1.13` | done | [sqwidix-v0.1.4.2/PLAN.md](./sqwidix-v0.1.4.2/PLAN.md) |
