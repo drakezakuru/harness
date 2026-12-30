@@ -113,6 +113,15 @@
 .sq-menu-hint { padding: 6px 10px 4px; color: var(--fg-3); font-size: 12px; }
 .sq-menu-sep { border: 0; border-top: 1px solid var(--line); margin: 4px 6px; }
 
+/* FullAccessModal is a native top-layer dialog portaled to body: the dialog is the window layer and its
+   inner scrim covers the whole viewport, not the composer box. Local to this modal only. */
+.sq-fullaccess-dialog {
+  position: fixed; inset: 0; display: block; width: auto; height: auto; max-width: none; max-height: none;
+  margin: 0; padding: 0; border: 0; border-radius: 0; background: transparent; overflow: hidden;
+  color: var(--fg); font: var(--ui-font-size)/1.5 var(--font-sans); box-sizing: border-box;
+}
+.sq-fullaccess-dialog::backdrop { background: transparent; }
+.sq-fullaccess-dialog *, .sq-fullaccess-dialog *::before, .sq-fullaccess-dialog *::after { box-sizing: border-box; }
 .sq-scrim {
   position: absolute; inset: 0; z-index: 40; display: grid; place-items: center; padding: 20px;
   background: var(--scrim); backdrop-filter: blur(2px);

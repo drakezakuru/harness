@@ -12,6 +12,7 @@ from __future__ import annotations
 import copy
 import hmac
 import json
+import os
 import stat
 import tempfile
 import time
@@ -255,6 +256,34 @@ class EditAndResendResult:
     dead_end_note: str | None = None
 
 
+def _validated_session_dir(session_dir: Path | str, *, message: str = "invalid session id for rewind") -> Path:
+    """Require one direct, non-symlinked session directory component and plain session files."""
+    path = Path(session_dir)
+    if not SESSION_ID.fullmatch(path.name):
+        raise ToolError(message)
+    if os.path.normpath(os.fspath(path)) != os.fspath(path):
+        raise ToolError(message)
+    try:
+        absolute = Path(os.path.abspath(os.fspath(path)))
+        if path.is_symlink() or path.resolve(strict=False) != absolute:
+            raise ToolError(message)
+    except ToolError:
+        raise
+    except (OSError, RuntimeError) as exc:
+        raise ToolError(message) from exc
+    for name in ("checkpoint.json", "checkpoints.jsonl", "session.jsonl", "transcript.jsonl"):
+        candidate = path / name
+        try:
+            st = os.lstat(candidate)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise ToolError(message) from exc
+        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
+            raise ToolError(message)
+    return path
+
+
 class SessionRewind:
     """Session-scoped rewind: write-journal file points plus conversation checkpoints.
 
@@ -265,10 +294,8 @@ class SessionRewind:
     """
 
     def __init__(self, session_dir: Path, workspace: Path) -> None:
-        self.session_dir = Path(session_dir)
+        self.session_dir = _validated_session_dir(session_dir)
         self.workspace = Path(workspace)
-        if not SESSION_ID.fullmatch(self.session_dir.name):
-            raise ToolError("invalid session id for rewind")
         self.journal = WriteJournal(self.session_dir)
         self.history = History(self.journal)
         self.rows_by_seq = {row.write_seq: row for row in self.history.rows}
@@ -660,10 +687,8 @@ def edit_and_resend(
        atomically writes the rewound checkpoint (or creates a child fork if `create_fork=True`)
        with the edited user turn and optional `<dead-end-note>`.
     """
-    sdir = Path(session_dir)
+    sdir = _validated_session_dir(session_dir, message="invalid session id for edit_and_resend")
     ws = Path(workspace)
-    if not SESSION_ID.fullmatch(sdir.name):
-        raise ToolError("invalid session id for edit_and_resend")
     if not isinstance(new_content, str) or not new_content.strip():
         raise ValueError("new_content must be a non-empty string")
     if type(turn_index) is not int or turn_index < 0:
