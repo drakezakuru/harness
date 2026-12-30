@@ -358,12 +358,11 @@ def test_json_final_item_and_text_report_warn_that_jev_is_off(tmp_path: Path, ca
     assert "JEV выключен (решение владельца): опасные действия без второго мнения" in capsys.readouterr().out
 
 
-def test_acp_docs_row_pins_the_actual_wire_permission_method():
-    """The current docs must name ACP v1 `session/request_permission` with `toolCallId`, not a legacy method."""
-    import argparse
+def test_acp_docs_row_pins_the_actual_wire_permission_method(capsys):
+    """Docs and production CLI help must name ACP v1 `session/request_permission` with `toolCallId`."""
     import re
 
-    from sqwidix import cli_extras
+    from sqwidix import cli
 
     root = Path(__file__).resolve().parents[2]
     doc = (root / "docs" / "harness" / "РАСШИРЕНИЯ.md").read_text(encoding="utf-8")
@@ -384,11 +383,34 @@ def test_acp_docs_row_pins_the_actual_wire_permission_method():
         re.DOTALL,
     ), "acp.py должен отправлять session/request_permission с toolCall.toolCallId"
 
-    help_parser = argparse.ArgumentParser(prog="sqwidix")
-    sub = help_parser.add_subparsers(dest="cmd")
-    cli_extras._register_acp(sub)
-    help_text = help_parser.format_help()
-    assert "ACP v1" in help_text
-    assert "session/request_permission" in help_text
-    assert "toolCallId" in help_text
-    assert "requestPermission" not in help_text
+    top_help = cli._build_parser().format_help()
+    parser_acp_rows = [
+        line for line in top_help.splitlines() if line.strip().startswith("acp ")
+    ]
+    assert len(parser_acp_rows) == 1, "в справке верхнего уровня должна быть одна строка команды `acp`"
+    assert "ACP v1" in parser_acp_rows[0]
+    assert "session/request_permission" in parser_acp_rows[0]
+    assert "toolCallId" in parser_acp_rows[0]
+    assert "requestPermission" not in parser_acp_rows[0]
+
+    with pytest.raises(SystemExit) as top_exit:
+        cli.main(["--help"])
+    assert top_exit.value.code == 0
+    top_output = capsys.readouterr().out
+    top_acp_rows = [
+        line for line in top_output.splitlines() if line.strip().startswith("acp ")
+    ]
+    assert len(top_acp_rows) == 1, "sqwidix --help должен показывать одну строку команды `acp`"
+    assert "ACP v1" in top_acp_rows[0]
+    assert "session/request_permission" in top_acp_rows[0]
+    assert "toolCallId" in top_acp_rows[0]
+    assert "requestPermission" not in top_output
+
+    with pytest.raises(SystemExit) as acp_exit:
+        cli.main(["acp", "--help"])
+    assert acp_exit.value.code == 0
+    acp_output = capsys.readouterr().out
+    assert "ACP v1" in acp_output
+    assert "session/request_permission" in acp_output
+    assert "toolCallId" in acp_output
+    assert "requestPermission" not in acp_output

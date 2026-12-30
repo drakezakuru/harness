@@ -629,8 +629,13 @@ def _handle_recipe(args: argparse.Namespace, ctx: CliContext) -> int:
 
 # ---- acp --------------------------------------------------------------------
 
+_ACP_SERVER_HELP = (
+    "ACP v1-сервер на stdio (initialize, session/*, session/request_permission, toolCallId)"
+)
+
+
 def _register_acp(sub) -> None:
-    acp_p = sub.add_parser("acp", help="ACP v1-сервер на stdio (initialize, session/*, session/request_permission, toolCallId)")
+    acp_p = sub.add_parser("acp", help=_ACP_SERVER_HELP, description=_ACP_SERVER_HELP)
     acp_p.add_argument("--config")
     acp_p.add_argument("--workdir", metavar="DIR", help="Рабочая папка проекта")
     acp_p.add_argument("--mode", choices=("careful", "ultra"), default="careful")
@@ -1451,7 +1456,7 @@ recipe_plugin = CliPlugin(
 )
 acp_plugin = CliPlugin(
     name="acp", register=_register_acp, handler=_handle_acp,
-    internal=True, help_text="ACP-сервер на stdio (Agent Client Protocol)",
+    internal=True, help_text=_ACP_SERVER_HELP,
 )
 skills_plugin = CliPlugin(
     name="skills", register=_register_skills, handler=_handle_skills,
