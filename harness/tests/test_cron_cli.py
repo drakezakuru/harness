@@ -415,6 +415,117 @@ def test_cli_cron_tick_recovers_dead_owner_claim_once_and_preserves_others(tmp_p
     ]
 
 
+def test_cli_cron_tick_scheduler_disabled_recovers_dead_owner_claim_once_and_preserves_others(
+    tmp_path: Path,
+) -> None:
+    state_dir = tmp_path / "cron_disabled_recovery"
+    store = CronStore(state_dir)
+    assert store.is_scheduler_enabled() is False
+    slot = "2026-12-14T09:00:00Z"
+    for job_id in ("dead-owner", "alive-owner", "completed-job"):
+        store.save_job(
+            {
+                "job_id": job_id,
+                "enabled": True,
+                "rrule": "FREQ=DAILY",
+                "timezone": "UTC",
+                "at": "09:00",
+                "seconds": 20,
+                "steps": 2,
+            }
+        )
+
+    # Seed one orphaned running claim with a dead owner, one live-owner claim,
+    # and one already-completed claim while the scheduler flag stays disabled.
+    dead_claim = store.claim_occurrence("dead-owner", slot)
+    assert dead_claim.claimed is True and dead_claim.claim_path is not None
+    dead_payload = json.loads(dead_claim.claim_path.read_text(encoding="utf-8"))
+    dead_payload["owner_pid"] = 999_999_999
+    dead_payload["owner_started_at"] = 12345
+    dead_claim.claim_path.write_text(json.dumps(dead_payload), encoding="utf-8")
+
+    alive_claim = store.claim_occurrence("alive-owner", slot)
+    assert alive_claim.claimed is True and alive_claim.execution_id is not None
+
+    completed_claim = store.claim_occurrence("completed-job", slot)
+    assert completed_claim.claimed is True and completed_claim.execution_id is not None
+    store.complete_occurrence(
+        "completed-job",
+        slot,
+        "completed",
+        summary="done",
+        execution_id=completed_claim.execution_id,
+    )
+
+    # Control: library default tick (run_startup_recovery=False) with the scheduler
+    # disabled must NOT recover the orphaned claim or execute anything.
+    default_report = run_cron_tick(store, now_utc=_utc(2026, 12, 14, 9, 0, 15))
+    assert default_report.scheduler_enabled is False
+    assert default_report.recovered == ()
+    assert default_report.executed == ()
+    dead_untouched = store.read_claim("dead-owner", slot)
+    assert dead_untouched is not None and dead_untouched["status"] == "running"
+    assert store.list_history("dead-owner") == []
+
+    # CLI tick explicitly enables startup recovery. Even with scheduler_enabled=False it
+    # recovers exactly one orphaned dead-owner claim and runs no due jobs.
+    rc, out, err = _run_cli(
+        ["cron", "tick", "--now", "2026-12-14T09:00:15Z", "--state-dir", str(state_dir), "--json"]
+    )
+    assert rc == 0, err
+    first = json.loads(out)
+    assert first["scheduler_enabled"] is False
+    assert len(first["recovered"]) == 1
+    assert first["recovered"][0]["job_id"] == "dead-owner"
+    assert first["recovered"][0]["scheduled_at_utc"] == slot
+    assert first["recovered"][0]["status"] == "recovered"
+    assert first["recovered"][0]["error"] == "interrupted_recovered"
+    assert first["executed"] == []
+    assert first["errors"] == []
+    assert store.is_scheduler_enabled() is False
+
+    dead_after = store.read_claim("dead-owner", slot)
+    assert dead_after is not None
+    assert dead_after["status"] == "recovered"
+    assert dead_after["execution_id"] is None
+    assert dead_after["executionId"] is None
+    alive_after = store.read_claim("alive-owner", slot)
+    assert alive_after is not None
+    assert alive_after["status"] == "running"
+    assert alive_after["execution_id"] == alive_claim.execution_id
+    completed_after = store.read_claim("completed-job", slot)
+    assert completed_after is not None
+    assert completed_after["status"] == "completed"
+    assert completed_after["execution_id"] == completed_claim.execution_id
+    assert [(entry.scheduled_at_utc, entry.status) for entry in store.list_history("dead-owner")] == [
+        (slot, "recovered")
+    ]
+    assert store.list_history("alive-owner") == []
+    assert [
+        (entry.scheduled_at_utc, entry.status) for entry in store.list_history("completed-job")
+    ] == [(slot, "completed")]
+
+    # Second tick is idempotent: no duplicate recovery/history, no execution, claims untouched.
+    rc, out, err = _run_cli(
+        ["cron", "tick", "--now", "2026-12-14T09:00:30Z", "--state-dir", str(state_dir), "--json"]
+    )
+    assert rc == 0, err
+    second = json.loads(out)
+    assert second["scheduler_enabled"] is False
+    assert second["recovered"] == []
+    assert second["executed"] == []
+    assert second["errors"] == []
+    dead_second = store.read_claim("dead-owner", slot)
+    assert dead_second is not None and dead_second["status"] == "recovered"
+    alive_second = store.read_claim("alive-owner", slot)
+    assert alive_second is not None and alive_second["status"] == "running"
+    completed_second = store.read_claim("completed-job", slot)
+    assert completed_second is not None and completed_second["status"] == "completed"
+    assert [(entry.scheduled_at_utc, entry.status) for entry in store.list_history("dead-owner")] == [
+        (slot, "recovered")
+    ]
+
+
 def test_cli_cron_env_state_dir_and_validation_rejections(tmp_path: Path) -> None:
     env_dir = tmp_path / "env_cron"
     env = {"SQWIDIX_CRON_DIR": str(env_dir)}
