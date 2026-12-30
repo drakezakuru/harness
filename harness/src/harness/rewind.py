@@ -26,8 +26,8 @@ from .port import ToolError
 from .rollback import RollbackItem, RollbackResult
 from .session import (
     READABLE_VERSIONS,
-    SESSION_ID,
     Session,
+    SessionError,
     StateBookmark,
     UserTurn,
     fork_session_at_turn,
@@ -37,6 +37,7 @@ from .session import (
     resolve_bookmark,
     save_bookmark,
     validate_bookmark_tag,
+    validate_session_path,
 )
 from .snapshot import (
     SAFE_GIT_FLAGS,
@@ -255,6 +256,15 @@ class EditAndResendResult:
     dead_end_note: str | None = None
 
 
+def _validated_session_dir(session_dir: Path | str, *, message: str = "invalid session id for rewind") -> Path:
+    """Require one direct, non-symlinked session directory component and plain metadata files."""
+    path = Path(session_dir)
+    try:
+        return validate_session_path(path.parent, path.name)
+    except SessionError as exc:
+        raise ToolError(message) from exc
+
+
 class SessionRewind:
     """Session-scoped rewind: write-journal file points plus conversation checkpoints.
 
@@ -265,10 +275,8 @@ class SessionRewind:
     """
 
     def __init__(self, session_dir: Path, workspace: Path) -> None:
-        self.session_dir = Path(session_dir)
+        self.session_dir = _validated_session_dir(session_dir)
         self.workspace = Path(workspace)
-        if not SESSION_ID.fullmatch(self.session_dir.name):
-            raise ToolError("invalid session id for rewind")
         self.journal = WriteJournal(self.session_dir)
         self.history = History(self.journal)
         self.rows_by_seq = {row.write_seq: row for row in self.history.rows}
@@ -660,10 +668,8 @@ def edit_and_resend(
        atomically writes the rewound checkpoint (or creates a child fork if `create_fork=True`)
        with the edited user turn and optional `<dead-end-note>`.
     """
-    sdir = Path(session_dir)
+    sdir = _validated_session_dir(session_dir, message="invalid session id for edit_and_resend")
     ws = Path(workspace)
-    if not SESSION_ID.fullmatch(sdir.name):
-        raise ToolError("invalid session id for edit_and_resend")
     if not isinstance(new_content, str) or not new_content.strip():
         raise ValueError("new_content must be a non-empty string")
     if type(turn_index) is not int or turn_index < 0:

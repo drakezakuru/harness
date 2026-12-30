@@ -1288,7 +1288,7 @@ def _handle_cron(args: argparse.Namespace, ctx: CliContext) -> int:
                 if canonical_now.endswith("Z"):
                     canonical_now = canonical_now[:-1] + "+00:00"
                 now_dt = datetime.fromisoformat(canonical_now).astimezone(timezone.utc)
-            report = run_cron_tick(store, now_utc=now_dt)
+            report = run_cron_tick(store, now_utc=now_dt, run_startup_recovery=True)
             if as_json:
                 ctx.emit(report.to_dict(), ctx.stdout)
             else:

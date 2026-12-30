@@ -16,7 +16,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
 
-from .atomic_write import atomic_write_bytes
+from .atomic_write import (
+    atomic_write_bytes,
+    safe_append_private_line,
+    safe_read_optional_metadata_bytes,
+)
+from .port import ToolError
 from .safety import redact
 
 CHECKPOINT_VERSION = 3  # 3: v3 fields (write_seq/stage/pending_questions/aborted); v1 & v2 remain readable
@@ -124,16 +129,79 @@ def harden_session_dir(session_dir: Path | str) -> int:
     return _harden_entry(path.parent, path.name, depth=0)
 
 
+SESSION_METADATA_FILES = (
+    "checkpoint.json",
+    "checkpoints.jsonl",
+    "session.jsonl",
+    "transcript.jsonl",
+    "dead_end_notes.jsonl",
+    "bookmarks.jsonl",
+)
+
+
+def validate_session_path(base_dir: Path | str, session_id: str) -> Path:
+    """Return the direct session dir inside configured base; reject symlinked/outside session paths.
+
+    The configured base itself is trusted and may contain `..` or symlinked parents:
+    containment is checked against the resolved base, while the actual session component
+    and known metadata files must never be symlinks or special files.
+    """
+    if not isinstance(session_id, str) or not SESSION_ID.fullmatch(session_id):
+        raise SessionError("недопустимое имя сессии")
+    base = Path(base_dir)
+    session_dir = base / session_id
+    try:
+        base_real = base.resolve(strict=False)
+        info = os.lstat(session_dir)
+    except FileNotFoundError:
+        info = None
+    except (OSError, RuntimeError) as exc:
+        raise SessionError("небезопасный путь сессии") from exc
+    if info is not None and (stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode)):
+        raise SessionError("небезопасный путь сессии")
+    try:
+        target_real = session_dir.resolve(strict=False)
+    except (OSError, RuntimeError) as exc:
+        raise SessionError("небезопасный путь сессии") from exc
+    if target_real != base_real / session_id:
+        raise SessionError("небезопасный путь сессии")
+    root = target_real
+    root_st: os.stat_result | None = None
+    if info is not None:
+        try:
+            root_st = os.lstat(root)
+        except OSError as exc:
+            raise SessionError("небезопасный путь сессии") from exc
+    for name in SESSION_METADATA_FILES:
+        candidate = root / name
+        try:
+            st = os.lstat(candidate)
+        except FileNotFoundError:
+            continue
+        except OSError as exc:
+            raise SessionError(f"небезопасный файл сессии: {name}") from exc
+        if (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode) or st.st_nlink != 1
+                or (root_st is not None and st.st_dev != root_st.st_dev)):
+            raise SessionError(f"небезопасный файл сессии: {name}")
+    return root
+
+
+def _metadata_read_text(session_dir: Path | str, name: str) -> str | None:
+    try:
+        raw = safe_read_optional_metadata_bytes(session_dir, name)
+    except ToolError as exc:
+        raise SessionError(f"небезопасный файл сессии: {name}") from exc
+    return None if raw is None else raw.decode("utf-8")
+
+
 def new_session_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
 
 
 class Session:
     def __init__(self, base_dir: Path, session_id: str) -> None:
-        if not SESSION_ID.match(session_id):
-            raise SessionError(f"недопустимое имя сессии: {session_id!r}")
         self.id = session_id
-        self.dir = Path(base_dir) / session_id
+        self.dir = validate_session_path(base_dir, session_id)
         self.artifacts = self.dir / "artifacts"
         # Main loop and children share this Session; not a cross-process lock.
         self._journal_lock = threading.Lock()
@@ -152,6 +220,7 @@ class Session:
     def create(self) -> "Session":
         # W045-03: каталоги сессии приватные (0700). `parents=True` даёт режим только листу,
         # поэтому каждый уровень создаётся явно; существующие каталоги правит `_harden_existing`.
+        self.dir = validate_session_path(self.dir.parent, self.id)
         self.dir.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
         existed = self.dir.is_dir()
         self.dir.mkdir(exist_ok=True, mode=PRIVATE_DIR_MODE)
@@ -981,7 +1050,7 @@ def purge_artifacts(base_dir: Path, ttl_days: int, now: float | None = None) -> 
     if not base.is_dir():
         return removed
     for art in base.glob("*/artifacts"):
-        if art.is_symlink() or not art.is_dir():
+        if art.is_symlink() or art.parent.is_symlink() or not art.is_dir():
             continue
         for entry in sorted(art.rglob("*"), key=lambda p: len(p.parts), reverse=True):
             try:
@@ -1407,6 +1476,7 @@ def save_bookmark(
     sdir = Path(session_dir)
     if not SESSION_ID.fullmatch(sdir.name):
         raise SessionError(f"invalid session id for bookmark: {sdir.name!r}")
+    sdir = validate_session_path(sdir.parent, sdir.name)
     sdir.mkdir(parents=True, mode=0o700, exist_ok=True)
 
     cp = _read_session_checkpoint_raw(sdir) or {}
@@ -1430,29 +1500,17 @@ def save_bookmark(
         note=redact(str(note or "")),
     )
     line = json.dumps(_clean(bookmark.to_dict()), ensure_ascii=False) + "\n"
-    path = sdir / BOOKMARKS_FILE
-    fd = os.open(path, _APPEND_FLAGS, PRIVATE_FILE_MODE)
     try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "a", encoding="utf-8") as fh:
-            fh.write(line)
-            fh.flush()
-            os.fsync(fh.fileno())
-    except BaseException:
-        try:
-            os.close(fd)
-        except OSError:
-            pass
-        raise
+        safe_append_private_line(sdir, BOOKMARKS_FILE, line)
+    except ToolError as exc:
+        raise SessionError(f"небезопасный файл сессии: {BOOKMARKS_FILE}") from exc
     return bookmark
 
 
 def list_bookmarks(session_dir: Path | str) -> list[StateBookmark]:
     """Return latest valid `StateBookmark` per tag from `session_dir/bookmarks.jsonl`."""
-    path = Path(session_dir) / BOOKMARKS_FILE
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError:
+    raw = _metadata_read_text(session_dir, BOOKMARKS_FILE)
+    if raw is None:
         return []
     latest: dict[str, StateBookmark] = {}
     for line in raw.splitlines():

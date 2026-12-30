@@ -108,6 +108,31 @@ def test_initial_session_resume_and_failed_resume_preserve_totals(cfg, monkeypat
     assert "шагов: 9 | расход: 0.9000 USD" in statuses(output)[1]
 
 
+@pytest.mark.parametrize("bad", ["../outside01", "/tmp/outside01", "a/b", ""])
+def test_run_chat_repl_rejects_path_like_initial_session(cfg, bad):
+    deps, _ = make_deps(FakeModel([]), FakeBridge())
+    with pytest.raises(ValueError):
+        chat_repl.run_chat_repl(
+            cfg, deps, input_fn=lambda _prompt: "/exit", out_fn=lambda _line: None,
+            initial_session_id=bad, blocking_turn=True,
+        )
+
+
+def test_run_chat_repl_rejects_symlink_initial_session(tmp_path):
+    cfg = make_config(tmp_path)
+    base = Path(cfg.session.dir)
+    base.mkdir(parents=True)
+    outside = tmp_path / "outside01"
+    outside.mkdir()
+    (base / "link01").symlink_to(outside, target_is_directory=True)
+    deps, _ = make_deps(FakeModel([]), FakeBridge())
+    with pytest.raises(ValueError, match="небезопасный"):
+        chat_repl.run_chat_repl(
+            cfg, deps, input_fn=lambda _prompt: "/exit", out_fn=lambda _line: None,
+            initial_session_id="link01", blocking_turn=True,
+        )
+
+
 def test_clear_keeps_history_reset_and_legacy_state_constructor(cfg):
     deps, _ = make_deps(FakeModel([]), FakeBridge())
     state = chat_repl.ChatReplState(cfg, deps, LocalOfflineSwarmdeckClient(cfg), "always", "one", 0.2, 2, ["task"])
