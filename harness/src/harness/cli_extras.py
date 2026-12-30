@@ -630,7 +630,7 @@ def _handle_recipe(args: argparse.Namespace, ctx: CliContext) -> int:
 # ---- acp --------------------------------------------------------------------
 
 def _register_acp(sub) -> None:
-    acp_p = sub.add_parser("acp", help="ACP-сервер на stdio (initialize, session/*, requestPermission)")
+    acp_p = sub.add_parser("acp", help="ACP v1-сервер на stdio (initialize, session/*, session/request_permission, toolCallId)")
     acp_p.add_argument("--config")
     acp_p.add_argument("--workdir", metavar="DIR", help="Рабочая папка проекта")
     acp_p.add_argument("--mode", choices=("careful", "ultra"), default="careful")

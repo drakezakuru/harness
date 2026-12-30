@@ -360,7 +360,10 @@ def test_json_final_item_and_text_report_warn_that_jev_is_off(tmp_path: Path, ca
 
 def test_acp_docs_row_pins_the_actual_wire_permission_method():
     """The current docs must name ACP v1 `session/request_permission` with `toolCallId`, not a legacy method."""
+    import argparse
     import re
+
+    from sqwidix import cli_extras
 
     root = Path(__file__).resolve().parents[2]
     doc = (root / "docs" / "harness" / "РАСШИРЕНИЯ.md").read_text(encoding="utf-8")
@@ -380,3 +383,12 @@ def test_acp_docs_row_pins_the_actual_wire_permission_method():
         source,
         re.DOTALL,
     ), "acp.py должен отправлять session/request_permission с toolCall.toolCallId"
+
+    help_parser = argparse.ArgumentParser(prog="sqwidix")
+    sub = help_parser.add_subparsers(dest="cmd")
+    cli_extras._register_acp(sub)
+    help_text = help_parser.format_help()
+    assert "ACP v1" in help_text
+    assert "session/request_permission" in help_text
+    assert "toolCallId" in help_text
+    assert "requestPermission" not in help_text

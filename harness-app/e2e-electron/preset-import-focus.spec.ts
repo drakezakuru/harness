@@ -234,11 +234,19 @@ test("Electron preset import dialog is a real modal with contained Tab, import-o
 
     // Deterministic deferred native picker: installed in the real Electron main process through app.evaluate.
     // The archive selection promise stays unresolved until the test releases it, so pending is proven at a
-    // stable checkpoint without setTimeout/sleep racing. A second concurrent picker call is counted and rejected.
+    // stable checkpoint without setTimeout/sleep racing. A second concurrent picker call is counted and rejected,
+    // except for one explicit one-shot overlap permit used to start a new session while a stale picker is pending.
     await native.app.evaluate(({ dialog }, workspace) => {
       type PendingPicker = { resolve: (result: unknown) => void; reject: (error: Error) => void };
-      type PickerController = { calls: number; inFlight: number; maxInFlight: number; reentrant: number; pending: PendingPicker | null };
-      const state: PickerController = { calls: 0, inFlight: 0, maxInFlight: 0, reentrant: 0, pending: null };
+      type PickerController = {
+        calls: number;
+        inFlight: number;
+        maxInFlight: number;
+        reentrant: number;
+        pending: Map<number, PendingPicker>;
+        overlapPermit: boolean;
+      };
+      const state: PickerController = { calls: 0, inFlight: 0, maxInFlight: 0, reentrant: 0, pending: new Map(), overlapPermit: false };
       (globalThis as unknown as { __sqwidixPresetPicker?: PickerController }).__sqwidixPresetPicker = state;
       (dialog as unknown as Record<string, unknown>).showOpenDialog = (...args: unknown[]) => {
         const options = args.at(-1) as { properties?: string[] } | undefined;
@@ -246,49 +254,59 @@ test("Electron preset import dialog is a real modal with contained Tab, import-o
           return Promise.resolve({ canceled: false, filePaths: [workspace] });
         }
         state.calls += 1;
-        if (state.pending || state.inFlight > 0) {
+        const call = state.calls;
+        if (!state.overlapPermit && (state.pending.size > 0 || state.inFlight > 0)) {
           state.reentrant += 1;
           return Promise.reject(new Error("reentrant native preset archive picker call"));
         }
+        state.overlapPermit = false;
         state.inFlight += 1;
         state.maxInFlight = Math.max(state.maxInFlight, state.inFlight);
         return new Promise((resolve, reject) => {
-          state.pending = {
+          const finish = (): boolean => {
+            if (!state.pending.delete(call)) return false;
+            state.inFlight -= 1;
+            return true;
+          };
+          state.pending.set(call, {
             resolve: (result) => {
-              if (!state.pending) return;
-              state.pending = null;
-              state.inFlight -= 1;
+              if (!finish()) return;
               resolve(result);
             },
             reject: (error) => {
-              if (!state.pending) return;
-              state.pending = null;
-              state.inFlight -= 1;
+              if (!finish()) return;
               reject(error);
             },
-          };
+          });
         });
       };
     }, native.workspace);
 
     const readPicker = async () =>
       native.app.evaluate(() => {
-        type PickerState = { calls: number; inFlight: number; maxInFlight: number; reentrant: number; pending: unknown };
+        type PickerState = { calls: number; inFlight: number; maxInFlight: number; reentrant: number; pending: Map<number, unknown> };
         const state = (globalThis as unknown as { __sqwidixPresetPicker?: PickerState }).__sqwidixPresetPicker;
         return {
           calls: state?.calls ?? -1,
           inFlight: state?.inFlight ?? -1,
           maxInFlight: state?.maxInFlight ?? -1,
           reentrant: state?.reentrant ?? -1,
-          pending: Boolean(state?.pending),
+          pending: state ? state.pending.size > 0 : false,
         };
       });
+
+    const waitForPickerState = async (
+      expected: { calls: number; inFlight: number; maxInFlight: number; reentrant: number; pending: boolean },
+      message: string,
+    ) => {
+      await expect.poll(() => readPicker(), { message }).toEqual(expected);
+    };
 
     const waitForPendingPicker = async (expectedCalls: number) => {
       await expect.poll(
         () => native.app.evaluate(() => {
-          const state = (globalThis as unknown as { __sqwidixPresetPicker?: { pending?: unknown } }).__sqwidixPresetPicker;
-          return Boolean(state?.pending);
+          const state = (globalThis as unknown as { __sqwidixPresetPicker?: { pending?: Map<number, unknown> } }).__sqwidixPresetPicker;
+          return (state?.pending?.size ?? 0) > 0;
         }),
         { message: "native archive picker entered a real pending promise" },
       ).toBe(true);
@@ -301,18 +319,50 @@ test("Electron preset import dialog is a real modal with contained Tab, import-o
       });
     };
 
-    const releasePicker = async (release: { kind: "cancel" } | { kind: "file"; path: string }) => {
+    const releasePicker = async (
+      release: { kind: "cancel" } | { kind: "file"; path: string },
+      call: number | null = null,
+    ) => {
       const released = await native.app.evaluate((_electron, input) => {
         const state = (globalThis as unknown as {
-          __sqwidixPresetPicker?: { pending: { resolve: (result: unknown) => void } | null };
+          __sqwidixPresetPicker?: { pending: Map<number, { resolve: (result: unknown) => void }> };
         }).__sqwidixPresetPicker;
-        const pending = state?.pending;
+        const pending = input.call === null
+          ? state?.pending.values().next().value
+          : state?.pending.get(input.call);
         if (!pending) return false;
-        if (input.kind === "cancel") pending.resolve({ canceled: true, filePaths: [] });
-        else pending.resolve({ canceled: false, filePaths: [input.path] });
+        if (input.release.kind === "cancel") pending.resolve({ canceled: true, filePaths: [] });
+        else pending.resolve({ canceled: false, filePaths: [input.release.path] });
         return true;
-      }, release);
-      expect(released, "native picker promise was still pending when released").toBe(true);
+      }, { release, call });
+      expect(
+        released,
+        call === null ? "native picker promise was still pending when released" : `native picker #${call} promise was still pending when released`,
+      ).toBe(true);
+    };
+
+    const allowOneOverlappingPicker = async () => {
+      const armed = await native.app.evaluate(() => {
+        const state = (globalThis as unknown as { __sqwidixPresetPicker?: { overlapPermit: boolean } }).__sqwidixPresetPicker;
+        if (!state) return false;
+        state.overlapPermit = true;
+        return true;
+      });
+      expect(armed, "one-shot overlap permit armed while the abandoned picker is still pending").toBe(true);
+    };
+
+    // Renderer -> main -> renderer checkpoint on the same IPC channel. The stale picker's reply was sent
+    // before this reply, so its promise continuation (including the guarded finally) has run before the
+    // unchanged pending UI is asserted, without setTimeout/sleep racing.
+    const settleRendererIpc = async () => {
+      const checkpoint = await page.evaluate(async () => {
+        const api = (window as Window & { harnessDesktop?: { rpc?: (request: { type: string }) => Promise<{ ok: boolean }> } }).harnessDesktop;
+        if (!api || typeof api.rpc !== "function") return { bridgeReady: false, ok: false };
+        const response = await api.rpc({ type: "app.info" });
+        return { bridgeReady: true, ok: response.ok === true };
+      });
+      expect(checkpoint.bridgeReady, "sandboxed bridge is available for the renderer settlement checkpoint").toBe(true);
+      expect(checkpoint.ok, "renderer settlement checkpoint round-trip succeeded").toBe(true);
     };
 
     const pickerFocus = () =>
@@ -441,6 +491,82 @@ test("Electron preset import dialog is a real modal with contained Tab, import-o
     await expect(importButton).toBeEnabled();
     expect(await readPicker(), "re-pick B completed with a single native selection").toEqual({
       calls: 4, inFlight: 0, maxInFlight: 1, reentrant: 0, pending: false,
+    });
+
+    // Close/reopen while an old native picker is still pending: the abandoned call stays unresolved in
+    // main, but the reopened session must start fresh with enabled controls and initial focus on Choose.
+    await chooseButton.click();
+    await waitForPendingPicker(5);
+    expect((await expectPendingControlsDisabled()).activeIsDialog, "busy pending pick before close parks focus on the modal dialog").toBe(true);
+    await closeButton.click();
+    await expect(importDialog).toHaveCount(0);
+    await expect(settings).toBeVisible();
+    await expect(trigger).toBeFocused();
+    expect(await readPicker(), "closing while busy leaves the abandoned native picker pending once").toEqual({
+      calls: 5, inFlight: 1, maxInFlight: 1, reentrant: 0, pending: true,
+    });
+
+    await trigger.click();
+    await expect(importDialog).toBeVisible();
+    await expect(chooseButton).toBeEnabled();
+    await expect(chooseButton).toBeFocused();
+    await expect(importDialog.getByText("No archive selected", { exact: true })).toBeVisible();
+    await expect(importDialog.getByText("synthetic-b.tar.gz", { exact: true })).toHaveCount(0);
+    await expect(trustBox).not.toBeChecked();
+    await expect(trustBox).toBeEnabled();
+    await expect(importButton).toBeDisabled();
+    await expect(importDialog.getByRole("alert")).toHaveCount(0);
+    const reopenedFocus = await pickerFocus();
+    expect(reopenedFocus.activeConnected, "reopened dialog focus target is connected").toBe(true);
+    expect(reopenedFocus.activeInsideDialog, "reopened dialog keeps focus contained").toBe(true);
+    expect(reopenedFocus.activeIsBody, "reopened dialog focus never drops to document body").toBe(false);
+    expect(await readPicker(), "reopening while the old picker is pending does not start another native picker").toEqual({
+      calls: 5, inFlight: 1, maxInFlight: 1, reentrant: 0, pending: true,
+    });
+
+    // Start a new-session native picker while the abandoned one is still pending using a one-shot overlap
+    // permit; the old double-call guard remains active after the permit is consumed.
+    await allowOneOverlappingPicker();
+    await chooseButton.click();
+    await waitForPickerState(
+      { calls: 6, inFlight: 2, maxInFlight: 2, reentrant: 0, pending: true },
+      "new-session picker overlaps the abandoned pending picker exactly once",
+    );
+    expect((await expectPendingControlsDisabled()).activeIsDialog, "new-session pending picker parks focus on the modal dialog").toBe(true);
+    await chooseButton.evaluate((button) => {
+      (button as HTMLButtonElement).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    });
+    expect(await readPicker(), "no reentrant native picker call after the one-shot overlap permit is consumed").toEqual({
+      calls: 6, inFlight: 2, maxInFlight: 2, reentrant: 0, pending: true,
+    });
+
+    // Settling the abandoned old-session picker (#5) with archive A must not alter the new session: no archive
+    // is populated, no error appears, and the new pending busy state and parked modal focus remain intact.
+    await releasePicker({ kind: "file", path: archiveA }, 5);
+    await settleRendererIpc();
+    await expect(importDialog).toBeVisible();
+    await expect(importDialog.getByText("No archive selected", { exact: true })).toBeVisible();
+    await expect(importDialog.getByText("synthetic-a.tar.gz", { exact: true })).toHaveCount(0);
+    await expect(importDialog.getByText("synthetic-b.tar.gz", { exact: true })).toHaveCount(0);
+    await expect(importDialog.getByRole("alert")).toHaveCount(0);
+    expect((await expectPendingControlsDisabled()).activeIsDialog, "stale settlement keeps new busy state disabled and parked focus intact").toBe(true);
+    expect(await readPicker(), "stale settlement leaves only the new native picker pending").toEqual({
+      calls: 6, inFlight: 1, maxInFlight: 2, reentrant: 0, pending: true,
+    });
+
+    // Settling the new-session picker (#6) with archive B populates the fresh session and restores controls.
+    await releasePicker({ kind: "file", path: archiveB }, 6);
+    await expect(chooseButton).toBeEnabled();
+    await expect(chooseButton).toBeFocused();
+    await expect(importDialog.getByText("synthetic-b.tar.gz", { exact: true })).toBeVisible();
+    await expect(importDialog.getByText("3 KiB", { exact: true })).toBeVisible();
+    await expect(importDialog.getByText("synthetic-a.tar.gz", { exact: true })).toHaveCount(0);
+    await expect(trustBox).not.toBeChecked();
+    await expect(trustBox).toBeEnabled();
+    await expect(importDialog.getByRole("alert")).toHaveCount(0);
+    await expect(importButton).toBeEnabled();
+    expect(await readPicker(), "new-session picker completes after stale settlement with no duplicate native call").toEqual({
+      calls: 6, inFlight: 0, maxInFlight: 2, reentrant: 0, pending: false,
     });
 
     await cancelButton.click();
