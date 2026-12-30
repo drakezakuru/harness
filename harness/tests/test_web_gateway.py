@@ -1630,6 +1630,215 @@ def test_status_checkpoint_finished_fallback_both_views(tmp_path: Path) -> None:
         assert observed["error"]["code"] == "status_artifact_invalid_type"
 
 
+def test_status_handoff_receipt_superseded_by_newer_checkpoint_attempt(tmp_path: Path) -> None:
+    additive = {"schema", "observed_at", "freshness", "observation", "error"}
+    session_dir = tmp_path / "supersession"
+    session_dir.mkdir()
+    handoff_path = session_dir / "handoff.json"
+    checkpoint_path = session_dir / "checkpoint.json"
+    now_z = datetime.now(UTC).isoformat().replace("+00:00", "Z")
+
+    old_failed_receipt = {
+        "schema_version": 1,
+        "receipt_id": "attempt-old-failed",
+        "session_id": "s-supersession",
+        "agent_id": "root",
+        "status": "failed",
+        "outcome": "failed",
+        "stop_reason": "crash",
+        "summary": "stale terminal receipt",
+        "steps": 2,
+        "usd": 0.0,
+        "cause": "agent_loop",
+        "created_at": now_z,
+        "continuation": {},
+        "evidence": {},
+    }
+    new_active_checkpoint = {
+        "version": 3,
+        "step": 7,
+        "stage": {"id": "build"},
+        "role": "root",
+        "finished": False,
+        "handoff_attempt_id": "attempt-new-active",
+    }
+    handoff_path.write_text(json.dumps(old_failed_receipt), encoding="utf-8")
+    checkpoint_path.write_text(json.dumps(new_active_checkpoint), encoding="utf-8")
+    checkpoint_bytes = checkpoint_path.read_bytes()
+
+    with build_web_gateway(
+        host="127.0.0.1",
+        port=0,
+        session_id="s-supersession",
+        session_dir=session_dir,
+    ) as gw:
+        cookie_val, _ = _bootstrap_cookie(gw)
+
+        # Definite attempt mismatch: the newer active checkpoint wins over the stale failure.
+        st_legacy, _, legacy_body = _status_get(gw, cookie_val)
+        st_observed, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        assert st_legacy == 200 and st_observed == 200
+        legacy = json.loads(legacy_body.decode("utf-8"))
+        observed = json.loads(observed_body.decode("utf-8"))
+        assert legacy["state"] == "active"
+        assert legacy["step"] == 7
+        assert legacy["stage"] == {"id": "build"}
+        assert legacy["role"] == "root"
+        assert "stop_reason" not in legacy
+        assert "steps" not in legacy
+        assert {k: v for k, v in observed.items() if k not in additive} == legacy
+        assert observed["state"] == "active"
+        assert observed["step"] == 7
+        assert observed["stage"] == {"id": "build"}
+        assert observed["role"] == "root"
+        assert observed["freshness"] == "fresh"
+        assert observed["observation"]["source"] == "checkpoint.json"
+        assert observed["observation"]["status"] == "observed"
+        assert observed["observation"]["state_observed"] is True
+        assert observed["observation"]["timestamp_source"] == "mtime"
+        assert observed["observation"]["freshness_reason"] == "within_freshness_window"
+        assert observed["error"] is None
+        assert checkpoint_path.read_bytes() == checkpoint_bytes
+
+        # Matching current-attempt IDs: the delivered terminal receipt still wins.
+        matching_receipt = {**old_failed_receipt, "receipt_id": "attempt-current"}
+        matching_checkpoint = {
+            **new_active_checkpoint,
+            "finished": True,
+            "handoff_attempt_id": "attempt-current",
+        }
+        handoff_path.write_text(json.dumps(matching_receipt), encoding="utf-8")
+        checkpoint_path.write_text(json.dumps(matching_checkpoint), encoding="utf-8")
+        st_legacy, _, legacy_body = _status_get(gw, cookie_val)
+        st_observed, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        assert st_legacy == 200 and st_observed == 200
+        legacy = json.loads(legacy_body.decode("utf-8"))
+        observed = json.loads(observed_body.decode("utf-8"))
+        assert legacy["state"] == "failed"
+        assert legacy["stop_reason"] == "crash"
+        assert legacy["steps"] == 2
+        assert "step" not in legacy
+        assert {k: v for k, v in observed.items() if k not in additive} == legacy
+        assert observed["state"] == "failed"
+        assert observed["stop_reason"] == "crash"
+        assert observed["freshness"] == "fresh"
+        assert observed["observation"]["source"] == "handoff.json"
+        assert observed["observation"]["status"] == "observed"
+        assert observed["error"] is None
+
+        # Missing/untyped/ambiguous identities keep the historical handoff precedence.
+        legacy_handoff_cases = [
+            ({**old_failed_receipt, "receipt_id": None}, new_active_checkpoint),
+            ({k: v for k, v in old_failed_receipt.items() if k != "receipt_id"}, new_active_checkpoint),
+            (old_failed_receipt, {k: v for k, v in new_active_checkpoint.items() if k != "handoff_attempt_id"}),
+            ({**old_failed_receipt, "receipt_id": 123}, new_active_checkpoint),
+            (old_failed_receipt, {**new_active_checkpoint, "handoff_attempt_id": ["attempt-new-active"]}),
+            ({**old_failed_receipt, "receipt_id": ""}, new_active_checkpoint),
+            ({**old_failed_receipt, "receipt_id": "   "}, new_active_checkpoint),
+            (old_failed_receipt, {**new_active_checkpoint, "handoff_attempt_id": "   "}),
+        ]
+        for index, (handoff_case, checkpoint_case) in enumerate(legacy_handoff_cases):
+            handoff_path.write_text(json.dumps(handoff_case), encoding="utf-8")
+            checkpoint_path.write_text(json.dumps(checkpoint_case), encoding="utf-8")
+            st_legacy, _, legacy_body = _status_get(gw, cookie_val)
+            st_observed, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+            assert st_legacy == 200 and st_observed == 200, index
+            legacy = json.loads(legacy_body.decode("utf-8"))
+            observed = json.loads(observed_body.decode("utf-8"))
+            assert legacy["state"] == "failed", index
+            assert {k: v for k, v in observed.items() if k not in additive} == legacy, index
+            assert observed["observation"]["source"] == "handoff.json", index
+            assert observed["freshness"] == "fresh", index
+            assert observed["error"] is None, index
+
+        # Unreadable checkpoint cannot prove mismatch; the readable handoff still wins.
+        target = tmp_path / "checkpoint-target.json"
+        target.write_text(json.dumps(new_active_checkpoint), encoding="utf-8")
+        handoff_path.write_text(json.dumps(old_failed_receipt), encoding="utf-8")
+        checkpoint_path.unlink()
+        checkpoint_path.symlink_to(target)
+        st_legacy, _, legacy_body = _status_get(gw, cookie_val)
+        st_observed, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        assert st_legacy == 200 and st_observed == 200
+        legacy = json.loads(legacy_body.decode("utf-8"))
+        observed = json.loads(observed_body.decode("utf-8"))
+        assert legacy["state"] == "failed"
+        assert {k: v for k, v in observed.items() if k not in additive} == legacy
+        assert observed["observation"]["source"] == "handoff.json"
+        assert observed["freshness"] == "fresh"
+        assert observed["error"] is None
+        checkpoint_path.unlink()
+
+        # Mismatched invalid checkpoint fields stay active/unreadable, never finished.
+        invalid_checkpoint = {
+            "version": 3,
+            "step": "9",
+            "stage": {"id": "build"},
+            "role": "root",
+            "finished": True,
+            "handoff_attempt_id": "attempt-new-invalid",
+        }
+        checkpoint_path.write_text(json.dumps(invalid_checkpoint), encoding="utf-8")
+        st_legacy, _, legacy_body = _status_get(gw, cookie_val)
+        st_observed, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        assert st_legacy == 200 and st_observed == 200
+        legacy = json.loads(legacy_body.decode("utf-8"))
+        observed = json.loads(observed_body.decode("utf-8"))
+        assert legacy["state"] == "active"
+        assert legacy["step"] == "9"
+        assert {k: v for k, v in observed.items() if k not in additive} == legacy
+        assert observed["state"] == "active"
+        assert observed["freshness"] == "unknown"
+        assert observed["observation"]["source"] == "checkpoint.json"
+        assert observed["observation"]["status"] == "unreadable"
+        assert observed["observation"]["state_observed"] is False
+        assert observed["error"]["code"] == "status_artifact_invalid_type"
+        assert observed["error"]["category"] == "invalid"
+
+        # Mismatched genuinely finished checkpoint: valid finished:true still wins.
+        finished_checkpoint = {
+            "version": 3,
+            "step": 8,
+            "stage": {"id": "verify"},
+            "role": "root",
+            "finished": True,
+            "handoff_attempt_id": "attempt-new-finished",
+        }
+        checkpoint_path.write_text(json.dumps(finished_checkpoint), encoding="utf-8")
+        st_legacy, _, legacy_body = _status_get(gw, cookie_val)
+        st_observed, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        assert st_legacy == 200 and st_observed == 200
+        legacy = json.loads(legacy_body.decode("utf-8"))
+        observed = json.loads(observed_body.decode("utf-8"))
+        assert legacy["state"] == "finished"
+        assert legacy["step"] == 8
+        assert legacy["stage"] == {"id": "verify"}
+        assert legacy["role"] == "root"
+        assert "stop_reason" not in legacy
+        assert {k: v for k, v in observed.items() if k not in additive} == legacy
+        assert observed["state"] == "finished"
+        assert observed["freshness"] == "fresh"
+        assert observed["observation"]["source"] == "checkpoint.json"
+        assert observed["observation"]["status"] == "observed"
+        assert observed["error"] is None
+
+        # Baseline active checkpoint without a handoff stays active on both routes.
+        handoff_path.unlink()
+        checkpoint_path.write_text(json.dumps(new_active_checkpoint), encoding="utf-8")
+        st_legacy, _, legacy_body = _status_get(gw, cookie_val)
+        st_observed, _, observed_body = _status_get(gw, cookie_val, "?view=observed")
+        assert st_legacy == 200 and st_observed == 200
+        legacy = json.loads(legacy_body.decode("utf-8"))
+        observed = json.loads(observed_body.decode("utf-8"))
+        assert legacy["state"] == "active"
+        assert legacy["step"] == 7
+        assert {k: v for k, v in observed.items() if k not in additive} == legacy
+        assert observed["state"] == "active"
+        assert observed["freshness"] == "fresh"
+        assert observed["observation"]["source"] == "checkpoint.json"
+        assert observed["error"] is None
+
+
 def test_status_artifact_bound_and_timestamp_semantics_preserved(tmp_path: Path) -> None:
     session_dir = tmp_path / "bound-session"
     session_dir.mkdir()
