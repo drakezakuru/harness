@@ -1,6 +1,6 @@
 [project]
 name = "sqwidix"
-version = "0.1.51"
+version = "0.1.52"
 description = "Агентское ядро, CLI и клиенты swarmdeck со встроенным JEV"
 license = "MIT"
 license-files = ["LICENSE", "NOTICE"]
