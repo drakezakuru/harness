@@ -37,7 +37,7 @@ Desktop — только Electron: Tauri/Rust Desktop удалён в `0.1.4.0.7
 Эти команды не входят в 9 core-команд, не запускают модель, провайдера или постоянный сервис и предназначены для явно заданных fixtures/доверенных офлайн-проверок.
 
 - **`sqwidix nextgen`** (`--fixture-root <dir>`, `--config <fixture-или-manifest>`, для lifecycle-команд `--state-dir <dir>`):
-  - `start`, `status`, `stop`, `run-once` (`--cycles`, `--resume`, необязательный `--program-adapter local-deterministic-program`) — детерминированный fixture lifecycle; `start` возвращает `durable_started: true`, `persistent_service: false`, `executor: "not-started"` и не поднимает демон.
+  - `start` и `status` дополнительных флагов не принимают; `stop` — необязательный `--program-adapter local-deterministic-program`; `run-once` — `--cycles` (по умолчанию 1), `--resume` и необязательный `--program-adapter local-deterministic-program`. Все четыре — детерминированный fixture lifecycle; `start` возвращает `durable_started: true`, `persistent_service: false`, `executor: "not-started"` и не поднимает демон.
   - `investigate-once --seconds <seconds>` — read-only разбор sealed offline evidence manifest внутри fixture-root;
   - `conformance-once --workers <1|2> --seconds <seconds> [--verify <prior-report>]` — измерение serial/ordered-two-worker conformance на sealed offline bundle, без провайдеров;
   - `--root` в CLI отклоняется (`root:prebound_adapter_required`): для реального worktree нужен явный prebound adapter, а не CLI-аргумент.
