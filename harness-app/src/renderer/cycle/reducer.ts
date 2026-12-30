@@ -64,31 +64,53 @@ function addEvidence(r: CycleRunSnapshot, w: Wire) {
 }
 
 // Sidecar `step` envelopes mirror every session journal record, not only model/tool turns.
-// Permission policy decisions, preflight/context/summary metadata and the tool-execution
-// record (`step`) are not the next real user-visible action; a real action completes as
-// `step_done` (or arrives as a tool action from another producer).
+// session.describe_step() normalizes `.` and any non-[a-z0-9_] character to `_` before the
+// sidecar observer emits action=kind, so classification uses the same normalization and the
+// live normalized journal kinds (including progress_heartbeat and breakage_report).
+const normalizeStepAction = (action: string): string =>
+  action.toLowerCase().replace(/[^a-z0-9_]/g, "_").slice(0, 64);
+
 const NON_ACTION_STEP_KINDS = new Set([
+  // describe_step emits `step` for journal rows with neither kind nor action.
   "step",
+  // Lifecycle, context, policy and progress metadata written through session.append_step().
   "run_start", "run_resume", "agent_started", "agent_report", "zero_step_preflight",
-  "start", "resume", "cancel", "preset_applied", "permissions_fixed", "report",
-  "summary_card", "summary_card_failed",
+  "cancel", "preset_applied", "permissions_fixed", "summary_card", "summary_card_failed",
+  "progress_heartbeat", "breakage_report",
   "permission_ask", "permission_allowed", "permission_denied", "permission_prompt_user",
   "permission_rule_loaded", "permission_rule_error", "policy_allow_ignored_untrusted",
+  "permission_event",
   "approval_saved", "approval_save_refused", "approval_epoch_changed",
   "approval_rejected_all", "approval_store_error", "approval_durability_unknown",
-  "permission_event",
-  "context_error", "context_refs", "instructions_loaded",
+  "context_error", "context_refs", "instructions_loaded", "context_edit",
   "compaction", "compaction_summary",
   "steer_in_context", "steer_applied",
-  "prefix_drift", "output_limit", "empty_reply", "goal.circuit_breaker", "goal.verify",
-  "protocol_error", "tool_timeout", "repeated_action", "repeat_guard", "completion_gate.blocked",
+  "prefix_drift", "output_limit", "empty_reply", "goal_circuit_breaker", "goal_verify",
+  "protocol_error", "tool_timeout", "repeated_action", "repeat_guard", "completion_gate_blocked",
   "workspace_trust_required",
   "background_stopped", "background_start", "background_stop", "background_complete", "background_result",
   "child_worktree_failed", "child_instructions_failed", "child_instructions_injected",
+  "child_isolation_failed", "child_isolation_degraded",
   "memory", "memory_error", "image_attach_error",
-  "model.switched", "plan.ready", "plan.approved", "todo_write", "sprint", "floor_denied",
+  "model_switched", "model_fallback",
+  "plan_ready", "plan_approved",
+  "plan_split_ready", "plan_run_finished", "plan_wave_started", "plan_wave_finished",
+  "plan_zone_started", "plan_zone_finished", "plan_zone_rejected", "plan_zone_stagnant",
+  "plan_zone_merge_started", "plan_zone_merged",
+  "acceptance_opened", "acceptance_closed", "acceptance_revision", "acceptance_stagnant",
+  "acceptance_evidence_rejected", "acceptance_finish_blocked",
+  "path_rule_injected", "path_rule_deduped", "path_rule_error",
+  "restore", "edit_and_resend",
+  "todo_write", "sprint", "floor_denied",
   "edit_failed", "system_reminder", "auto_commit",
+  "tool_intent", "turn_interrupted",
 ]);
+
+// sidecar._review_cycle() checks verification through _confirm_handler("verify <check_id>",
+// "Run trusted local verification") after the run finished. Its denial is not followed by a
+// denied-action `step_done` record, so it must not consume the next repair action as bookkeeping.
+const isReviewVerificationRequest = (request: CycleRunSnapshot["pendingPermission"]): boolean =>
+  request !== null && request.reason === "Run trusted local verification" && request.action.startsWith("verify ");
 
 const MAX_CHILD_STEPS = 200;
 const CHILD_KINDS = new Set(["thought", "cmd", "read", "search", "edit", "text"]);
@@ -152,9 +174,10 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       r.state = "waiting_user"; break;
     }
     case "question.answered": r.pendingQuestions = r.pendingQuestions.filter(q => q.question_id !== w.question_id); r.lastUserDecision = null; r.lastPermissionOutcome = null; r.pendingPermissionBookkeeping = false; r.state = unblocked(); break;
-    case "permission.request": r.pendingPermission = permission(w); r.state = "waiting_permission"; break;
+    case "permission.request": r.pendingPermission = permission(w); r.pendingPermissionBookkeeping = false; r.state = "waiting_permission"; break;
     case "permission.resolved": {
-      if (!r.pendingPermission || r.pendingPermission.permission_id === w.permission_id) {
+      const request = r.pendingPermission;
+      if (!request || request.permission_id === w.permission_id) {
         r.pendingPermission = null;
         const by = w.by;
         // Legacy constructors omitted `by`; explicit owner and absent-by keep owner attribution.
@@ -171,9 +194,9 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
               by: typeof by === "string" ? by : "unknown",
             };
           }
-          // The denied action's own `_done_step` journal record arrives next as a `step_done`
-          // envelope; it is bookkeeping, not the agent moving on.
-          r.pendingPermissionBookkeeping = true;
+          // A normal denied action appends its own `_done_step` record next as a `step_done`
+          // envelope; consume exactly that bookkeeping step, not the agent's next real action.
+          r.pendingPermissionBookkeeping = !isReviewVerificationRequest(request);
         } else if (w.decision !== undefined) {
           r.lastUserDecision = null;
           r.lastPermissionOutcome = null;
@@ -191,11 +214,12 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       if (!r.modelWait?.fallbackTo) r.modelWait = null;
       const phase = w.event === "step.aborted" ? "aborted" : w.phase;
       const action = str(w.action);
+      const normalizedAction = normalizeStepAction(action);
       // Permission rejection notices survive the denied action's own bookkeeping `step_done`
       // record and later journal metadata; only the next real tool/model action clears them.
-      const metadata = w.event === "step" && NON_ACTION_STEP_KINDS.has(action);
-      const deniedBookkeeping = w.event === "step" && phase === "completed" && action === "step_done"
-        && r.pendingPermissionBookkeeping === true;
+      const metadata = w.event === "step" && NON_ACTION_STEP_KINDS.has(normalizedAction);
+      const deniedBookkeeping = w.event === "step" && phase === "completed"
+        && normalizedAction === "step_done" && r.pendingPermissionBookkeeping === true;
       if (r.pendingPermissionBookkeeping) {
         if (deniedBookkeeping) r.pendingPermissionBookkeeping = false;
         else if (!metadata && r.step > (r.lastPermissionOutcome?.step ?? r.lastUserDecision?.step ?? r.step - 1)) {
