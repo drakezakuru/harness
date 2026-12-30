@@ -16,8 +16,8 @@
   доказана, поэтому исполнитель останавливается и попытка уходит в сверку, а не в успех или отмену;
 - отмена кооперативная: `should_stop` останавливает цикл, ack разрешён только после фактического выхода
   исполнителя; успешный результат после отмены не публикуется;
-- аварийные stop-причины (`model_error`, `protocol_errors`, `crash`) и неожиданный отказ runtime дают
-  `failed`, а не `partial`: частичный успех не выдаётся за честный отказ;
+- аварийные stop-причины (`model_error`, `protocol_errors`, `crash`, `child_crash`) и неожиданный отказ
+  runtime дают `failed`, а не `partial`: частичный успех не выдаётся за честный отказ;
 - события — только lifecycle (`agent_started`, `report`) из session.jsonl, без тел инструментов и секретов;
 - результат задачи — отчёт плюс манифест изменённых/новых файлов и удалений (`compute_result`), считается
   по опубликованной копии; публикация без активного lease не остаётся на диске.
@@ -64,7 +64,14 @@ from harness.workspace_manifest import (
 
 _DIGEST = re.compile(r"[0-9a-f]{64}")
 _LIFECYCLE_FIELDS = ("agent", "parent", "role", "depth", "partial", "stop_reason")
-_FAILED_STOPS = frozenset({"model_error", "protocol_errors", "crash"})
+_FAILED_STOPS = frozenset({"model_error", "protocol_errors", "crash", "child_crash"})
+_FAILED_STOP_TEXT = {
+    "model_error": "модель не ответила",
+    "protocol_errors": "ошибки протокола",
+    "crash": "падение харнесса",
+    "child_crash": "дочерний агент завершился аварийно",
+}
+_FAILURE_TEXT_MAX = 1024
 _POLL_S = 0.01
 
 
@@ -216,18 +223,27 @@ def _lifecycle_records(session_file: Path) -> list[dict]:
     return records
 
 
+def _failure_summary(stop_reason: str, summary: object) -> str:
+    """Непустая безопасная причина отказа: сохраняет summary, иначе даёт текст по stop_reason."""
+    if isinstance(summary, str) and summary.strip():
+        return summary if len(summary) <= _FAILURE_TEXT_MAX else summary[:_FAILURE_TEXT_MAX]
+    return _FAILED_STOP_TEXT.get(stop_reason, "аварийная остановка запуска")
+
+
 def _task_result(report: ServerRunReport, files: tuple[ManifestEntry, ...], deleted: tuple[str, ...],
                  digest: str) -> TaskResult:
+    summary = report.summary
     if report.stop_reason == "finish" and not report.partial:
         outcome = "completed"
     elif report.stop_reason in _FAILED_STOPS:
         outcome = "failed"
+        summary = _failure_summary(report.stop_reason, report.summary)
     else:
         outcome = "partial"
     limitations = tuple(item.strip() for item in (report.limitations or "").split(";") if item.strip())[:20]
     if report.unknown_usage_calls:
         limitations += (f"unknown_usage_calls={report.unknown_usage_calls}",)
-    return TaskResult(outcome=outcome, summary=report.summary, stop_reason=report.stop_reason, steps=report.steps,
+    return TaskResult(outcome=outcome, summary=summary, stop_reason=report.stop_reason, steps=report.steps,
                       model_calls=report.model_calls, unknown_usage_calls=report.unknown_usage_calls,
                       limitations=limitations, session=report.session, files=files, deleted=deleted, digest=digest)
 
