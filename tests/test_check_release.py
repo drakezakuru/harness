@@ -21,6 +21,20 @@ TARGET_DONE_DETAIL = (
     "(Draft Release проверка)."
 )
 IN_PROGRESS_DETAIL = "W1–W6 выполняются; релиз ещё не выпущен."
+MAX_METADATA_BYTES = 1024 * 1024
+OVERSIZE_BYTES = 2 * 1024 * 1024
+EIGHT_MIB_BYTES = 8 * 1024 * 1024
+
+
+def write_outside(path: Path, text: str) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def symlink_replacing(path: Path, outside: Path) -> None:
+    shutil.move(str(path), str(outside))
+    path.symlink_to(outside)
 
 
 def write_version_files(root: Path, version: str) -> None:
@@ -93,12 +107,15 @@ def write_baseline_fixture(root: Path) -> None:
 
 
 def run_guard(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    script = root / "scripts" / "check-release"
+    return run_guard_script(root / "scripts" / "check-release", *args)
+
+
+def run_guard_script(script: Path, *args: str) -> subprocess.CompletedProcess[str]:
     if not script.is_file():
         raise AssertionError(f"guard script missing in fixture: {script}")
     return subprocess.run(
         [sys.executable, "-I", "-B", str(script), *args],
-        cwd=root.parent,
+        cwd=script.parent.parent,
         capture_output=True,
         text=True,
         check=False,
@@ -195,6 +212,16 @@ class CheckReleaseTests(unittest.TestCase):
         self.assertIn("Usage", result.stdout)
         self.assertIn("--tag", result.stdout)
         self.assertIn("--next", result.stdout)
+
+    def test_help_documents_metadata_limit_and_symlink_policy(self) -> None:
+        result = run_guard(self.base, "--help")
+        self.assertEqual(result.returncode, 0, result)
+        help_text = result.stdout
+        self.assertIn(str(MAX_METADATA_BYTES), help_text)
+        self.assertIn("1 MiB", help_text)
+        lowered = help_text.lower()
+        self.assertIn("symlink", lowered)
+        self.assertTrue("lstat" in lowered or "no-follow" in lowered, help_text)
 
     def test_default_passes_current_target_fixture(self) -> None:
         result = run_guard(self.base)
@@ -486,6 +513,228 @@ class CheckReleaseTests(unittest.TestCase):
         result = run_guard(root)
         self.assert_contract_failure(result, "harness/src/harness/__init__.py")
         self.assertFalse(marker.exists(), "guard evaluated a version literal")
+
+    def assert_symlink_failure(self, result: subprocess.CompletedProcess[str], *needles: str) -> None:
+        self.assertEqual(result.returncode, 1, result)
+        self.assertNotIn("Traceback", combined(result))
+        self.assertIn("FAIL:", result.stderr)
+        text = combined(result).lower()
+        self.assertIn("symlink", text)
+        for needle in needles:
+            self.assertIn(needle.lower(), text)
+
+    def assert_oversize_failure(self, result: subprocess.CompletedProcess[str], *needles: str) -> None:
+        self.assertEqual(result.returncode, 1, result)
+        self.assertNotIn("Traceback", combined(result))
+        self.assertIn("FAIL:", result.stderr)
+        text = combined(result).lower()
+        self.assertIn("limit", text)
+        for needle in needles:
+            self.assertIn(needle.lower(), text)
+
+    def test_symlinked_required_release_doc_fails(self) -> None:
+        for name in ("PLAN.md", "WORK.md", "ACCEPTANCE-EVIDENCE.md", "USER-GUIDE.md"):
+            with self.subTest(doc=name):
+                root = self.clone("symlink_doc_" + name.replace("-", "_").replace(".", "_"))
+                doc = root / "docs" / "sqwidix-v0.1.5.2" / name
+                outside = write_outside(
+                    self._tmp_path() / ("outside_doc_" + name.replace("-", "_").replace(".", "_")),
+                    doc.read_text(encoding="utf-8"),
+                )
+                doc.unlink()
+                doc.symlink_to(outside)
+                result = run_guard(root)
+                self.assert_symlink_failure(result, f"docs/sqwidix-v0.1.5.2/{name}")
+
+    def test_symlinked_release_docs_directory_fails(self) -> None:
+        root = self.clone("symlink_docs_dir")
+        release_dir = root / "docs" / "sqwidix-v0.1.5.2"
+        outside = self._tmp_path() / "outside_release_docs_dir"
+        shutil.move(str(release_dir), str(outside))
+        release_dir.symlink_to(outside)
+        result = run_guard(root)
+        self.assert_symlink_failure(result, "docs/sqwidix-v0.1.5.2")
+
+    def test_symlinked_intermediate_directory_component_fails(self) -> None:
+        root = self.clone("symlink_intermediate_harness_pkg")
+        package_dir = root / "harness" / "src" / "harness"
+        outside = self._tmp_path() / "outside_harness_package"
+        shutil.move(str(package_dir), str(outside))
+        package_dir.symlink_to(outside)
+        result = run_guard(root)
+        self.assert_symlink_failure(result, "harness/src/harness/__init__.py")
+
+        root = self.clone("symlink_intermediate_docs_dir")
+        docs_dir = root / "docs"
+        outside_docs = self._tmp_path() / "outside_docs_dir"
+        shutil.move(str(docs_dir), str(outside_docs))
+        docs_dir.symlink_to(outside_docs)
+        result = run_guard(root)
+        self.assert_symlink_failure(result, "docs")
+
+    def test_symlinked_version_literal_files_fail(self) -> None:
+        for relative in (
+            "harness/pyproject.toml",
+            "harness/src/harness/__init__.py",
+            "harness-remote/pyproject.toml",
+            "harness-remote/src/harness_remote/__init__.py",
+            "harness-app/package.json",
+        ):
+            with self.subTest(relative=relative):
+                root = self.clone("symlink_version_" + relative.replace("/", "_"))
+                path = root / relative
+                outside = self._tmp_path() / ("outside_version_" + relative.replace("/", "_"))
+                symlink_replacing(path, outside)
+                result = run_guard(root)
+                self.assert_symlink_failure(result, relative)
+
+    def test_symlinked_metadata_files_fail(self) -> None:
+        for relative in ("CHANGELOG.md", "docs/PLAN-QUEUE.md", "docs/README.md"):
+            with self.subTest(relative=relative):
+                root = self.clone("symlink_meta_" + relative.replace("/", "_"))
+                path = root / relative
+                outside = self._tmp_path() / ("outside_meta_" + relative.replace("/", "_"))
+                symlink_replacing(path, outside)
+                result = run_guard(root)
+                self.assert_symlink_failure(result, relative)
+
+    def test_next_rejects_symlinked_metadata_and_next_docs_dir(self) -> None:
+        for relative in ("CHANGELOG.md", "docs/PLAN-QUEUE.md", "docs/README.md"):
+            with self.subTest(relative=relative):
+                root = self.baseline_clone("next_symlink_" + relative.replace("/", "_"))
+                path = root / relative
+                outside = self._tmp_path() / ("outside_next_" + relative.replace("/", "_"))
+                symlink_replacing(path, outside)
+                result = run_guard(root, "--next")
+                self.assert_symlink_failure(result, relative)
+        with self.subTest(relative="docs/sqwidix-v0.1.5.2"):
+            root = self.baseline_clone("next_symlink_docs_dir")
+            outside = self._tmp_path() / "outside_next_release_dir"
+            outside.mkdir()
+            for name in ("PLAN.md", "WORK.md", "ACCEPTANCE-EVIDENCE.md", "USER-GUIDE.md"):
+                (outside / name).write_text("# next doc\n", encoding="utf-8")
+            (root / "docs" / "sqwidix-v0.1.5.2").symlink_to(outside)
+            result = run_guard(root, "--next")
+            self.assert_symlink_failure(result, "docs/sqwidix-v0.1.5.2")
+
+    def test_oversized_version_files_fail_cleanly(self) -> None:
+        padding = "x" * OVERSIZE_BYTES
+        contents = {
+            "harness/pyproject.toml": (
+                '[project]\nname = "sqwidix"\nversion = "0.1.52"\n# ' + padding + "\n"
+            ),
+            "harness/src/harness/__init__.py": '__version__ = "0.1.52"\n# ' + padding + "\n",
+            "harness-remote/pyproject.toml": (
+                '[project]\nname = "sqwidix-remote"\nversion = "0.1.52"\n# ' + padding + "\n"
+            ),
+            "harness-remote/src/harness_remote/__init__.py": '# ' + padding + '\n__version__ = "0.1.52"\n',
+            "harness-app/package.json": json.dumps(
+                {"name": "sqwidix-desktop", "version": "0.1.52", "padding": padding}
+            ) + "\n",
+        }
+        for relative, content in contents.items():
+            with self.subTest(relative=relative):
+                root = self.clone("oversize_version_" + relative.replace("/", "_"))
+                (root / relative).write_text(content, encoding="utf-8")
+                result = run_guard(root)
+                self.assert_oversize_failure(result, relative)
+
+    def test_eight_mib_oversized_version_files_fail_cleanly(self) -> None:
+        padding = "x" * EIGHT_MIB_BYTES
+        cases = {
+            "harness/pyproject.toml": (
+                '[project]\nname = "sqwidix"\nversion = "0.1.52"\n# ' + padding + "\n"
+            ),
+            "harness-app/package.json": json.dumps(
+                {"name": "sqwidix-desktop", "version": "0.1.52", "padding": padding}
+            ) + "\n",
+        }
+        for relative, content in cases.items():
+            with self.subTest(relative=relative):
+                root = self.clone("eight_mib_" + relative.replace("/", "_"))
+                (root / relative).write_text(content, encoding="utf-8")
+                result = run_guard(root)
+                self.assert_oversize_failure(result, relative)
+
+    def test_metadata_size_limit_boundary(self) -> None:
+        prefix = '[project]\nname = "sqwidix"\nversion = "0.1.52"\n# '
+        suffix = "\n"
+        exact = prefix + "x" * (MAX_METADATA_BYTES - len(prefix) - len(suffix)) + suffix
+        self.assertEqual(len(exact.encode("utf-8")), MAX_METADATA_BYTES)
+        root = self.clone("exact_limit")
+        (root / "harness" / "pyproject.toml").write_text(exact, encoding="utf-8")
+        result = run_guard(root)
+        self.assert_passed(result, "v0.1.5.2", "0.1.52")
+
+        root = self.clone("over_limit_by_one")
+        (root / "harness" / "pyproject.toml").write_text(exact + "x", encoding="utf-8")
+        result = run_guard(root)
+        self.assert_oversize_failure(result, "harness/pyproject.toml")
+
+    def test_oversized_changelog_fails_cleanly(self) -> None:
+        root = self.clone("oversize_changelog")
+        lines = (root / "CHANGELOG.md").read_text(encoding="utf-8").splitlines()
+        lines.append("- **W2 — padding:** " + "x" * OVERSIZE_BYTES)
+        (root / "CHANGELOG.md").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        result = run_guard(root)
+        self.assert_oversize_failure(result, "CHANGELOG.md")
+
+    def test_oversized_other_metadata_files_fail_cleanly(self) -> None:
+        padding = "x" * OVERSIZE_BYTES
+        targets = {
+            "docs/PLAN-QUEUE.md": lambda root: root / "docs" / "PLAN-QUEUE.md",
+            "docs/README.md": lambda root: root / "docs" / "README.md",
+            "docs/sqwidix-v0.1.5.2/PLAN.md": lambda root: root / "docs" / "sqwidix-v0.1.5.2" / "PLAN.md",
+        }
+        for relative, resolve in targets.items():
+            with self.subTest(relative=relative):
+                root = self.clone("oversize_meta_" + relative.replace("/", "_").replace(".", "_"))
+                path = resolve(root)
+                with path.open("a", encoding="utf-8") as handle:
+                    handle.write(padding + "\n")
+                result = run_guard(root)
+                self.assert_oversize_failure(result, relative)
+
+    def test_next_rejects_oversized_changelog_cleanly(self) -> None:
+        root = self.baseline_clone("next_oversize_changelog")
+        path = root / "CHANGELOG.md"
+        with path.open("a", encoding="utf-8") as handle:
+            handle.write("\n" + "x" * OVERSIZE_BYTES + "\n")
+        result = run_guard(root, "--next")
+        self.assert_oversize_failure(result, "CHANGELOG.md")
+
+    def test_invalid_utf8_metadata_fails_cleanly(self) -> None:
+        cases = (
+            "harness/src/harness/__init__.py",
+            "CHANGELOG.md",
+            "docs/PLAN-QUEUE.md",
+            "docs/README.md",
+        )
+        for relative in cases:
+            with self.subTest(relative=relative):
+                root = self.clone("bad_utf8_" + relative.replace("/", "_").replace(".", "_"))
+                (root / relative).write_bytes(b"\xff\xfe\x00invalid-utf8\n")
+                result = run_guard(root)
+                self.assertEqual(result.returncode, 1, result)
+                self.assertNotIn("Traceback", combined(result))
+                self.assertIn("FAIL:", result.stderr)
+                self.assertIn(relative, combined(result))
+
+    def _tmp_path(self) -> Path:
+        assert self._tmp is not None
+        return Path(self._tmp.name)
+
+    def test_symlinked_fixture_root_and_parent_are_allowed(self) -> None:
+        root = self.clone("symlink_root_target")
+        root_link = self._tmp_path() / "root_link"
+        root_link.symlink_to(root, target_is_directory=True)
+        result = run_guard_script(root_link / "scripts" / "check-release")
+        self.assert_passed(result, "v0.1.5.2", "0.1.52")
+
+        parent_link = self._tmp_path() / "parent_link"
+        parent_link.symlink_to(self._tmp_path(), target_is_directory=True)
+        result = run_guard_script(parent_link / root.name / "scripts" / "check-release")
+        self.assert_passed(result, "v0.1.5.2", "0.1.52")
 
     def test_guard_does_not_modify_fixture_tree(self) -> None:
         before = {
