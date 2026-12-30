@@ -37,6 +37,7 @@ const SLASH_BUILTINS = [
 ] as const;
 
 type HandoffRefusal = "composer-limit" | "queue-limit";
+type BlockedReason = "folder" | "checking" | "unavailable";
 
 function matchesHandoffTarget(a: FollowupHandoffTarget, b: FollowupHandoffTarget): boolean {
   return a.folderId === b.folderId && a.folderToken === b.folderToken && a.threadId === b.threadId;
@@ -120,14 +121,16 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
   const [customAmount, setCustomAmount] = useState("");
   const [customUnit, setCustomUnit] = useState<DeadlineUnit>("minutes");
   const [customOpen, setCustomOpen] = useState(false);
-  // Why the last Enter did not launch (cleared as soon as the draft changes).
-  const [blocked, setBlocked] = useState<string | null>(null);
+  // Why the last Enter did not launch; cleared on a draft edit and re-derived from live state below.
+  const [blocked, setBlocked] = useState<BlockedReason | null>(null);
   const [handoffRefusal, setHandoffRefusal] = useState<HandoffRefusal | null>(null);
 
   const input = useRef<HTMLTextAreaElement>(null);
   const barRef = useRef<HTMLDivElement>(null);
   const plusMenu = useRef<HTMLDetailsElement>(null);
   const attachInput = useRef<HTMLInputElement>(null);
+  const modelAnchor = useRef<HTMLDivElement>(null);
+  const modelChip = useRef<HTMLButtonElement>(null);
   const [steering, setSteering] = useState(false);
   const steeringRef = useRef(false);
 
@@ -178,7 +181,31 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
     setCustomOpen(false);
     setModelQuery("");
   }, []);
-  useEscapeLayer("composer-menu", openPopover !== null && openPopover !== "plus" && openPopover !== "slash" && openPopover !== "at", closePopover);
+  // Pick/Escape/toggle/Manage return focus to the model chip; outside clicks only close (see below).
+  const closeModelPopover = useCallback(() => {
+    closePopover();
+    modelChip.current?.focus({ preventScroll: true });
+  }, [closePopover]);
+  const dismissComposerPopover = useCallback(() => {
+    if (openPopover === "model") closeModelPopover();
+    else closePopover();
+  }, [closeModelPopover, closePopover, openPopover]);
+  useEscapeLayer("composer-menu", openPopover !== null && openPopover !== "plus" && openPopover !== "slash" && openPopover !== "at", dismissComposerPopover);
+  // Outside pointerdown/mousedown closes the model popover without touching the draft or moving
+  // focus off the clicked target; `openPopover` stays the single source of truth for composer popovers.
+  useEffect(() => {
+    if (openPopover !== "model") return;
+    const onPointerDown = (e: Event) => {
+      if (e.target instanceof Node && modelAnchor.current?.contains(e.target)) return;
+      closePopover();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("mousedown", onPointerDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("mousedown", onPointerDown);
+    };
+  }, [openPopover, closePopover]);
 
   const running = !!thread?.running;
   const realTarget = cycle?.engineMode === "real" && cycle.midCycleLocked && folderId && cycle.activeCycle?.folderId === folderId ? cycle.activeCycle : null;
@@ -220,6 +247,26 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
   useEffect(() => {
     setHandoffRefusal(null);
   }, [handoffTarget?.folderId, handoffTarget?.folderToken, handoffTarget?.threadId]);
+
+  // The refusal notice belongs to one Enter attempt: any draft edit supersedes it.
+  useEffect(() => {
+    setBlocked(null);
+  }, [draft]);
+  // Keep the notice in sync with the store: drop it once the blocking condition resolves or folder
+  // availability changes, but keep an accurate "engine unavailable" error while it is still true.
+  useEffect(() => {
+    setBlocked((prev) => {
+      if (prev === null) return prev;
+      if (!cycle || cycle.engineMode !== "real") return null;
+      if (prev === "folder") return folderId ? null : prev;
+      if (prev === "checking") {
+        if (cycle.statusLoading) return prev;
+        return cycle.statusUnavailable ? "unavailable" : null;
+      }
+      if (cycle.statusUnavailable) return prev;
+      return cycle.statusLoading ? "checking" : null;
+    });
+  }, [folderId, cycle?.engineMode, cycle?.statusLoading, cycle?.statusUnavailable]);
 
   useEffect(() => {
     if (!followupHandoff || !handoffTarget || !completeFollowupHandoff || !releaseFollowupHandoff) return;
@@ -375,10 +422,8 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
     // while a local note thread is running: a thread is not a cycle, so it never swallows the goal.
     if (cycle) {
       if (realUnavailable) {
-        // Never a silent no-op: say what is missing.
-        setBlocked(!folderId ? t("Select a project folder to start a cycle.", "Выберите папку проекта, чтобы запустить цикл.")
-          : cycle.statusLoading ? t("Checking the engine — try again in a moment.", "Проверяю движок — попробуйте через мгновение.")
-          : t("The engine is unavailable. Check the connection in Settings.", "Движок недоступен. Проверьте подключение в настройках."));
+        // Never a silent no-op: remember why (rendered from live state so it never goes stale).
+        setBlocked(!folderId ? "folder" : cycle.statusLoading ? "checking" : "unavailable");
         setOpenPopover(null); input.current?.focus(); return;
       }
       const presetCmd = matchCheckPresetCommand(raw);
@@ -594,7 +639,13 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
         />
 
         {blocked && (
-          <p className="hc-validation" role="status">{blocked}</p>
+          <p className="hc-validation" role="status">
+            {blocked === "folder"
+              ? t("Select a project folder to start a cycle.", "Выберите папку проекта, чтобы запустить цикл.")
+              : blocked === "checking"
+                ? t("Checking the engine — try again in a moment.", "Проверяю движок — попробуйте через мгновение.")
+                : t("The engine is unavailable. Check the connection in Settings.", "Движок недоступен. Проверьте подключение в настройках.")}
+          </p>
         )}
         {handoffRefusal && (
           <p className="hc-validation" role="alert" data-error-code={handoffRefusal === "composer-limit" ? "followup_composer_limit" : "followup_queue_limit"}>
@@ -663,8 +714,9 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
 
           <div className="hc-send-group">
             {/* Model chip with «profile → model» popover */}
-            <div className="hc-popover-anchor">
+            <div className="hc-popover-anchor" ref={modelAnchor}>
               <button
+                ref={modelChip}
                 type="button"
                 className="sq-chip hc-chip-model"
                 aria-label={t(`Model: ${model ? localModelLabel(model, t) : t("Default profile", "По умолчанию")}`, `Модель: ${model ? localModelLabel(model, t) : t("По умолчанию", "По умолчанию")}`)}
@@ -673,7 +725,8 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
                 title={t(`Model: ${model ? localModelLabel(model, t) : t("Default profile", "По умолчанию")}`, `Модель: ${model ? localModelLabel(model, t) : t("По умолчанию", "По умолчанию")}`)}
                 onClick={() => {
                   setSelectedProfileId(backends?.activeBackendId ?? "local");
-                  setOpenPopover((p) => (p === "model" ? null : "model"));
+                  if (openPopover === "model") closeModelPopover();
+                  else setOpenPopover("model");
                 }}
               >
                 <span className="hc-chip-model-name">{model ? localModelLabel(model, t) : t("Default profile", "По умолчанию")}</span>
@@ -693,8 +746,13 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
                   onChangeEffort={setReasoningEffort}
                   onSelectProfile={setSelectedProfileId}
                   onQueryChange={setModelQuery}
-                  onPickModel={(name) => { recordRecentModel(name); setModel(name); closePopover(); }}
-                  onManageModels={() => menuAction(() => openSettings("model"))}
+                  onPickModel={(name) => { recordRecentModel(name); setModel(name); closeModelPopover(); }}
+                  onManageModels={() => {
+                    // One settings flow: close the popover first (menuAction would keep it open) and
+                    // return focus to the chip so Settings restores it when closing.
+                    closeModelPopover();
+                    openSettings("model");
+                  }}
                 />
               )}
             </div>

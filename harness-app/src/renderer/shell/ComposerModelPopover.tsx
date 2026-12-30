@@ -1,3 +1,4 @@
+import { useEffect, useRef } from "react";
 import Icon from "../components/icons";
 import { localModelLabel, useI18n } from "../i18n";
 
@@ -42,6 +43,11 @@ export function ComposerModelPopover({
   onManageModels: () => void;
 }) {
   const { t } = useI18n();
+  const card = useRef<HTMLDivElement>(null);
+  // Opening the picker moves focus into its container (no trap); dismissal is handled by Composer.
+  useEffect(() => {
+    card.current?.focus({ preventScroll: true });
+  }, []);
   const favSet = new Set(favorites);
   const favModels = filteredModels.filter((m) => favSet.has(m));
   const recentModels = recent.filter((m) => filteredModels.includes(m) && !favSet.has(m));
@@ -74,7 +80,7 @@ export function ComposerModelPopover({
   );
 
   return (
-    <div className="sq-popover hc-popover-up hc-model-popover" role="dialog" aria-label={t("Select model", "Выбор модели")}>
+    <div ref={card} className="sq-popover hc-popover-up hc-model-popover" role="dialog" aria-label={t("Select model", "Выбор модели")} tabIndex={-1}>
       <div className="hc-model-cols">
         <div className="hc-model-profiles" role="listbox" aria-label={t("Profiles", "Профили")}>
           {profiles.map((p) => (
