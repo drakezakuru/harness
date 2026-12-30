@@ -831,6 +831,34 @@ def _validate_checkpoint_fields(payload: Mapping[str, Any]) -> str | None:
     return None
 
 
+def _status_attempt_id(value: Any) -> str | None:
+    """Return a normalized non-empty attempt identity, otherwise ``None``."""
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    return text
+
+
+def _handoff_superseded_by_checkpoint(
+    handoff: Mapping[str, Any] | None,
+    checkpoint: Mapping[str, Any] | None,
+) -> bool:
+    """Return True only for a definite receipt/checkpoint attempt mismatch.
+
+    Missing, untyped, empty, or unreadable identities keep the existing
+    handoff-first precedence so legacy artifacts are not invalidated.
+    """
+    if not isinstance(handoff, Mapping) or not isinstance(checkpoint, Mapping):
+        return False
+    receipt_id = _status_attempt_id(handoff.get("receipt_id"))
+    attempt_id = _status_attempt_id(checkpoint.get("handoff_attempt_id"))
+    if receipt_id is None or attempt_id is None:
+        return False
+    return receipt_id != attempt_id
+
+
 def _is_forbidden_api_path(path: str) -> bool:
     for prefix in _FORBIDDEN_API_PREFIXES:
         if path == prefix or path.startswith(prefix + "/"):
@@ -904,14 +932,20 @@ def _default_status_snapshot(
     }
     if session_dir is not None:
         handoff = _read_safe_json_file(session_dir / "handoff.json")
-        if handoff:
+        ckpt: dict[str, Any] | None = None
+        supersede_handoff = False
+        if handoff and _status_attempt_id(handoff.get("receipt_id")) is not None:
+            ckpt = _read_safe_json_file(session_dir / "checkpoint.json")
+            supersede_handoff = _handoff_superseded_by_checkpoint(handoff, ckpt)
+        if handoff and not supersede_handoff:
             snapshot["state"] = str(handoff.get("status") or handoff.get("outcome") or "finished")
             if handoff.get("stop_reason") is not None:
                 snapshot["stop_reason"] = handoff.get("stop_reason")
             if handoff.get("steps") is not None:
                 snapshot["steps"] = handoff.get("steps")
         else:
-            ckpt = _read_safe_json_file(session_dir / "checkpoint.json")
+            if ckpt is None:
+                ckpt = _read_safe_json_file(session_dir / "checkpoint.json")
             if ckpt:
                 checkpoint_valid = _validate_checkpoint_fields(ckpt) is None
                 snapshot["state"] = (
@@ -975,7 +1009,17 @@ def _build_observed_status_response(
         handoff_payload = handoff.payload if handoff.state == "ok" and handoff.payload else None
         checkpoint: _StatusArtifactRead | None = None
         checkpoint_payload: dict[str, Any] | None = None
-        if handoff_payload:
+        supersede_handoff = False
+        if handoff_payload and _status_attempt_id(handoff_payload.get("receipt_id")) is not None:
+            checkpoint = _read_status_artifact(session_dir / "checkpoint.json")
+            checkpoint_payload = (
+                checkpoint.payload if checkpoint.state == "ok" and checkpoint.payload else None
+            )
+            supersede_handoff = _handoff_superseded_by_checkpoint(handoff_payload, checkpoint_payload)
+            if not supersede_handoff:
+                checkpoint = None
+                checkpoint_payload = None
+        if handoff_payload and not supersede_handoff:
             raw_snapshot["state"] = str(
                 handoff_payload.get("status") or handoff_payload.get("outcome") or "finished"
             )
@@ -984,10 +1028,11 @@ def _build_observed_status_response(
             if handoff_payload.get("steps") is not None:
                 raw_snapshot["steps"] = handoff_payload.get("steps")
         else:
-            checkpoint = _read_status_artifact(session_dir / "checkpoint.json")
-            checkpoint_payload = (
-                checkpoint.payload if checkpoint.state == "ok" and checkpoint.payload else None
-            )
+            if checkpoint is None:
+                checkpoint = _read_status_artifact(session_dir / "checkpoint.json")
+                checkpoint_payload = (
+                    checkpoint.payload if checkpoint.state == "ok" and checkpoint.payload else None
+                )
             if checkpoint_payload:
                 checkpoint_valid = _validate_checkpoint_fields(checkpoint_payload) is None
                 raw_snapshot["state"] = (
@@ -1002,7 +1047,7 @@ def _build_observed_status_response(
                 if checkpoint_payload.get("role") is not None:
                     raw_snapshot["role"] = checkpoint_payload.get("role")
 
-        if handoff.state != "missing":
+        if handoff.state != "missing" and not supersede_handoff:
             source = "handoff.json"
             if handoff.mtime is not None:
                 mtime_dt = _status_mtime_datetime(handoff.mtime)
