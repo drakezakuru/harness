@@ -73,7 +73,10 @@ class DeliveryLedger:
 
     def ack(self, delivery_id: str, *, recovered: bool = False) -> dict[str, Any]:
         with self._lock:
-            base = dict(self._records.get(delivery_id, {"delivery_id": delivery_id}))
+            existing = self._records.get(delivery_id)
+            if existing is None:
+                raise ValueError(f"cannot ack unknown delivery_id: {delivery_id!r}")
+            base = dict(existing)
             base["status"] = "acked"
             base["recovered"] = bool(recovered or base.get("recovered"))
             base["acked_at"] = time.time()

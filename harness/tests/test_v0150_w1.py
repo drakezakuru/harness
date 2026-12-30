@@ -206,6 +206,41 @@ def test_delivery_ledger_0600_ack_and_recovered(tmp_path: Path) -> None:
     assert ledger.pending() == []
 
 
+def test_delivery_ledger_unknown_ack_fails_closed(tmp_path: Path) -> None:
+    ledger_path = tmp_path / "delivery.jsonl"
+    ledger = DeliveryLedger(ledger_path)
+
+    # Unknown delivery id on a fresh ledger fails closed and never creates the file.
+    with pytest.raises(ValueError):
+        ledger.ack("unknown-id")
+    assert not ledger_path.exists()
+    assert ledger.pending() == []
+
+    # Unknown ack on an existing ledger leaves records and file bytes unchanged.
+    ledger.enqueue("d1", "sha256:abc", source="worker-1")
+    before = ledger_path.read_bytes()
+    with pytest.raises(ValueError):
+        ledger.ack("unknown-id", recovered=True)
+    assert ledger_path.read_bytes() == before
+    assert "unknown-id" not in ledger_path.read_text(encoding="utf-8")
+    assert [r["delivery_id"] for r in ledger.pending()] == ["d1"]
+    reloaded = DeliveryLedger(ledger_path)
+    assert [r["delivery_id"] for r in reloaded.pending()] == ["d1"]
+
+    # Valid ids stay ackable and idempotent with recovered/pending behavior preserved.
+    recovered = ledger.mark_all_pending_recovered()
+    assert len(recovered) == 1 and recovered[0]["recovered"] is True
+    first = ledger.ack("d1")
+    assert first["status"] == "acked" and first["recovered"] is True
+    assert ledger.pending() == []
+    second = ledger.ack("d1")
+    assert second["delivery_id"] == "d1"
+    assert second["status"] == "acked" and second["recovered"] is True
+    assert second["payload_digest"] == "sha256:abc"
+    assert ledger.pending() == []
+    assert stat.S_IMODE(ledger_path.stat().st_mode) == 0o600
+
+
 def test_unchanged_skip_and_trace_capture_0600(tmp_path: Path) -> None:
     cache = UnchangedCache()
     skip1, _ = cache.should_skip("check", {"a": "1"})
