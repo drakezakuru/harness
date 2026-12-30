@@ -690,7 +690,7 @@ def check_user_guide_claims(target_tag: str) -> tuple[list[str], str | None]:
     rel = f"docs/sqwidix-{target_tag}/USER-GUIDE.md"
     text, error = read_text(rel)
     if error:
-        return [], None
+        return [error], None
     assert text is not None
     errors: list[str] = []
     for lineno, line in enumerate(text.splitlines(), start=1):
@@ -710,7 +710,7 @@ def check_user_guide_claims(target_tag: str) -> tuple[list[str], str | None]:
 def _load_release_state(rel: str) -> tuple[dict[str, object] | None, str | None]:
     text, error = read_text(rel)
     if error:
-        return None, None
+        return None, error
     assert text is not None
     matches = RELEASE_STATE_MARKER_RE.findall(text)
     if not matches:
