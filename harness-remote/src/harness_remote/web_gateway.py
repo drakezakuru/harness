@@ -913,7 +913,10 @@ def _default_status_snapshot(
         else:
             ckpt = _read_safe_json_file(session_dir / "checkpoint.json")
             if ckpt:
-                snapshot["state"] = "active"
+                checkpoint_valid = _validate_checkpoint_fields(ckpt) is None
+                snapshot["state"] = (
+                    "finished" if checkpoint_valid and ckpt.get("finished") is True else "active"
+                )
                 if ckpt.get("step") is not None:
                     snapshot["step"] = ckpt.get("step")
                 if ckpt.get("stage") is not None:
@@ -986,7 +989,12 @@ def _build_observed_status_response(
                 checkpoint.payload if checkpoint.state == "ok" and checkpoint.payload else None
             )
             if checkpoint_payload:
-                raw_snapshot["state"] = "active"
+                checkpoint_valid = _validate_checkpoint_fields(checkpoint_payload) is None
+                raw_snapshot["state"] = (
+                    "finished"
+                    if checkpoint_valid and checkpoint_payload.get("finished") is True
+                    else "active"
+                )
                 if checkpoint_payload.get("step") is not None:
                     raw_snapshot["step"] = checkpoint_payload.get("step")
                 if checkpoint_payload.get("stage") is not None:
