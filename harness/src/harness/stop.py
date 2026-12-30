@@ -29,7 +29,6 @@ class CancelToken:
         self._mode: StopMode = "graceful"
         self._reason: str = ""
         self._effect: Effect = "none"
-        self._effect_explicit: bool = False
         self._deferred: bool = False
         self._deferred_reason: str = ""
         self._boundaries: dict[int, ToolBoundary] = {}
@@ -134,18 +133,12 @@ class CancelToken:
         if effect not in ("none", "applied", "unknown"):
             raise ValueError(f"invalid effect: {effect!r}")
         with self._lock:
-            if not promote:
+            # Monotonic evidence: none -> applied -> unknown. Manual intent may set
+            # a fresh value or promote, but never overwrites stronger evidence and
+            # never blocks later observed promotion.
+            rank = {"none": 0, "applied": 1, "unknown": 2}
+            if rank[effect] > rank[self._effect]:
                 self._effect = effect
-                self._effect_explicit = True
-                return
-            if self._effect_explicit:
-                return
-            # Observed evidence only moves forward: unknown dominates applied,
-            # applied upgrades none, and promoting never downgrades or clears.
-            if effect == "unknown":
-                self._effect = "unknown"
-            elif effect == "applied" and self._effect == "none":
-                self._effect = "applied"
 
     def wait(self, timeout: float | None = None) -> bool:
         return self._event.wait(timeout=timeout)
