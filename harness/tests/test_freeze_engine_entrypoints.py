@@ -684,6 +684,28 @@ def test_rejects_engine_and_interpreter_build_paths_in_body(
     _assert_rejected_without_mutation(freeze_engine, build, tmp_path)
 
 
+@pytest.mark.parametrize("generation", ["legacy", "pip26"])
+@pytest.mark.parametrize(
+    "payload",
+    [
+        "#!/usr/bin/env python3",
+        "# [/tmp/other-engine]",
+        "# {/tmp/x}",
+        '# "/"',
+        "# /",
+        "@/tmp/x",
+        "</tmp/x>",
+    ],
+)
+def test_rejects_absolute_path_bypass_bodies(
+    freeze_engine, tmp_path, generation, payload
+):
+    build = tmp_path / f"engine {generation} bypass"
+    body = _console_body(generation) + (payload + "\n").encode("utf-8")
+    _write_engine(build, body=body)
+    _assert_rejected_without_mutation(freeze_engine, build, tmp_path)
+
+
 @pytest.mark.parametrize("name", ALIAS_NAMES)
 def test_rejects_non_utf8_alias_without_partial_rewrite(freeze_engine, tmp_path, name):
     build = tmp_path / "engine bad utf8"
