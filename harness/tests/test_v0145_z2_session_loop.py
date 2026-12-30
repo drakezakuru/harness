@@ -3,10 +3,12 @@
 
 from __future__ import annotations
 
+import fcntl
 import io
 import json
 import os
 import stat
+import sys
 from dataclasses import replace
 from pathlib import Path
 
@@ -14,6 +16,7 @@ import pytest
 from conftest import FakeBridge, FakeModel, act, make_config, make_deps
 from sqwidix.cli import main
 from sqwidix.config import Config, ConfigError, SkillsConfig
+from sqwidix.handoff import HandoffBusy
 from sqwidix.jev import JevLog
 from sqwidix.limits import Limits, child_limits
 from sqwidix.loop import Deps, resume_task, run_task
@@ -260,6 +263,41 @@ def test_resume_hardens_old_session_and_journals_one_event(tmp_path):
     assert r2.stop_reason == "finish"
     assert len(_rows(cfg, "old", "permissions_fixed")) == 1
     assert harden_session_dir(sdir) == 0
+    assert _mode(outside) == 0o644
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="проверка блокировки через fcntl")
+def test_resume_busy_session_does_not_harden_or_journal_under_handoff_busy(tmp_path):
+    cfg, sdir = _partial_session(tmp_path, "busy-old")
+    (sdir / "legacy.txt").write_text("old\n", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("x", encoding="utf-8")
+    os.chmod(outside, 0o644)
+    (sdir / "link.txt").symlink_to(outside)
+    _set_legacy_modes(sdir)
+    expected = _nonprivate_count(sdir)
+    journal_before = (sdir / "session.jsonl").read_bytes()
+    lock_path = sdir / ".handoff-run.lock"
+    with lock_path.open("a+b") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(HandoffBusy, match="другим запуском"):
+            resume_task(cfg, make_deps(FakeModel([act("finish", summary="ok")]), FakeBridge())[0],
+                        "busy-old")
+
+    # Не получивший claim resume не меняет права и журнал вообще.
+    assert (sdir / "session.jsonl").read_bytes() == journal_before
+    assert _rows(cfg, "busy-old", "permissions_fixed") == []
+    assert _nonprivate_count(sdir) == expected
+    assert _mode(sdir) == 0o755 and _mode(sdir / "legacy.txt") == 0o644
+    assert _mode(outside) == 0o644
+
+    # После освобождения сессии обычный resume чинит права ровно один раз.
+    deps, _ = make_deps(FakeModel([act("finish", summary="готово")]), FakeBridge())
+    report = resume_task(cfg, deps, "busy-old")
+    assert report.stop_reason == "finish"
+    fixed = _rows(cfg, "busy-old", "permissions_fixed")
+    assert len(fixed) == 1 and fixed[0]["count"] == expected
+    _assert_private_tree(sdir)
     assert _mode(outside) == 0o644
 
 

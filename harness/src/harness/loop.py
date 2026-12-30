@@ -4686,20 +4686,22 @@ def resume_task(cfg: Config, deps: Deps, session_id: str) -> Report:
     session = (deps.session_factory or Session)(base, session_id)
     if not session.dir.is_dir():
         raise SessionError(f"у сессии {session_id} нет чекпоинта: возобновлять нечего")
-    _harden_resumed_session(session)
     hm = _handoff_support()
     store = hm.HandoffStore(session.dir)
-    try:
-        with store.claim():
+    # W045-03: права старых сессий и запись permissions_fixed — только после
+    # успешного claim(); HandoffBusy не должен менять ни режимы, ни журнал.
+    with store.claim():
+        try:
+            _harden_resumed_session(session)
             store.recover(session_id=session_id)
             return _resume_claimed(cfg, deps, session, store, hm)
-    finally:
-        # W045-03: как и run_task, сузить файлы, созданные handoff/хуками во время resume.
-        if not getattr(session, "ephemeral", False):
-            try:
-                harden_session_dir(session.dir)
-            except OSError:
-                pass
+        finally:
+            # Как и run_task, сузить файлы, созданные handoff/хуками во время resume.
+            if not getattr(session, "ephemeral", False):
+                try:
+                    harden_session_dir(session.dir)
+                except OSError:
+                    pass
 
 
 def _resume_profile_selection(cfg: Config, deps: Deps,
