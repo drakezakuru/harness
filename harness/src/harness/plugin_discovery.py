@@ -222,17 +222,38 @@ def skill_records(root: Path) -> dict[str, dict[str, Any]]:
     return _records(root / "skills-index.json", "skills", "name")
 
 
-def skill_manifest(root: Path, folder: Path, digest: str, index: dict[str, dict[str, Any]]) -> PluginManifest:
-    """One identity and compatibility check for both the inspector and the skill loader."""
+def skill_metadata(root: Path, folder: Path, index: dict[str, dict[str, Any]]) -> tuple[PluginManifest, str | None]:
+    """Validate the declared sidecar and digest shape without reading `SKILL.md`.
+
+    Returns the manifest and the shape-validated declared sha256 (if any). The declared
+    digest is compared with the body only after a safe read via `check_skill_digest`;
+    a well-formed but mismatching digest on an unreadable body stays unverified.
+    """
     name = folder.name.lower()
     record = index.get(folder.name, {})
+    expected: str | None = None
     if "sha256" in record:
-        expected = record["sha256"]
-        if (not isinstance(expected, str) or not _DIGEST.fullmatch(expected)
-                or (record.get("format") != "archive" and expected != digest)):
+        declared = record["sha256"]
+        if not isinstance(declared, str) or not _DIGEST.fullmatch(declared):
             raise DiscoveryError()
+        expected = declared
     individual = sidecar(folder, kind="skills", name=name) if folder != root else None
-    return individual or _legacy(name, "skills", record)
+    return individual or _legacy(name, "skills", record), expected
+
+
+def check_skill_digest(
+    folder: Path, digest: str, expected: str | None, index: dict[str, dict[str, Any]],
+) -> None:
+    """Compare a safely read body digest with a shape-validated declaration."""
+    if expected is not None and index.get(folder.name, {}).get("format") != "archive" and expected != digest:
+        raise DiscoveryError()
+
+
+def skill_manifest(root: Path, folder: Path, digest: str, index: dict[str, dict[str, Any]]) -> PluginManifest:
+    """One identity and compatibility check for both the inspector and the skill loader."""
+    manifest, expected = skill_metadata(root, folder, index)
+    check_skill_digest(folder, digest, expected, index)
+    return manifest
 
 
 def _skills(root: Path, source: str) -> Iterator[Entry]:
