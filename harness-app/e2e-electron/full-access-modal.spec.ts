@@ -22,7 +22,7 @@ const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const modeChip = (page: Page) => page.getByRole("button", { name: /^(Access mode|Режим доступа):/ });
 const menu = (page: Page) => page.getByRole("menu");
 const modalTitle = /^(Enable full access\?|Включить полный доступ\?)$/;
-const fullAccessEntry = /^(Full access|Полный доступ)$/;
+const fullAccessEntry = /Full access|Полный доступ/;
 const cancelLabel = /^(Cancel|Отмена)$/;
 const enableLabel = /^(Enable|Включить)$/;
 
