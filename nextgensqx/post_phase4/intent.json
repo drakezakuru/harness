@@ -94,8 +94,8 @@
       "id": "clean_room_restricted_behavior",
       "status": "accepted",
       "sourceId": "owner.expanded.direction",
-      "sourceOfTechnicalBoundary": "AGENTS.md and dontdo/ХАРДОГРАНЬ-ЛИЦЕНЗИИ",
-      "rule": "Study permitted behavior only. Never copy AGPL/FSL Hermes/AGPlan code, restricted source patches, or derived code into MIT harness or harness-remote. Additional tools and skills stay outside the core minimal package and require approved wiring before execution.",
+      "sourceOfTechnicalBoundary": "AGENTS.md and THIRD_PARTY_NOTICES.md",
+      "rule": "Study permitted behavior only. Never copy AGPL/FSL or other restricted or unverified-license code, restricted source patches, or derived code into MIT harness or harness-remote. Hermes is documented in THIRD_PARTY_NOTICES.md as MIT and used only as a behavioral reference; no Hermes source was copied here. AGPlan's license is not verified in this repository; make no license, reuse, or capability claim for it. Additional tools and skills stay outside the core minimal package and require approved wiring before execution.",
       "hermesSourceInspectedByThisRecord": false,
       "agplanSourceInspectedByThisRecord": false,
       "codeCopiedByThisRecord": false

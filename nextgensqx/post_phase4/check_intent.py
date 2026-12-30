@@ -13,8 +13,13 @@ import re
 from typing import Any
 
 HERE = Path(__file__).resolve().parent
+REPO_ROOT = HERE.parent.parent
 ITEM = "intent.json"
 SCHEMA = "intent.schema.json"
+PROVENANCE_DOCS = {"THIRD_PARTY_NOTICES.md", "harness/NOTICE"}
+RESTRICTED_LICENSE_MISLABEL = re.compile(
+    r"(?i)(?:(?:AGPL|FSL)[^\n.;]{0,40}(?:Hermes|AGPlan)|(?:Hermes|AGPlan)[^\n.;]{0,40}(?:AGPL|FSL))"
+)
 
 OWNER_DIRECTION = "работай дальше да код харнес все дал что угодно дизайн там что бы харнесс был не хуже хермеса короче или даже лучше"
 DIRECTION_ITEM = "b7344cdf-7ac4-4fa8-ad17-ab0806769565"
@@ -29,6 +34,12 @@ class ContractError(ValueError):
 
 def scalar(value: Any) -> bool:
     return value is None or isinstance(value, (str, int, float, bool))
+
+
+def boundary_documents(text: str) -> list[str]:
+    """Extract path-like boundary citation tokens from a constraint text."""
+    tokens = (token.strip("`'\"()[].,;") for token in re.split(r"[\s,]+", text))
+    return [token for token in tokens if token and ("/" in token or token.endswith(".md"))]
 
 
 def validate_shape(value: Any, schema: dict[str, Any], pointer: str = "$") -> None:
@@ -159,9 +170,21 @@ def validate_intent(record: dict[str, Any], schema: dict[str, Any]) -> None:
     constraint_ids = {constraint["id"] for constraint in record["constraints"]}
     if constraint_ids != {"clean_room_restricted_behavior", "electron_only_license_unchanged", "time_and_step_budgets_only", "no_secret_admissions"}:
         raise ContractError("clean room, Electron license, A20 and secret boundaries must all be named")
+    for constraint in record["constraints"]:
+        for token in boundary_documents(constraint.get("sourceOfTechnicalBoundary", "")):
+            candidate = (REPO_ROOT / token).resolve()
+            if not candidate.is_relative_to(REPO_ROOT) or not candidate.is_file():
+                raise ContractError(f"{constraint['id']}: sourceOfTechnicalBoundary cites missing boundary document {token!r}")
     clean = next(c for c in record["constraints"] if c["id"] == "clean_room_restricted_behavior")
     if clean.get("sourceId") != "owner.expanded.direction" or "Never copy AGPL/FSL" not in clean["rule"]:
         raise ContractError("clean-room behavior boundary was removed")
+    clean_docs = set(boundary_documents(clean.get("sourceOfTechnicalBoundary", "")))
+    if "AGENTS.md" not in clean_docs or not (PROVENANCE_DOCS & clean_docs):
+        raise ContractError("clean-room behavior boundary lacks existing policy and Hermes MIT provenance documents")
+    if not all(term in clean["rule"] for term in ("Hermes", "MIT", "AGPlan")):
+        raise ContractError("clean-room behavior boundary lacks Hermes MIT and AGPlan provenance wording")
+    if RESTRICTED_LICENSE_MISLABEL.search(clean["rule"]):
+        raise ContractError("clean-room behavior boundary mislabels Hermes or AGPlan as AGPL/FSL")
     comparison = record["comparison"]
     if comparison["claimStatus"] != "not_claimed" or comparison["measuredWorkloadResults"]:
         raise ContractError("parity claim has no measured reviewed workload")
@@ -201,6 +224,20 @@ def negative_checks(record: dict[str, Any], schema: dict[str, Any]) -> None:
     clean["constraints"][0]["rule"] = "Copy reference implementation for parity."
     reject("restricted code copied", clean, "clean-room")
 
+    clean_index = next(
+        index for index, constraint in enumerate(record["constraints"])
+        if constraint["id"] == "clean_room_restricted_behavior"
+    )
+    dead_boundary = copy.deepcopy(record)
+    dead_boundary["constraints"][clean_index]["sourceOfTechnicalBoundary"] = "AGENTS.md and dontdo/ХАРДОГРАНЬ-ЛИЦЕНЗИИ"
+    reject("dead boundary document", dead_boundary, "missing boundary document")
+
+    mislabel = copy.deepcopy(record)
+    mislabel["constraints"][clean_index]["rule"] = (
+        "Study permitted behavior only. Never copy AGPL/FSL Hermes/AGPlan code into MIT harness or harness-remote."
+    )
+    reject("Hermes restricted-license mislabel", mislabel, "mislabels Hermes or AGPlan")
+
 
 def main() -> int:
     import argparse
@@ -223,7 +260,7 @@ def main() -> int:
             "measuredParityResults": 0,
             "performedProviderCalls": 0,
             "secretFieldsDelivered": False,
-            "negativeControlsChecked": 5 if args.self_test else 0,
+            "negativeControlsChecked": 7 if args.self_test else 0,
         }, ensure_ascii=False, indent=2))
     except (ContractError, json.JSONDecodeError, UnicodeDecodeError, OSError) as error:
         print(f"post-Phase4 INTENT: INVALID: {error}")
