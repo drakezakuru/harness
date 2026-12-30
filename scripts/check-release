@@ -50,7 +50,7 @@ PY_VERSION_RE = re.compile(
     r"""^[ \t]*__version__[ \t]*=[ \t]*["']([^"']*)["'][ \t]*(?:#.*)?$""",
     re.MULTILINE,
 )
-CHANGELOG_HEADING_RE = re.compile(r"^##[ \t]+(\S+)[ \t]*$")
+CHANGELOG_HEADING_RE = re.compile(r"^##[ \t]+(\S+)[ \t]*$", re.MULTILINE)
 PENDING_RE = re.compile(
     r"(?i)(не\s+проверен\w*|не\s+собран\w*|не\s+выставлен\w*|pending"
     r"|ожидает\s+(?:проверки|тега|draft|сборки))"
