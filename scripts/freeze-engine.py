@@ -5,8 +5,10 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import os
 import platform
 import shutil
+import stat
 import subprocess
 import sys
 import tarfile
@@ -25,6 +27,171 @@ set -eu
 root=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
 exec "$root/python/bin/python3" -I -B -m sqwidix.cli "$@"
 '''
+ALIASES = ("sqwidix", "harness")
+# A POSIX sh / Python polyglot header replaces only the generated pip shebang.
+# The original Python body below it still runs and sees the invoked "$0" and "$@".
+ALIAS_HEADER = """#!/bin/sh
+''':'
+set -eu
+root=${0%/*}
+case "$0" in
+*/*) ;;
+*) root=. ;;
+esac
+[ -n "$root" ] || root=/
+root=$(CDPATH='' cd -- "$root" && pwd -P)
+exec "$root/python3" -I -B "$0" "$@"
+'''
+"""
+
+
+def _require_real_directory(path: Path) -> None:
+    try:
+        mode = path.lstat().st_mode
+    except OSError as exc:
+        raise ValueError(f"missing engine directory {path}: {exc}") from None
+    if not stat.S_ISDIR(mode):
+        raise ValueError(f"unsafe engine directory (expected a real directory): {path}")
+
+
+def _read_regular_nofollow(path: Path) -> tuple[bytes, os.stat_result]:
+    try:
+        before = path.lstat()
+    except OSError as exc:
+        raise ValueError(f"missing console script alias {path}: {exc}") from None
+    if not stat.S_ISREG(before.st_mode):
+        raise ValueError(f"unsafe console script alias (expected regular file, not symlink): {path}")
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise ValueError(f"cannot safely open console script alias {path}: {exc}") from None
+    try:
+        current = os.fstat(fd)
+        if (not stat.S_ISREG(current.st_mode)
+                or current.st_nlink != 1
+                or (current.st_dev, current.st_ino) != (before.st_dev, before.st_ino)):
+            raise ValueError(f"console script alias changed, is linked, or is unsafe: {path}")
+        chunks = []
+        while chunk := os.read(fd, 64 * 1024):
+            chunks.append(chunk)
+        return b"".join(chunks), current
+    finally:
+        os.close(fd)
+
+
+def _write_regular_nofollow(path: Path, expected: os.stat_result, data: bytes) -> None:
+    try:
+        fd = os.open(path, os.O_WRONLY | os.O_NOFOLLOW)
+    except OSError as exc:
+        raise ValueError(f"cannot safely rewrite console script alias {path}: {exc}") from None
+    try:
+        current = os.fstat(fd)
+        if (not stat.S_ISREG(current.st_mode)
+                or current.st_nlink != 1
+                or (current.st_dev, current.st_ino) != (expected.st_dev, expected.st_ino)):
+            raise ValueError(f"console script alias changed, is linked, or is unsafe: {path}")
+        os.ftruncate(fd, 0)
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError(f"short write to {path}")
+            view = view[written:]
+        os.fchmod(fd, stat.S_IMODE(expected.st_mode))
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def _generated_headers(interpreter: Path) -> tuple[str, ...]:
+    """Return pip/distlib shebang headers for this exact bundled interpreter."""
+    target = str(interpreter)
+    # distlib enquote_executable double-quotes paths containing spaces; paths
+    # without spaces (including long ones) are written raw in a shell/Python
+    # polyglot header instead of a simple shebang.
+    executable = f'"{target}"' if ' ' in target else target
+    return (
+        f"#!{target}\n",
+        "#!/bin/sh\n"
+        f"'''exec' {executable} \"$0\" \"$@\"\n"
+        "' '''\n",
+    )
+
+
+def _build_time_path_tokens(engine: Path, interpreter: Path) -> tuple[str, ...]:
+    paths = []
+    for path in (engine, engine.resolve(), interpreter, interpreter.resolve()):
+        paths.extend((str(path), path.as_posix()))
+    return tuple(dict.fromkeys(paths))
+
+
+def _validate_generated_alias_body(body: str, engine: Path, interpreter: Path, alias: Path) -> None:
+    stripped = [line.strip() for line in body.splitlines()]
+    if ("from sqwidix.cli import main" not in stripped
+            or "sys.exit(main())" not in stripped
+            or not any(line in ("if __name__ == '__main__':", 'if __name__ == "__main__":')
+                       for line in stripped)
+            or "\x00" in body):
+        raise ValueError(f"console script alias has unexpected contents: {alias}")
+    if any(token and token in body for token in _build_time_path_tokens(engine, interpreter)):
+        raise ValueError(f"console script alias contains a build-time path: {alias}")
+    # The generated pip body contains no slash at all; any slash indicates a
+    # leftover or injected path (including root-only "/").
+    if "/" in body:
+        raise ValueError(f"console script alias contains an absolute path: {alias}")
+
+
+def normalize_console_scripts(engine: Path) -> None:
+    """Replace the build-time shebang of the two generated pip aliases.
+
+    The generated ``python/bin/sqwidix`` and ``python/bin/harness`` scripts are
+    relocated with the engine, so their interpreter path cannot be absolute.
+    Each alias becomes a portable sh/Python polyglot retaining the original pip
+    Python body and mode.  Any missing, linked, foreign, or unexpected alias
+    fails closed before any file is modified.
+    """
+    engine = Path(engine)
+    if not engine.is_absolute():
+        raise ValueError(f"engine path must be absolute: {engine}")
+    _require_real_directory(engine)
+    python_dir = engine / "python"
+    _require_real_directory(python_dir)
+    bin_dir = python_dir / "bin"
+    _require_real_directory(bin_dir)
+    interpreter = bin_dir / "python3"
+    if not interpreter.is_file() or not os.access(interpreter, os.X_OK):
+        raise ValueError(f"bundled interpreter is missing or not executable: {interpreter}")
+
+    try:
+        unexpected = sorted(
+            entry.name for entry in bin_dir.iterdir()
+            if entry.name not in ALIASES and entry.name.startswith(ALIASES)
+        )
+    except OSError as exc:
+        raise ValueError(f"cannot inspect engine bin directory {bin_dir}: {exc}") from None
+    if unexpected:
+        raise ValueError(f"unexpected console script aliases in {bin_dir}: {', '.join(unexpected)}")
+
+    headers = _generated_headers(interpreter)
+    planned: list[tuple[Path, os.stat_result, bytes]] = []
+    for name in ALIASES:
+        alias = bin_dir / name
+        raw, alias_stat = _read_regular_nofollow(alias)
+        try:
+            text = raw.decode("utf-8")
+        except UnicodeDecodeError:
+            raise ValueError(f"console script alias is not UTF-8: {alias}") from None
+        body = next((text[len(header):] for header in headers if text.startswith(header)), None)
+        if body is None:
+            raise ValueError(f"console script alias has an unexpected shebang: {alias}")
+        _validate_generated_alias_body(body, engine, interpreter, alias)
+        planned.append((alias, alias_stat, (ALIAS_HEADER + body).encode("utf-8")))
+
+    for alias, alias_stat, data in planned:
+        try:
+            _write_regular_nofollow(alias, alias_stat, data)
+        except OSError as exc:
+            raise ValueError(f"cannot rewrite console script alias {alias}: {exc}") from None
 
 
 def run(*args: str | Path, cwd: Path) -> None:
@@ -80,11 +247,18 @@ def main() -> int:
                 cli.error(f"missing engine package resource: {name}")
         (staged / "sqwidix").write_text(LAUNCHER, encoding="utf-8")
         (staged / "sqwidix").chmod(0o755)
+        try:
+            normalize_console_scripts(staged)
+        except ValueError as exc:
+            cli.error(str(exc))
         (staged / "PYTHON-BUILD.txt").write_text(f"{PIN} {arch}\nsha256 {DIGESTS[arch]}\n", encoding="utf-8")
-        # Check the launcher after moving the entire interpreter tree, not at its initial build path.
+        # Check the launcher and generated aliases after moving the entire interpreter tree,
+        # not at their initial build path.
         relocated = tmp / "relocated"
         staged.rename(relocated)
         run(relocated / "sqwidix", "--help", cwd=tmp)
+        for name in ALIASES:
+            run(relocated / "python/bin" / name, "--help", cwd=tmp)
         run(relocated / "python/bin/python3", "-I", "-B", "-c",
             "import sqlite3, ssl, sqwidix.cli, harness.cli; assert sqwidix.cli is harness.cli", cwd=tmp)
         shutil.copytree(relocated, out, symlinks=True)
