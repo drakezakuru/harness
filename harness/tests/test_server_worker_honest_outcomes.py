@@ -139,6 +139,33 @@ def test_partial_stops_keep_partial_and_summary(stop_reason, partial):
     assert (result.outcome, result.summary, result.stop_reason) == ("partial", "частичный итог", stop_reason)
 
 
+@pytest.mark.parametrize("stop_reason", _FAILED_STOPS)
+@pytest.mark.parametrize("padding", [" " * 1025, " \n\t" * 400])
+def test_failed_stop_whitespace_padded_summary_beyond_limit_preserves_text(stop_reason, padding):
+    report = ServerRunReport(padding + "boom", True, stop_reason, 1, "", 1, 0, "session")
+    result = _task_result(report)
+    assert result.outcome == "failed"
+    assert result.summary == "boom"
+    assert result.summary.strip() and len(result.summary) <= 1024
+
+
+@pytest.mark.parametrize("stop_reason", _FAILED_STOPS)
+def test_failed_stop_whitespace_padded_long_text_strips_before_slicing(stop_reason):
+    report = ServerRunReport(" " * 1025 + "x" * 1500, True, stop_reason, 1, "", 1, 0, "session")
+    result = _task_result(report)
+    assert result.outcome == "failed"
+    assert result.summary == "x" * 1024
+
+
+@pytest.mark.parametrize("stop_reason", _FAILED_STOPS)
+@pytest.mark.parametrize("summary", [None, 123])
+def test_failed_stop_non_string_summary_uses_safe_mapping(stop_reason, summary):
+    report = ServerRunReport(summary, True, stop_reason, 1, "", 1, 0, "session")
+    result = _task_result(report)
+    assert result.outcome == "failed"
+    assert result.summary == _FAILED_STOP_TEXT[stop_reason]
+
+
 def test_child_crash_report_is_failed_through_worker(tmp_path, monkeypatch):
     a = make_assignment()
     queue = FakeQueue([a])

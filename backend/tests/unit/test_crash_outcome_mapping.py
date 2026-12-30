@@ -55,6 +55,18 @@ def terminal_outcome(report: ServerRunReport) -> tuple[str, str | None]:
     return helper(report)
 
 
+def validate_finish_task_args(kwargs: dict) -> tuple[str, str | None]:
+    """Проверка тех же границ, что `tasks.finish_task`: summary/reason непусты после strip."""
+    summary_text = hr.tasks._text(kwargs["summary"], hr.tasks._SUMMARY_ADAPTER)
+    assert summary_text.strip(), "finish_task rejects whitespace-only summary"
+    reason_text = None if kwargs.get("reason") is None else hr.tasks._text(kwargs["reason"])
+    if kwargs["outcome"] == "failed":
+        assert reason_text is not None and reason_text.strip(), "failed finish_task requires nonempty reason"
+    else:
+        assert reason_text is None, "non-failed finish_task rejects reason"
+    return summary_text, reason_text
+
+
 class FakeSession:
     async def scalar(self, _statement):
         return None
@@ -85,6 +97,7 @@ def publish_report(tmp_path, monkeypatch, report: ServerRunReport):
     finish_calls: list[dict] = []
 
     async def fake_finish_task(_session, task_id, **kwargs):
+        validate_finish_task_args(kwargs)
         finish_calls.append({"task_id": task_id, **kwargs})
         return SimpleNamespace()
 
@@ -137,6 +150,32 @@ def test_terminal_outcome_finish_non_partial_is_completed():
 def test_terminal_outcome_nonfatal_stops_remain_partial(stop_reason, partial):
     assert terminal_outcome(make_report(stop_reason, partial=partial, summary="частичный итог")) == (
         "partial", None)
+
+
+@pytest.mark.parametrize("stop_reason", FAILED_STOPS)
+@pytest.mark.parametrize("padding", [" " * 1025, " \n\t" * 400])
+def test_terminal_outcome_whitespace_padded_summary_beyond_limit_preserves_text(stop_reason, padding):
+    summary = padding + "boom"
+    outcome, reason = terminal_outcome(make_report(stop_reason, partial=True, summary=summary))
+    assert outcome == "failed"
+    assert reason == "boom"
+    assert reason.strip() and len(reason) <= 1024
+
+
+@pytest.mark.parametrize("stop_reason", FAILED_STOPS)
+def test_terminal_outcome_whitespace_padded_long_text_strips_before_slicing(stop_reason):
+    summary = " " * 1025 + "x" * 1500
+    outcome, reason = terminal_outcome(make_report(stop_reason, partial=True, summary=summary))
+    assert outcome == "failed"
+    assert reason == "x" * 1024
+
+
+@pytest.mark.parametrize("stop_reason", FAILED_STOPS)
+@pytest.mark.parametrize("summary", [None, 123])
+def test_terminal_outcome_non_string_summary_uses_safe_mapping(stop_reason, summary):
+    outcome, reason = terminal_outcome(make_report(stop_reason, partial=True, summary=summary))
+    assert outcome == "failed"
+    assert reason == FAILED_STOP_TEXT[stop_reason]
 
 
 # ---- фактический путь публикации `_publish` ----------------------------------------------------------------------
@@ -195,3 +234,59 @@ def test_publish_nonfatal_stops_remain_partial(tmp_path, monkeypatch, stop_reaso
 
     call = published["finish_calls"][0]
     assert (call["outcome"], call["reason"], call["summary"]) == ("partial", None, "частичный итог")
+
+
+_PUBLISH_OUTCOMES = (
+    ("finish", False, "completed"),
+    ("finish", True, "partial"),
+    ("stopped", True, "partial"),
+    ("crash", True, "failed"),
+    ("model_error", True, "failed"),
+)
+
+
+@pytest.mark.parametrize(("stop_reason", "partial", "expected_outcome"), _PUBLISH_OUTCOMES)
+@pytest.mark.parametrize("summary", ["", "   \n\t", None])
+def test_publish_whitespace_only_or_empty_summary_uses_fallback(
+        tmp_path, monkeypatch, stop_reason, partial, expected_outcome, summary):
+    report = make_report(stop_reason, partial=partial, summary=summary)
+    published = publish_report(tmp_path, monkeypatch, report)
+
+    call = published["finish_calls"][0]
+    assert call["outcome"] == expected_outcome
+    assert call["summary"] == "Результат без текста."
+    assert call["summary"].strip()
+    if expected_outcome == "failed":
+        assert call["reason"] == FAILED_STOP_TEXT[stop_reason]
+    else:
+        assert call["reason"] is None
+
+
+@pytest.mark.parametrize(("stop_reason", "partial", "expected_outcome"), _PUBLISH_OUTCOMES)
+def test_publish_whitespace_padded_summary_beyond_limit_preserves_text(
+        tmp_path, monkeypatch, stop_reason, partial, expected_outcome):
+    report = make_report(stop_reason, partial=partial, summary=" " * 16005 + "boom")
+    published = publish_report(tmp_path, monkeypatch, report)
+
+    call = published["finish_calls"][0]
+    assert call["outcome"] == expected_outcome
+    assert call["summary"] == "boom"
+    assert call["summary"].strip() and len(call["summary"]) <= 16000
+    if expected_outcome == "failed":
+        assert call["reason"] == "boom"
+    else:
+        assert call["reason"] is None
+
+
+@pytest.mark.parametrize("stop_reason", FAILED_STOPS)
+@pytest.mark.parametrize("padding", [" " * 1025, " \n\t" * 400])
+def test_publish_whitespace_padded_failure_summary_yields_nonempty_bounded_reason(
+        tmp_path, monkeypatch, stop_reason, padding):
+    report = make_report(stop_reason, partial=True, summary=padding + "boom")
+    published = publish_report(tmp_path, monkeypatch, report)
+
+    call = published["finish_calls"][0]
+    assert call["outcome"] == "failed"
+    assert call["reason"] == "boom"
+    assert call["summary"] == "boom"
+    assert call["reason"].strip() and len(call["reason"]) <= 1024
