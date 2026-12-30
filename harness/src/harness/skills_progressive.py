@@ -34,6 +34,7 @@ from .instructions import (
 )
 from .plugin_discovery import allowed, sidecar, skill_manifest, skill_records
 from .plugins_store import enabled, load_patterns
+from .port import ToolError
 
 LOGGER = logging.getLogger(__name__)
 
@@ -120,7 +121,8 @@ class SkillsProgressiveIndex:
                     continue
                 try:
                     raw, digest, _ = safe_open_read_bytes(root, rel_file, max_bytes=_HEAD_BYTES)
-                except OSError:
+                except (OSError, ToolError) as exc:
+                    LOGGER.debug("skill %r skipped at %s: %s", name, skill_file, exc)
                     continue
                 if not allowed(skill_manifest(root, skill_file.parent, digest, records), patterns):
                     continue
