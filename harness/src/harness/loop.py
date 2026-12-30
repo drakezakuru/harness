@@ -243,13 +243,16 @@ NON_EVIDENCE_ACTIONS = frozenset({
     "finish", "ask_user", "plan_write", "plan_split", "plan_run", "todo_write", "todo_read",
     "stage_start", "stage_finish", "jev_ask", "switch_llm",
 })
-# Actions with a possible workspace or external side effect. Only these can
-# truthfully promote a cancellation effect to applied/unknown; read-only and
-# protocol-only actions keep the default "none".
-COMMITTING_ACTIONS = frozenset({
-    "write", "edit", "str_replace", "delete", "plan_write", "plan_split", "plan_run",
-    "mcp_call", "spawn", "browser_click", "browser_type", "browser_open",
+# Workspace mutations with an observable commit point: only a successful
+# publication proves `applied`; failure after possible mutation is `unknown`.
+FILE_MUTATION_ACTIONS = frozenset({"write", "edit", "str_replace", "delete"})
+# External side-effect capable tools without a local commit proof: a success
+# under interrupt is `unknown`, never fabricated `applied`.
+UNPROVEN_SIDE_EFFECT_ACTIONS = frozenset({
+    "mcp_call", "spawn", "browser_click", "browser_type",
 })
+# Dispatch boundaries that are uninterruptible for their whole synchronous call.
+NON_INTERRUPTIBLE_TOOL_ACTIONS = frozenset({"spawn", "mcp_call"})
 MAX_GOAL_EVIDENCE_ITEMS = 200
 # W045-06: факты для summary card — успешные записи и проверки после них (последние N, метки redacted).
 CARD_WRITE_ACTIONS = MUTATING_ACTIONS | {"delete"}
@@ -2824,6 +2827,9 @@ class AgentLoop:
                 return self._done_step(subject, label, "запрещено политикой",
                                        f"{redact(str(ask))}. Действие не выполнено: выбери другое.")
             if ask is not None and not self._confirm(action, label, ask):
+                cancel = s.cancel
+                if cancel is not None and cancel.is_interrupt and not cancel.is_deferred:
+                    return self._aborted_step_result(subject, label, cancel)
                 return self._approval_block(subject, label, ask, secret_reason(action, s.workspace))
             decision = self.gate.evaluate(self.goal, action, self.step, self.recent, danger_reason(action, s.workspace))
             if not decision.allowed:
@@ -3143,6 +3149,9 @@ class AgentLoop:
         # was already armed by the pending phase when a permission prompt was needed.
         self._notify_action("start", action, label)
         if self._stop_requested():
+            cancel = s.cancel
+            if cancel is not None and cancel.is_interrupt and not cancel.is_deferred:
+                return self._aborted_step_result(action, label, cancel)
             return self._stopped()
         before_digest = self._workspace_file_digest(action)
         timed_out: ToolTimeoutError | None = None
@@ -3171,8 +3180,10 @@ class AgentLoop:
             except (OSError, ValueError, ToolError):
                 pass  # advisory claims do not deny file operations
         cancel_token = s.cancel
-        boundary_id = (cancel_token.begin_boundary(action.type, self.step, interruptible=False)
-                       if cancel_token is not None else None)
+        boundary_interruptible = action.type not in NON_INTERRUPTIBLE_TOOL_ACTIONS
+        boundary_id = (cancel_token.begin_boundary(
+            action.type, self.step, interruptible=boundary_interruptible)
+            if cancel_token is not None else None)
         tool_failed = False
         pre_mutation_unchanged = False
         try:
@@ -3202,7 +3213,9 @@ class AgentLoop:
                 s.session.append_step({"agent": self.agent_id, "step": self.step,
                                        "tool": "read", "ok": True, "chars": len(result), "hashline": True})
             elif action.type == "edit":
-                result = self._execute_edit(action, on_published=mark_intent_mutation)
+                result = self._execute_edit(
+                    action, on_published=mark_intent_mutation,
+                    cancel_token=cancel_token, boundary_id=boundary_id)
                 mark_intent_mutation()
             elif action.type == "write" and (journal := self._write_journal) is not None and self._local_port is not None:
                 rel = self._local_port.write_path(str(action.params["path"]))
@@ -3216,10 +3229,18 @@ class AgentLoop:
                 def checkpoint(phase: str, seq: int) -> None:
                     self._write_seq = seq
                     self._last_checkpoint_reason = "write" if phase == "after_write" else phase
+                    if phase == "after_write" and cancel_token is not None:
+                        # Publication already committed: the safe point is interruptible again.
+                        cancel_token.set_boundary_interruptible(boundary_id, True)
                     if self.is_root:
                         self._checkpoint()
-                    if phase == "before_write" and self._stop_requested():
-                        raise ToolError("write cancelled before publication")
+                    if phase == "before_write":
+                        if self._stop_requested():
+                            raise ToolError("write cancelled before publication")
+                        # Pre-publication safe point passed: the atomic publication
+                        # body that follows is uninterruptible.
+                        if cancel_token is not None:
+                            cancel_token.set_boundary_interruptible(boundary_id, False)
 
                 @contextmanager
                 def tracked_write_transaction(*args):
@@ -3245,7 +3266,13 @@ class AgentLoop:
                 if action.type == "write" and self._autocommit is not None and self._local_port is not None:
                     plain_write_rel = self._local_port.write_path(str(action.params["path"]))
                     self._autocommit.before_write(plain_write_rel)
-                result = self._call_tool(lambda: call(self.port, action), action)
+                if action.type in FILE_MUTATION_ACTIONS:
+                    # Only the synchronous mutating port call is uninterruptible;
+                    # pre-checks and post-return handling stay interruptible.
+                    result = self._call_uninterruptible(
+                        lambda: call(self.port, action), action, cancel_token, boundary_id)
+                else:
+                    result = self._call_tool(lambda: call(self.port, action), action)
                 if action.type in {"write", "edit", "delete"}:
                     mark_intent_mutation()
                 if plain_write_rel is not None:
@@ -3295,17 +3322,15 @@ class AgentLoop:
             if cancel_token is not None:
                 cancel_token.end_boundary(boundary_id)
         interrupt_now = bool(cancel_token is not None and cancel_token.is_interrupt)
-        if interrupt_now and action.type in COMMITTING_ACTIONS:
-            if timed_out is not None:
-                # The abandoned call may still finish later: outcome is unobserved.
-                cancel_token.set_effect("unknown", promote=True)  # type: ignore[union-attr]
-            elif tool_failed:
-                if not pre_mutation_unchanged:
-                    cancel_token.set_effect("unknown", promote=True)  # type: ignore[union-attr]
-            else:
-                cancel_token.set_effect("applied", promote=True)  # type: ignore[union-attr]
+        if interrupt_now:
+            observed = self._observed_effect(
+                action.type, timed_out=timed_out is not None,
+                tool_failed=tool_failed, pre_mutation_unchanged=pre_mutation_unchanged,
+                mcp_invoked=mcp_invoked)
+            if observed is not None:
+                cancel_token.set_effect(observed, promote=True)  # type: ignore[union-attr]
         if interrupt_now and not cancel_token.is_deferred:  # type: ignore[union-attr]
-            return self._aborted_step_result(action, label, cancel_token, tool_failed=tool_failed)  # type: ignore[arg-type]
+            return self._aborted_step_result(action, label, cancel_token)  # type: ignore[arg-type]
         if timed_out is None:
             self._tool_timeouts = 0  # инструмент ответил в срок — серия таймаутов прервана
         elif self._tool_timeouts >= self._max_tool_timeouts():
@@ -3334,6 +3359,37 @@ class AgentLoop:
             return invoke()
         return self._tools.call(invoke, action=action.type, timeout_s=timeout_s, meta={"step": self.step})
 
+    def _call_uninterruptible(self, invoke: Callable[[], str], action: Action,
+                              cancel_token: CancelToken | None, boundary_id: int | None) -> str:
+        """Mark only the actual mutating port call uninterruptible, restoring after return."""
+        if cancel_token is not None and boundary_id is not None:
+            cancel_token.set_boundary_interruptible(boundary_id, False)
+        try:
+            return self._call_tool(invoke, action)
+        finally:
+            if cancel_token is not None and boundary_id is not None:
+                cancel_token.set_boundary_interruptible(boundary_id, True)
+
+    def _observed_effect(self, action_type: str, *, timed_out: bool, tool_failed: bool,
+                         pre_mutation_unchanged: bool, mcp_invoked: bool) -> str | None:
+        """Truthful effect evidence for an action interrupted/deferred at its boundary."""
+        if action_type in FILE_MUTATION_ACTIONS:
+            if timed_out:
+                return "unknown"
+            if tool_failed:
+                return "none" if pre_mutation_unchanged else "unknown"
+            return "applied"
+        if action_type == "mcp_call":
+            if timed_out:
+                return "unknown"
+            if tool_failed:
+                return "none" if pre_mutation_unchanged else "unknown"
+            # No mutation metadata for MCP: a success under interrupt is not proof of applied.
+            return "unknown" if mcp_invoked else None
+        if action_type in UNPROVEN_SIDE_EFFECT_ACTIONS:
+            return "unknown"
+        return None
+
     def _max_tool_timeouts(self) -> int:
         return int(getattr(getattr(self.s.cfg, "tools", None), "max_consecutive_timeouts", DEFAULT_MAX_CONSECUTIVE_TIMEOUTS))
 
@@ -3359,6 +3415,8 @@ class AgentLoop:
         action: Action,
         *,
         on_published: Callable[[], None] | None = None,
+        cancel_token: CancelToken | None = None,
+        boundary_id: int | None = None,
     ) -> str:
         """Read the file, apply blocks, then publish through the same journaled atomic write."""
         s = self.s
@@ -3370,7 +3428,8 @@ class AgentLoop:
             # Server (or a custom port): the adapter owns read/apply/write; the failure streak
             # lives here so the write fallback still works.
             try:
-                result = self._call_tool(lambda: call(self.port, action), action)
+                result = self._call_uninterruptible(
+                    lambda: call(self.port, action), action, cancel_token, boundary_id)
             except ToolError as exc:
                 if not str(exc).startswith("edit:"):
                     raise
@@ -3421,10 +3480,15 @@ class AgentLoop:
             def checkpoint(phase: str, seq: int) -> None:
                 self._write_seq = seq
                 self._last_checkpoint_reason = "write" if phase == "after_write" else phase
+                if phase == "after_write" and cancel_token is not None:
+                    cancel_token.set_boundary_interruptible(boundary_id, True)
                 if self.is_root:
                     self._checkpoint()
-                if phase == "before_write" and self._stop_requested():
-                    raise ToolError("write cancelled before publication")
+                if phase == "before_write":
+                    if self._stop_requested():
+                        raise ToolError("write cancelled before publication")
+                    if cancel_token is not None:
+                        cancel_token.set_boundary_interruptible(boundary_id, False)
 
             @contextmanager
             def tracked_edit_transaction(*args):
@@ -3438,7 +3502,13 @@ class AgentLoop:
                 check_expected=True, expected=digest,
             )
         else:
-            result = local.write_checked(rel, new_text, digest)
+            if cancel_token is not None and boundary_id is not None:
+                cancel_token.set_boundary_interruptible(boundary_id, False)
+            try:
+                result = local.write_checked(rel, new_text, digest)
+            finally:
+                if cancel_token is not None and boundary_id is not None:
+                    cancel_token.set_boundary_interruptible(boundary_id, True)
         if on_published is not None:
             on_published()
         self._edit_failures = 0
@@ -3618,6 +3688,9 @@ class AgentLoop:
         return False
 
     def _approval_block(self, action: Action, label: str, ask: str, secret: str | None) -> Report | None:
+        cancel = self.s.cancel
+        if cancel is not None and cancel.is_interrupt and not cancel.is_deferred:
+            return self._aborted_step_result(action, label, cancel)
         book = getattr(self.s, "saved_approvals", None)
         rejected = book is not None and book.rejected
         if self.s.non_interactive:
@@ -3795,11 +3868,25 @@ class AgentLoop:
         except Exception:  # noqa: BLE001 — протокол не должен ронять исполнение
             pass
 
-    def _note_committed_effect(self, action_type: str) -> None:
-        """Record an observable committed side effect on the active interrupt token."""
+    def _note_interrupted_effect(self, effect: str) -> None:
+        """Record observed effect evidence on the active interrupt token."""
         cancel = self.s.cancel
-        if cancel is not None and cancel.is_interrupt and action_type in COMMITTING_ACTIONS:
+        if cancel is not None and cancel.is_interrupt:
+            cancel.set_effect(effect, promote=True)  # type: ignore[arg-type]
+
+    def _note_committed_effect(self, action_type: str) -> None:
+        """Narrow effect truth for plan_* handlers without a tool dispatch boundary.
+
+        plan_write/plan_split success proves the artifact/zones write; plan_run
+        merge proof is not local, so it stays unknown under interrupt.
+        """
+        cancel = self.s.cancel
+        if cancel is None or not cancel.is_interrupt:
+            return
+        if action_type in ("plan_write", "plan_split"):
             cancel.set_effect("applied", promote=True)
+        elif action_type == "plan_run":
+            cancel.set_effect("unknown", promote=True)
 
     def _aborted_step_result(self, action: Action, label: str, cancel: CancelToken, *,
                              tool_failed: bool = False) -> Report:
@@ -3901,6 +3988,7 @@ class AgentLoop:
         try:
             artifact = self._save_plan(dict(action.params))
         except (PlanModeError, OSError) as exc:
+            self._note_interrupted_effect("unknown")
             return self._done_step(action, label, "ошибка", f"Ошибка plan_write: {exc}")
         self._note_committed_effect("plan_write")
         written = PLAN_WRITTEN_TEXT.format(path=artifact.path, plan_id=artifact.plan_id)
@@ -4050,6 +4138,7 @@ class AgentLoop:
                 zone_map_text=zone_map_text, run_id=params.get("run_id"),
             )
         except (ZoneIntegrationError, ValueError, OSError) as exc:
+            self._note_interrupted_effect("unknown")
             return self._done_step(action, label, "ошибка", f"Ошибка plan_split: {redact(str(exc))}")
         self._note_committed_effect("plan_split")
         if self._acceptance is None:
@@ -4080,6 +4169,7 @@ class AgentLoop:
                 run_id=action.params.get("run_id"), observer=self._plan_event,
             )
         except (ZoneIntegrationError, ValueError, OSError) as exc:
+            self._note_interrupted_effect("unknown")
             return self._done_step(action, label, "ошибка", f"Ошибка plan_run: {redact(str(exc))}")
         self._note_committed_effect("plan_run")
         self._record_zone_acceptance(result)
