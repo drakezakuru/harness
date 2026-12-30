@@ -767,3 +767,204 @@ def test_rewind_history_append_preserves_missing_empty_and_lf_terminated(
     assert json.loads(lines[-2].decode("utf-8"))["write_seq"] == next_seq
     assert [row["write_seq"] for row in read_rewind_history(base / SID)] == expected_existing + [next_seq]
     assert stat.S_IMODE(os.lstat(history).st_mode) == 0o600
+
+
+def _checkpoint_state(seq: int) -> dict[str, object]:
+    return {
+        "role": "root",
+        "goal": "rewind durability",
+        "step": seq,
+        "protocol_errors": 0,
+        "messages": [
+            {"role": "system", "content": "system"},
+            {"role": "user", "content": f"goal {seq}"},
+        ],
+        "write_seq": seq,
+        "last_checkpoint_reason": "before_write",
+    }
+
+
+def _record_fsync_calls(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, int | bool]]:
+    """Spy on os.fsync, recording directory/regular-file identity and call order."""
+    calls: list[dict[str, int | bool]] = []
+    real_fsync = os.fsync
+
+    def spy(fd: int) -> None:
+        info = os.fstat(fd)
+        calls.append({
+            "order": len(calls),
+            "is_dir": stat.S_ISDIR(info.st_mode),
+            "is_regular": stat.S_ISREG(info.st_mode),
+            "st_dev": info.st_dev,
+            "st_ino": info.st_ino,
+        })
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", spy)
+    return calls
+
+
+def test_new_rewind_history_creation_fsyncs_file_then_session_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "sessions"
+    session = Session(base, SID).create()
+    session_dir = base / SID
+    history = session_dir / CHECKPOINT_HISTORY
+    assert not history.exists() and not history.is_symlink()
+    session_dir_stat = os.lstat(session_dir)
+    calls = _record_fsync_calls(monkeypatch)
+
+    session.write_checkpoint(_checkpoint_state(1))  # type: ignore[arg-type]
+
+    assert history.exists() and not history.is_symlink()
+    assert stat.S_IMODE(os.lstat(history).st_mode) == 0o600
+    history_ino = os.lstat(history).st_ino
+    history_calls = [call for call in calls if call["st_ino"] == history_ino]
+    assert len(history_calls) == 1
+    history_call = history_calls[0]
+    assert history_call["is_regular"] is True and history_call["is_dir"] is False
+    history_order = int(history_call["order"])
+    assert history_order + 1 < len(calls), "new checkpoints.jsonl requires a dir fsync after its file fsync"
+    dir_call = calls[history_order + 1]
+    assert dir_call["is_dir"] is True and dir_call["is_regular"] is False
+    assert dir_call["st_ino"] == session_dir_stat.st_ino
+    assert dir_call["st_dev"] == session_dir_stat.st_dev
+    assert int(dir_call["order"]) == history_order + 1
+
+
+def test_existing_rewind_history_append_fsyncs_file_only_and_preserves_mode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "sessions"
+    session = Session(base, SID).create()
+    session_dir = base / SID
+    history = session_dir / CHECKPOINT_HISTORY
+    _write_before_write(session, 1)
+    original = history.read_bytes()
+    assert original.endswith(b"\n")
+    os.chmod(history, 0o644)
+    history_ino = os.lstat(history).st_ino
+    session_dir_ino = os.lstat(session_dir).st_ino
+    calls = _record_fsync_calls(monkeypatch)
+
+    session.write_checkpoint(_checkpoint_state(2))  # type: ignore[arg-type]
+
+    raw = history.read_bytes()
+    assert raw.startswith(original)
+    assert raw.endswith(b"\n")
+    assert raw.count(b"\n") == 2
+    assert json.loads(raw.splitlines()[-1].decode("utf-8"))["write_seq"] == 2
+    assert [row["write_seq"] for row in read_rewind_history(session_dir)] == [1, 2]
+    assert stat.S_IMODE(os.lstat(history).st_mode) == 0o600
+    assert os.lstat(history).st_ino == history_ino
+    history_calls = [call for call in calls if call["st_ino"] == history_ino]
+    assert len(history_calls) == 1
+    history_call = history_calls[0]
+    assert history_call["is_regular"] is True and history_call["is_dir"] is False
+    history_order = int(history_call["order"])
+    assert [call for call in calls[history_order + 1:]
+            if call["is_dir"] and call["st_ino"] == session_dir_ino] == []
+
+    # Dedup is unchanged: repeating the same write_seq adds neither bytes nor a history fsync.
+    calls.clear()
+    session.write_checkpoint(_checkpoint_state(2))  # type: ignore[arg-type]
+    assert history.read_bytes() == raw
+    assert [call for call in calls if call["st_ino"] == history_ino] == []
+
+
+def test_torn_tail_rewind_history_append_fsyncs_file_only_and_keeps_lf_recovery(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    base = tmp_path / "sessions"
+    session = Session(base, SID).create()
+    session_dir = base / SID
+    history = session_dir / CHECKPOINT_HISTORY
+    _write_before_write(session, 1)
+    first_row = history.read_bytes()
+    torn = b'{"kind":"rewind_point","write_seq":2'
+    with history.open("ab") as fh:
+        fh.write(torn)
+    prior = first_row + torn
+    assert history.read_bytes() == prior
+    history_ino = os.lstat(history).st_ino
+    session_dir_ino = os.lstat(session_dir).st_ino
+    calls = _record_fsync_calls(monkeypatch)
+
+    reopened = Session(base, SID)
+    _write_before_write(reopened, 2)
+
+    raw = history.read_bytes()
+    assert raw.startswith(prior + b"\n")
+    assert raw.endswith(b"\n")
+    lines = raw.split(b"\n")
+    assert lines[-1] == b"" and len(lines) == 4
+    assert lines[1] == torn
+    with pytest.raises(ValueError):
+        json.loads(lines[1].decode("utf-8"))
+    assert json.loads(lines[2].decode("utf-8"))["write_seq"] == 2
+    assert [row["write_seq"] for row in read_rewind_history(session_dir)] == [1, 2]
+    assert stat.S_IMODE(os.lstat(history).st_mode) == 0o600
+    assert os.lstat(history).st_ino == history_ino
+    history_calls = [call for call in calls if call["st_ino"] == history_ino]
+    assert len(history_calls) == 1
+    history_call = history_calls[0]
+    assert history_call["is_regular"] is True and history_call["is_dir"] is False
+    history_order = int(history_call["order"])
+    assert [call for call in calls[history_order + 1:]
+            if call["is_dir"] and call["st_ino"] == session_dir_ino] == []
+
+    # Dedup is unchanged: repeating the same point adds neither bytes nor a history fsync.
+    calls.clear()
+    _write_before_write(reopened, 2)
+    assert history.read_bytes() == raw
+    assert [call for call in calls if call["st_ino"] == history_ino] == []
+
+
+@pytest.mark.parametrize("unsafe_kind", ["symlink", "directory", "hardlink"])
+def test_write_checkpoint_tolerates_rewind_history_tool_error_and_keeps_primary_checkpoint(
+    tmp_path: Path, unsafe_kind: str
+) -> None:
+    base = tmp_path / "sessions"
+    session = Session(base, SID).create()
+    session_dir = base / SID
+    history = session_dir / CHECKPOINT_HISTORY
+    assert not history.exists() and not history.is_symlink()
+    outside = tmp_path / "outside-checkpoints.jsonl"
+    sentinel = b'{"kind": "rewind_point", "write_seq": 99, "marker": "OUTSIDE_SENTINEL"}\n'
+    outside.write_bytes(sentinel)
+    os.chmod(outside, 0o644)
+    if unsafe_kind == "symlink":
+        history.symlink_to(outside)
+    elif unsafe_kind == "hardlink":
+        os.link(outside, history)
+    else:
+        history.mkdir(mode=0o700)
+    state = _checkpoint_state(1)
+
+    session.write_checkpoint(state)  # type: ignore[arg-type]
+
+    checkpoint = json.loads((session_dir / "checkpoint.json").read_text(encoding="utf-8"))
+    assert checkpoint["version"] == 3 and checkpoint["write_seq"] == 1
+    assert checkpoint["messages"] == state["messages"]
+    assert session.read_checkpoint()["write_seq"] == 1
+    # The failed additive history write never reaches the outside sentinel or changes its mode.
+    assert outside.read_bytes() == sentinel
+    assert stat.S_IMODE(os.lstat(outside).st_mode) == 0o644
+    if unsafe_kind == "symlink":
+        assert history.is_symlink() and os.readlink(history) == str(outside)
+    elif unsafe_kind == "hardlink":
+        assert os.lstat(history).st_ino == os.lstat(outside).st_ino
+        assert os.lstat(history).st_nlink == 2
+    else:
+        assert history.is_dir() and not history.is_symlink() and list(history.iterdir()) == []
+
+    # A failed append must not mark the write_seq as remembered: once the unsafe path is
+    # removed, the same checkpoint's rewind row is appended and mode stays 0600.
+    if unsafe_kind == "directory":
+        history.rmdir()
+    else:
+        history.unlink()
+    session.write_checkpoint(state)  # type: ignore[arg-type]
+    assert [row["write_seq"] for row in read_rewind_history(session_dir)] == [1]
+    assert stat.S_IMODE(os.lstat(history).st_mode) == 0o600
