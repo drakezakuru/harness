@@ -35,15 +35,22 @@ and default `run_task` journal), plus local fakes/tmp_path only:
   no local commit proof; legacy manual `_in_uninterruptible` behavior stays
   covered by `test_stop_interrupt.py`;
 - unproven `mcp_call` success under interrupt is `unknown` (never fabricated
-  `applied`); `plan_write` under interrupt is `applied` only with the real
-  written plan artifact (`plan/plan-1.md`). Residual candidate `plan_*` truth:
-  `plan_split` is `applied` only when the real zone artifacts (`zones.json`,
-  `PLAN.md`, `BRIEF.md`) exist; `plan_run` success stays `unknown` because the
-  merge proof is not local. Candid writer limitation pinned here: `plan_*`
-  handlers run outside the tool dispatch boundary, so an interrupt requested
-  at/inside them does not emit `stop.deferred` or `step.aborted`; the committed
-  operation still completes, and the loop stops at the next safe point with
-  the truthful effect;
+  `applied`); `plan_write`/`plan_split`/`plan_run` run inside real `CancelToken`
+  boundaries (r29d `_plan_dispatch`): a sidecar stop(interrupt) during the
+  active boundary emits `stop.deferred` with the plan tool name and effect
+  `unknown` (never `none`), the committed handler completes, and the terminal
+  report is `stopped partial:true aborted:false` with truthful effect
+  (`plan_write` applied only with the real `plan/plan-1.md` artifact;
+  `plan_split` applied only with real zone artifacts `zones.json`/`PLAN.md`/
+  `BRIEF.md`; `plan_run` success stays `unknown` because the merge proof is not
+  local). Direct interrupt inside a plan gate/handler finishes the completed
+  step and stops `aborted:false` with truthful effect, never false
+  `finish partial:false` success and never `aborted:true` plus a completed
+  row; pre-handler interrupt aborts `step.aborted none` with no artifact.
+  Candid writer limitation pinned here: the plan-phase `finish` action that
+  saves the plan artifact and waits at the plan gate is not wrapped in a
+  boundary, so a sidecar stop(interrupt) during that gate emits `stopping`
+  rather than `stop.deferred` (effect truth/reporting still holds);
 - graceful stop semantics unchanged (`aborted:false`, `effect:"none"`, running
   tool finishes, no `stop.deferred`/`step.aborted`).
 All sidecar frames are canonical-validated via `cycle_protocol.validate_event`;
@@ -710,11 +717,59 @@ def test_direct_run_task_mcp_call_success_under_interrupt_is_unknown(tmp_path: P
     _assert_no_completed_action_row(rows, "mcp_call")
 
 
-def test_direct_run_task_plan_write_under_interrupt_is_applied_with_real_artifact(
+def test_direct_run_task_plan_write_pre_handler_interrupt_is_none_without_artifact(
     tmp_path: Path,
 ) -> None:
-    """plan_write applies only after the real artifact exists; the plan_split/plan_run
-    residuals are exercised by their dedicated tests below.
+    cfg = _config(tmp_path, "plan-pre")
+    ws = Path(cfg.workspace.root)
+    session_id = "s-plan-pre"
+    cancel = CancelToken()
+
+    def _action_observer(event: dict[str, Any]) -> None:
+        if event.get("action") == "plan_write" and event.get("phase") == "start":
+            cancel.request("interrupt", reason="interrupt")
+
+    gate_calls: list[dict[str, Any]] = []
+
+    def _plan_gate(payload: dict[str, Any]) -> dict[str, Any]:
+        gate_calls.append(payload)
+        return {"decision": "revise", "note": "tighten"}
+
+    rep = run_task(
+        cfg,
+        Deps(
+            model=_ReplyModel(_PLAN_ACTION),
+            approval_mode="ultra",
+            cancel=cancel,
+            phase="plan",
+            plan_gate=_plan_gate,
+            action_observer=_action_observer,
+        ),
+        "plan write pre-handler interrupt",
+        session_id,
+    )
+
+    assert gate_calls == []
+    plan_files = sorted((Path(cfg.session.dir) / session_id / "plan").glob("plan-*.md"))
+    assert plan_files == [], "pre-handler abort must not fabricate a plan artifact"
+    assert rep.stop_reason == "stopped"
+    assert rep.partial is True
+    assert rep.aborted is True
+    assert rep.abort_effect == "none"
+    assert rep.aborted_step == 1
+    rows = _session_rows(cfg, session_id)
+    _assert_session_step_aborted(rows, step=1, action="plan_write", effect="none")
+    _assert_no_completed_action_row(rows, "plan_write")
+    assert not any(row.get("kind") == "plan.ready" for row in rows)
+    assert cancel.active_boundary() is None
+    assert not (ws / "out.txt").exists()
+
+
+def test_direct_run_task_plan_write_interrupt_inside_gate_is_applied_with_real_artifact(
+    tmp_path: Path,
+) -> None:
+    """plan_write applies only after the real artifact exists; interrupt inside the
+    active plan gate finishes the committed step and stops without false success.
     """
     cfg = _config(tmp_path, "plan-applied")
     ws = Path(cfg.workspace.root)
@@ -724,13 +779,12 @@ def test_direct_run_task_plan_write_under_interrupt_is_applied_with_real_artifac
 
     def _action_observer(event: dict[str, Any]) -> None:
         action_events.append(event)
-        if event.get("action") == "plan_write" and event.get("phase") == "start":
-            cancel.request("interrupt", reason="interrupt")
 
     gate_calls: list[dict[str, Any]] = []
 
     def _plan_gate(payload: dict[str, Any]) -> dict[str, Any]:
         gate_calls.append(payload)
+        cancel.request("interrupt", reason="interrupt")
         return {"decision": "revise", "note": "tighten"}
 
     rep = run_task(
@@ -754,13 +808,57 @@ def test_direct_run_task_plan_write_under_interrupt_is_applied_with_real_artifac
     assert len(gate_calls) == 1
     assert rep.stop_reason == "stopped"
     assert rep.partial is True
-    assert rep.aborted is True
+    assert rep.aborted is False
     assert rep.abort_effect == "applied"
-    assert rep.aborted_step == 1
+    assert rep.aborted_step is None
     rows = _session_rows(cfg, session_id)
     assert any(row.get("kind") == "plan.ready" for row in rows)
+    assert any(row.get("action") == "plan_write" and row.get("note") == "plan revise" for row in rows)
     assert not any(row.get("kind") == "step_aborted" for row in rows)
+    assert not any(event.get("phase") == "aborted" for event in action_events)
+    assert cancel.active_boundary() is None
+    assert cancel.is_deferred is False
     assert not (ws / "out.txt").exists()
+
+
+def test_plan_write_approve_gate_interrupt_is_not_false_finish_success(
+    tmp_path: Path,
+) -> None:
+    cfg = _config(tmp_path, "plan-approve")
+    session_id = "s-plan-approve"
+    cancel = CancelToken()
+
+    def _plan_gate(_payload: dict[str, Any]) -> dict[str, Any]:
+        cancel.request("interrupt", reason="interrupt")
+        return {"decision": "approve", "note": ""}
+
+    rep = run_task(
+        cfg,
+        Deps(
+            model=_ReplyModel(_PLAN_ACTION),
+            approval_mode="ultra",
+            cancel=cancel,
+            phase="plan",
+            plan_gate=_plan_gate,
+        ),
+        "plan approve gate interrupt",
+        session_id,
+    )
+
+    plan_files = sorted((Path(cfg.session.dir) / session_id / "plan").glob("plan-*.md"))
+    assert len(plan_files) == 1
+    assert plan_files[0].read_text(encoding="utf-8").strip()
+    assert rep.stop_reason == "stopped"
+    assert rep.partial is True
+    assert rep.aborted is False
+    assert rep.abort_effect == "applied"
+    assert rep.aborted_step is None
+    assert not (rep.stop_reason == "finish" and rep.partial is False)
+    rows = _session_rows(cfg, session_id)
+    assert any(row.get("kind") == "plan.ready" for row in rows)
+    assert any(row.get("action") == "plan_write" and row.get("note") == "plan approved" for row in rows)
+    assert not any(row.get("kind") == "step_aborted" for row in rows)
+    assert cancel.active_boundary() is None
 
 
 def _git_repo(path: Path) -> Path:
@@ -779,13 +877,10 @@ def _git_repo(path: Path) -> Path:
 
 def test_direct_run_task_plan_split_under_interrupt_is_applied_only_with_real_zones(
     tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Residual plan_* truth: plan_split applies only when real zone artifacts exist.
-
-    Candid writer limitation: plan_split/plan_run execute outside the tool
-    dispatch boundary, so an interrupt requested at the action start is not
-    deferred and does not emit step.aborted; the committed operation completes
-    and the loop stops at the next safe point with the truthful effect.
+    """plan_split runs in a real CancelToken boundary; interrupt during the split
+    finishes the committed step and applies only when real zone artifacts exist.
     """
     repo = _git_repo(tmp_path / "ws-plan-split")
     session_dir = tmp_path / "sess-plan-split"
@@ -795,25 +890,31 @@ def test_direct_run_task_plan_split_under_interrupt_is_applied_only_with_real_zo
         "plan_split": {"enabled": True},
     })
     cancel = CancelToken()
-    action_events: list[dict[str, Any]] = []
+    original_split = loop_module.split_plan_zones
+    observed: dict[str, Any] = {}
 
-    def _action_observer(event: dict[str, Any]) -> None:
-        action_events.append(event)
-        if event.get("action") == "plan_split" and event.get("phase") == "start":
-            cancel.request("interrupt", reason="interrupt")
+    def _wrapped_split(*args: Any, **kwargs: Any) -> Any:
+        observed["active_boundary"] = cancel.active_boundary()
+        cancel.request("interrupt", reason="interrupt")
+        return original_split(*args, **kwargs)
 
+    monkeypatch.setattr(loop_module, "split_plan_zones", _wrapped_split)
     rep = run_task(
         cfg,
         Deps(
             model=_ReplyModel([_PLAN_SPLIT_ACTION, '{"action": "finish", "params": {"summary": "done"}}']),
             approval_mode="ultra",
             cancel=cancel,
-            action_observer=_action_observer,
         ),
         "split plan under interrupt",
         "s-plan-split",
     )
+    monkeypatch.undo()
 
+    active = observed.get("active_boundary")
+    assert active is not None
+    assert active.tool == "plan_split"
+    assert active.interruptible is False
     run_dirs = sorted((session_dir / "s-plan-split" / "zones").iterdir())
     assert len(run_dirs) == 1
     run_dir = run_dirs[0]
@@ -826,28 +927,23 @@ def test_direct_run_task_plan_split_under_interrupt_is_applied_only_with_real_zo
 
     assert rep.stop_reason == "stopped"
     assert rep.partial is True
-    assert rep.aborted is True
+    assert rep.aborted is False
     assert rep.abort_effect == "applied"
-    assert rep.aborted_step == 1
+    assert rep.aborted_step is None
     rows = _session_rows(cfg, "s-plan-split")
     assert any(row.get("action") == "plan_split" and row.get("note") == "ok" for row in rows)
     assert not any(row.get("kind") == "step_aborted" for row in rows)
-    assert [event.get("phase") for event in action_events if event.get("action") == "plan_split"] == [
-        "start", "done",
-    ]
+    assert cancel.active_boundary() is None
+    assert cancel.is_deferred is False
 
 
 def test_direct_run_task_plan_run_under_interrupt_is_unknown(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Residual plan_* truth: plan_run success under interrupt stays unknown.
-
-    plan_split/plan_run execute outside the tool dispatch boundary (no active
-    CancelToken boundary, no stop.deferred/step.aborted wrapper): the handler
-    runs to completion and the loop stops at the next safe point. plan_run's
-    merge proof is not locally observable, so its effect must never be
-    fabricated as applied.
+    """plan_run runs in a real CancelToken boundary; interrupt during the run
+    finishes the completed step and stops `aborted:false` with effect `unknown`
+    (never fabricated `applied`; merge proof is not local).
     """
     repo = _git_repo(tmp_path / "ws-plan-run")
     session_dir = tmp_path / "sess-plan-run"
@@ -857,10 +953,13 @@ def test_direct_run_task_plan_run_under_interrupt_is_unknown(
         "plan_split": {"enabled": True},
     })
     observed: dict[str, Any] = {}
+    cancel = CancelToken()
 
     def _fake_run_split_zones(manager: Any, **kwargs: Any) -> Any:
         observed["manager"] = manager
         observed["run_id"] = kwargs.get("run_id")
+        observed["active_boundary"] = cancel.active_boundary()
+        cancel.request("interrupt", reason="interrupt")
 
         class _Result:
             run_id = "zr-test-01"
@@ -871,40 +970,298 @@ def test_direct_run_task_plan_run_under_interrupt_is_unknown(
         return _Result()
 
     monkeypatch.setattr(loop_module, "run_split_zones", _fake_run_split_zones)
-    cancel = CancelToken()
-    action_events: list[dict[str, Any]] = []
-
-    def _action_observer(event: dict[str, Any]) -> None:
-        action_events.append(event)
-        if event.get("action") == "plan_run" and event.get("phase") == "start":
-            cancel.request("interrupt", reason="interrupt")
-
     rep = run_task(
         cfg,
         Deps(
             model=_ReplyModel([_PLAN_RUN_ACTION, '{"action": "finish", "params": {"summary": "done"}}']),
             approval_mode="ultra",
             cancel=cancel,
-            action_observer=_action_observer,
         ),
         "run plan under interrupt",
         "s-plan-run",
     )
+    monkeypatch.undo()
 
+    active = observed.get("active_boundary")
+    assert active is not None
+    assert active.tool == "plan_run"
+    assert active.interruptible is False
     assert observed["run_id"] == "zr-test-01"
     assert observed["manager"] is not None
     assert rep.stop_reason == "stopped"
     assert rep.partial is True
-    assert rep.aborted is True
+    assert rep.aborted is False
     assert rep.abort_effect == "unknown"
-    assert rep.aborted_step == 1
+    assert rep.aborted_step is None
     assert not any((session_dir / "s-plan-run" / "zones").glob("zr-test-01/zones.json"))
     rows = _session_rows(cfg, "s-plan-run")
     assert any(row.get("action") == "plan_run" and row.get("note") == "ok" for row in rows)
     assert not any(row.get("kind") == "step_aborted" for row in rows)
-    assert [event.get("phase") for event in action_events if event.get("action") == "plan_run"] == [
-        "start", "done",
-    ]
+    assert cancel.active_boundary() is None
+    assert cancel.is_deferred is False
+
+
+def test_sidecar_plan_write_stop_interrupt_during_plan_gate_defers_and_applies(
+    tmp_path: Path,
+) -> None:
+    repo = _git_repo(tmp_path / "ws-sidecar-plan-write")
+    session_dir = tmp_path / "sess-sidecar-plan-write"
+    cfg = parse({
+        "workspace": {"root": str(repo)},
+        "session": {"dir": str(session_dir)},
+        "plan_split": {"enabled": True},
+        "cycle": {"profile": "simple"},
+    })
+    out = io.StringIO()
+    err = io.StringIO()
+    server = SidecarServer(
+        cfg,
+        stdin=io.StringIO(""),
+        stdout=out,
+        stderr=err,
+        deps_factory=lambda _cfg, _cmd: Deps(model=_ReplyModel(_PLAN_ACTION), approval_mode="ultra"),
+    )
+    triggered = threading.Event()
+
+    def on_event(name: str, payload: dict[str, Any]) -> None:
+        if name == "plan.ready" and not triggered.is_set():
+            triggered.set()
+            server.handle_command(json.dumps({
+                "v": 1,
+                "id": "cmd-stop-plan-write",
+                "cmd": "stop",
+                "mode": "interrupt",
+                "reason": "interrupt",
+            }))
+
+    captured = _capture_events(server, on_event=on_event)
+    server.handle_command(json.dumps({
+        "v": 1,
+        "id": "cmd-start-plan-write",
+        "cmd": "start",
+        "cycle": "c-plan-write",
+        "session": "s-plan-write",
+        "goal": "plan write deferred",
+        "role": "lead",
+        "permission": "full",
+        "workspace": str(repo),
+        "mode": "plan",
+        "deadline": {"kind": "minutes", "minutes": 5},
+        "network": "denied",
+        "usage_tracked": True,
+    }))
+    token = server.cancel
+    assert token is not None
+    assert server._worker is not None
+    server._worker.join(timeout=10)
+    assert not server._worker.is_alive()
+    assert triggered.is_set()
+
+    frames = _frames(out)
+    assert captured.get("stopping", []) == []
+    deferred = _event_frames(out, "stop.deferred")
+    assert len(deferred) == 1
+    assert deferred[0]["mode"] == "interrupt"
+    assert deferred[0]["request_id"] == "cmd-stop-plan-write"
+    assert deferred[0]["tool"] == "plan_write"
+    assert deferred[0]["effect"] == "unknown"
+    assert not any(frame.get("event") == "step.aborted" for frame in frames)
+    _assert_stopped_frame(
+        frames,
+        reason="interrupt",
+        partial=True,
+        aborted=False,
+        effect="applied",
+        aborted_step=None,
+    )
+    assert any(
+        frame.get("event") == "step"
+        and frame.get("action") == "step_done"
+        and "plan_write" in str(frame.get("note") or "")
+        for frame in frames
+    )
+    assert server.state == "stopped"
+    assert server.aborted is False
+    assert server.partial is True
+    plan_files = sorted((session_dir / "s-plan-write-plan" / "plan").glob("plan-*.md"))
+    assert len(plan_files) == 1
+    assert plan_files[0].read_text(encoding="utf-8").strip()
+    assert (plan_files[0].stat().st_mode & 0o777) == 0o600
+    _assert_boundaries_clean(server, token)
+
+
+def test_sidecar_plan_split_stop_interrupt_during_boundary_defers(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _git_repo(tmp_path / "ws-sidecar-plan-split")
+    session_dir = tmp_path / "sess-sidecar-plan-split"
+    cfg = parse({
+        "workspace": {"root": str(repo)},
+        "session": {"dir": str(session_dir)},
+        "plan_split": {"enabled": True},
+        "cycle": {"profile": "simple"},
+    })
+    out = io.StringIO()
+    err = io.StringIO()
+    holder: dict[str, SidecarServer] = {}
+    original_split = loop_module.split_plan_zones
+
+    def _wrapped_split(*args: Any, **kwargs: Any) -> Any:
+        server = holder["srv"]
+        token = server.cancel
+        assert token is not None
+        active = token.active_boundary()
+        assert active is not None and active.tool == "plan_split"
+        assert active.interruptible is False
+        server.handle_command(json.dumps({
+            "v": 1,
+            "id": "cmd-stop-plan-split",
+            "cmd": "stop",
+            "mode": "interrupt",
+            "reason": "interrupt",
+        }))
+        return original_split(*args, **kwargs)
+
+    server = SidecarServer(
+        cfg,
+        stdin=io.StringIO(""),
+        stdout=out,
+        stderr=err,
+        deps_factory=lambda _cfg, _cmd: Deps(
+            model=_ReplyModel([_PLAN_SPLIT_ACTION, '{"action": "finish", "params": {"summary": "done"}}']),
+            approval_mode="ultra",
+        ),
+    )
+    holder["srv"] = server
+    monkeypatch.setattr(loop_module, "split_plan_zones", _wrapped_split)
+    captured = _capture_events(server)
+    _start_cycle(server, ws=repo, cycle="c-plan-split", session="s-plan-split", permission="full")
+    token = server.cancel
+    assert token is not None
+    assert server._worker is not None
+    server._worker.join(timeout=10)
+    assert not server._worker.is_alive()
+    monkeypatch.undo()
+
+    frames = _frames(out)
+    assert captured.get("stopping", []) == []
+    deferred = _event_frames(out, "stop.deferred")
+    assert len(deferred) == 1
+    assert deferred[0]["mode"] == "interrupt"
+    assert deferred[0]["request_id"] == "cmd-stop-plan-split"
+    assert deferred[0]["tool"] == "plan_split"
+    assert deferred[0]["effect"] == "unknown"
+    assert not any(frame.get("event") == "step.aborted" for frame in frames)
+    _assert_stopped_frame(
+        frames,
+        reason="interrupt",
+        partial=True,
+        aborted=False,
+        effect="applied",
+        aborted_step=None,
+    )
+    run_dirs = sorted((session_dir / "s-plan-split" / "zones").iterdir())
+    assert len(run_dirs) == 1
+    run_dir = run_dirs[0]
+    zones_payload = json.loads((run_dir / "zones.json").read_text(encoding="utf-8"))
+    assert zones_payload["status"] == "planned"
+    assert (run_dir / "PLAN.md").is_file()
+    assert all((run_dir / zone["id"] / "BRIEF.md").is_file() for zone in zones_payload["zones"])
+    assert server.state == "stopped"
+    assert server.aborted is False
+    assert server.partial is True
+    _assert_boundaries_clean(server, token)
+
+
+def test_sidecar_plan_run_stop_interrupt_during_boundary_defers_with_unknown(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    repo = _git_repo(tmp_path / "ws-sidecar-plan-run")
+    session_dir = tmp_path / "sess-sidecar-plan-run"
+    cfg = parse({
+        "workspace": {"root": str(repo)},
+        "session": {"dir": str(session_dir)},
+        "plan_split": {"enabled": True},
+        "cycle": {"profile": "simple"},
+    })
+    out = io.StringIO()
+    err = io.StringIO()
+    holder: dict[str, SidecarServer] = {}
+    observed: dict[str, Any] = {}
+
+    def _fake_run_split_zones(manager: Any, **kwargs: Any) -> Any:
+        server = holder["srv"]
+        token = server.cancel
+        assert token is not None
+        active = token.active_boundary()
+        observed["active"] = active
+        observed["run_id"] = kwargs.get("run_id")
+        server.handle_command(json.dumps({
+            "v": 1,
+            "id": "cmd-stop-plan-run",
+            "cmd": "stop",
+            "mode": "interrupt",
+            "reason": "interrupt",
+        }))
+
+        class _Result:
+            run_id = "zr-test-01"
+            status = "completed"
+            report = {"totals": {"merged": 2, "failed": 0, "rejected": 0, "skipped": 0}, "zones": []}
+            zones_json = str(session_dir / "s-plan-run" / "zones" / "zr-test-01" / "zones.json")
+
+        return _Result()
+
+    server = SidecarServer(
+        cfg,
+        stdin=io.StringIO(""),
+        stdout=out,
+        stderr=err,
+        deps_factory=lambda _cfg, _cmd: Deps(
+            model=_ReplyModel([_PLAN_RUN_ACTION, '{"action": "finish", "params": {"summary": "done"}}']),
+            approval_mode="ultra",
+        ),
+    )
+    holder["srv"] = server
+    monkeypatch.setattr(loop_module, "run_split_zones", _fake_run_split_zones)
+    captured = _capture_events(server)
+    _start_cycle(server, ws=repo, cycle="c-plan-run", session="s-plan-run", permission="full")
+    token = server.cancel
+    assert token is not None
+    assert server._worker is not None
+    server._worker.join(timeout=10)
+    assert not server._worker.is_alive()
+    monkeypatch.undo()
+
+    active = observed.get("active")
+    assert active is not None
+    assert active.tool == "plan_run"
+    assert active.interruptible is False
+    assert observed.get("run_id") == "zr-test-01"
+    frames = _frames(out)
+    assert captured.get("stopping", []) == []
+    deferred = _event_frames(out, "stop.deferred")
+    assert len(deferred) == 1
+    assert deferred[0]["mode"] == "interrupt"
+    assert deferred[0]["request_id"] == "cmd-stop-plan-run"
+    assert deferred[0]["tool"] == "plan_run"
+    assert deferred[0]["effect"] == "unknown"
+    assert not any(frame.get("event") == "step.aborted" for frame in frames)
+    _assert_stopped_frame(
+        frames,
+        reason="interrupt",
+        partial=True,
+        aborted=False,
+        effect="unknown",
+        aborted_step=None,
+    )
+    assert not (session_dir / "s-plan-run" / "zones" / "zr-test-01" / "zones.json").exists()
+    assert server.state == "stopped"
+    assert server.aborted is False
+    assert server.partial is True
+    _assert_boundaries_clean(server, token)
 
 
 def test_sidecar_real_journaled_pre_publication_cancel_aborts_with_step_aborted_none(
