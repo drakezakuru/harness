@@ -229,6 +229,23 @@ def test_readable_malformed_sidecar_and_digest_stay_fail_closed(
         SkillsProgressiveIndex([root])
 
 
+def test_readable_engine_incompatible_sidecar_with_wrong_digest_remains_fail_closed(
+    tmp_path: Path,
+) -> None:
+    """A readable skill must verify its declared digest before allowed() can skip it."""
+    root = tmp_path / "skills"
+    _write_skill(root, "beta", _skill_text("Beta skill", "BETA_BODY"))
+    _write_sidecar(root, "beta", json.dumps({
+        "id": "beta", "name": "Beta skill", "version": "1.0.0", "engines": ">99.0.0",
+    }))
+    _write_manifest(root, [{
+        "name": "beta", "sha256": hashlib.sha256(b"wrong declared bytes").hexdigest(),
+    }])
+
+    with pytest.raises(DiscoveryError):
+        SkillsProgressiveIndex([root])
+
+
 def test_well_formed_oversized_manifest_and_sidecar_are_skipped_without_aborting_siblings(
     tmp_path: Path,
 ) -> None:
