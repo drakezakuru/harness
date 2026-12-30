@@ -39,7 +39,7 @@ NOT_SAVED_REF = "не сохранялся"
 # H08-S05-08 / H08-S08-11 / H08-S09-01 constants
 VALID_CONTEXT_EDIT_OPS = frozenset({"replace", "elide", "annotate"})
 VALID_WORKSPACE_STATUSES = frozenset({"kept", "checkpoint", "lost"})
-VALID_TOOL_INTENT_STATUSES = frozenset({"pending", "running", "completed", "interrupted"})
+VALID_TOOL_INTENT_STATUSES = frozenset({"pending", "running", "completed", "interrupted", "failed"})
 
 
 class SessionError(RuntimeError):
@@ -415,7 +415,7 @@ class Session:
         expected_after_sha256: str | None = None,
         outcome: str | None = None,
     ) -> dict[str, Any]:
-        """H08-S09-01: append a `tool_intent` record (`pending`/`running`/`completed`/`interrupted`)."""
+        """H08-S09-01: append a `tool_intent` record (`pending`/`running`/`completed`/`interrupted`/`failed`)."""
         record = _build_tool_intent_record(
             intent_id=intent_id,
             tool=tool,

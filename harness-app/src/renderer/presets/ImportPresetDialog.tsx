@@ -51,9 +51,14 @@ export default function ImportPresetDialog({
   const dialogRef = useRef<HTMLDialogElement>(null);
   const closeRef = useRef<HTMLButtonElement>(null);
   const chooseRef = useRef<HTMLButtonElement>(null);
+  const importRef = useRef<HTMLButtonElement>(null);
   const closingRef = useRef(false);
   const closeRequestedRef = useRef(false);
   const imeEscapeRef = useRef(false);
+  const sessionRef = useRef(0);
+  const inFlightRef = useRef(false);
+  const returnFocusRef = useRef<HTMLElement | null>(null);
+  const parkedFocusRef = useRef<HTMLElement | null>(null);
   const [archive, setArchive] = useState<PresetArchiveChoice | null>(null);
   const [trust, setTrust] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -63,6 +68,7 @@ export default function ImportPresetDialog({
     if (!open) return;
     const dialog = dialogRef.current;
     if (!dialog) return;
+    sessionRef.current += 1;
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closingRef.current = false;
     closeRequestedRef.current = false;
@@ -78,6 +84,8 @@ export default function ImportPresetDialog({
     entry.focus({ preventScroll: true });
     return () => {
       closingRef.current = true;
+      parkedFocusRef.current = null;
+      returnFocusRef.current = null;
       if (dialog.open) {
         if (typeof dialog.close === "function") dialog.close();
         else dialog.open = false;
@@ -96,9 +104,80 @@ export default function ImportPresetDialog({
     };
   }, [open]);
 
+  // While `busy` disables the active Choose/trust/Import controls, Chromium blurs the focused control
+  // to <body>, outside the top-layer modal. Park focus on the dialog itself (or an enabled in-modal
+  // control) so the pending native picker cannot drop containment or the Tab loop. When the promise
+  // settles, restore only if focus is still parked/lost; never steal a deliberate in-modal focus move.
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (!open || !dialog || !dialog.open) {
+      parkedFocusRef.current = null;
+      returnFocusRef.current = null;
+      return;
+    }
+    if (busy) {
+      const active = document.activeElement;
+      if (!returnFocusRef.current) {
+        returnFocusRef.current =
+          active instanceof HTMLElement &&
+          active !== dialog &&
+          active.isConnected &&
+          dialog.contains(active) &&
+          active.tabIndex >= 0 &&
+          !active.matches(":disabled")
+            ? active
+            : chooseRef.current;
+      }
+      const activeIsValid =
+        active instanceof HTMLElement &&
+        active.isConnected &&
+        dialog.contains(active) &&
+        (active === dialog || (active.tabIndex >= 0 && !active.matches(":disabled")));
+      if (!activeIsValid) {
+        dialog.focus({ preventScroll: true });
+        if (document.activeElement !== dialog) {
+          const fallback = closeRef.current && closeRef.current.isConnected && !closeRef.current.disabled
+            ? closeRef.current
+            : null;
+          fallback?.focus({ preventScroll: true });
+        }
+        const parked = document.activeElement;
+        parkedFocusRef.current = parked instanceof HTMLElement && dialog.contains(parked) ? parked : null;
+      } else if (active === dialog) {
+        parkedFocusRef.current = dialog;
+      } else {
+        parkedFocusRef.current = null;
+      }
+      return;
+    }
+    const parked = parkedFocusRef.current;
+    parkedFocusRef.current = null;
+    const origin = returnFocusRef.current;
+    returnFocusRef.current = null;
+    if (!parked) return;
+    const active = document.activeElement;
+    const activeIsValidControl =
+      active instanceof HTMLElement &&
+      active.isConnected &&
+      dialog.contains(active) &&
+      (active === dialog || (active.tabIndex >= 0 && !active.matches(":disabled")));
+    // Focus stayed parked/lost (including body/background) or the user chose another valid control.
+    if (active !== parked && activeIsValidControl) return;
+    const target =
+      origin && origin.isConnected && dialog.contains(origin) && origin.tabIndex >= 0 && !origin.matches(":disabled")
+        ? origin
+        : chooseRef.current && chooseRef.current.isConnected && !chooseRef.current.matches(":disabled")
+          ? chooseRef.current
+          : closeRef.current && closeRef.current.isConnected && !closeRef.current.matches(":disabled")
+            ? closeRef.current
+            : dialog;
+    target.focus({ preventScroll: true });
+  }, [busy, open]);
+
   if (!open) return null;
 
   function resetAndClose() {
+    sessionRef.current += 1;
     setArchive(null);
     setTrust(false);
     setError(null);
@@ -111,37 +190,59 @@ export default function ImportPresetDialog({
     resetAndClose();
   }
 
+  function rememberReturnFocus(fallback: HTMLButtonElement | null) {
+    const dialog = dialogRef.current;
+    const active = document.activeElement;
+    const activeIsControl =
+      active instanceof HTMLElement &&
+      active !== dialog &&
+      active.isConnected &&
+      Boolean(dialog?.contains(active)) &&
+      active.tabIndex >= 0 &&
+      !active.matches(":disabled");
+    returnFocusRef.current = activeIsControl ? active : fallback;
+  }
+
   async function pick() {
-    if (busy || demo) return;
+    if (busy || demo || inFlightRef.current) return;
+    inFlightRef.current = true;
+    const session = sessionRef.current;
+    rememberReturnFocus(chooseRef.current);
     setBusy(true);
     setError(null);
     try {
       const choice = await onChooseArchive();
+      if (session !== sessionRef.current || !dialogRef.current?.open) return;
       if (choice) {
         setArchive(choice);
         // A new native selection is a different archive: never carry --trust from the previous one.
         setTrust(false);
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (session === sessionRef.current && dialogRef.current?.open) setError(e instanceof Error ? e.message : String(e));
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
     }
   }
 
   async function confirmImport() {
-    if (!archive || busy || demo) return;
+    if (!archive || busy || demo || inFlightRef.current) return;
+    inFlightRef.current = true;
+    const session = sessionRef.current;
+    rememberReturnFocus(importRef.current);
     setBusy(true);
     setError(null);
     try {
       const result = await onImport(archive.archiveId, trust);
       if (result) {
         onImported(result);
-        requestClose();
+        if (session === sessionRef.current) requestClose();
       }
     } catch (e) {
-      setError(e instanceof Error ? e.message : String(e));
+      if (session === sessionRef.current && dialogRef.current?.open) setError(e instanceof Error ? e.message : String(e));
     } finally {
+      inFlightRef.current = false;
       setBusy(false);
     }
   }
@@ -259,7 +360,7 @@ export default function ImportPresetDialog({
         {error && <p className="sx-error" role="alert">{error}</p>}
         <div className="sx-modal-acts">
           <button type="button" className="sx-btn sx-btn-s" onClick={requestClose}>{t("Cancel", "Отмена")}</button>
-          <button type="button" className="sx-btn sx-btn-p" disabled={!archive || busy || demo} onClick={() => void confirmImport()}>
+          <button ref={importRef} type="button" className="sx-btn sx-btn-p" disabled={!archive || busy || demo} onClick={() => void confirmImport()}>
             {t("Import preset", "Импортировать пресет")}
           </button>
         </div>
