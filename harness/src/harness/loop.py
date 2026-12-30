@@ -243,6 +243,13 @@ NON_EVIDENCE_ACTIONS = frozenset({
     "finish", "ask_user", "plan_write", "plan_split", "plan_run", "todo_write", "todo_read",
     "stage_start", "stage_finish", "jev_ask", "switch_llm",
 })
+# Actions with a possible workspace or external side effect. Only these can
+# truthfully promote a cancellation effect to applied/unknown; read-only and
+# protocol-only actions keep the default "none".
+COMMITTING_ACTIONS = frozenset({
+    "write", "edit", "str_replace", "delete", "plan_write", "plan_split", "plan_run",
+    "mcp_call", "spawn", "browser_click", "browser_type", "browser_open",
+})
 MAX_GOAL_EVIDENCE_ITEMS = 200
 # W045-06: факты для summary card — успешные записи и проверки после них (последние N, метки redacted).
 CARD_WRITE_ACTIONS = MUTATING_ACTIONS | {"delete"}
@@ -2190,7 +2197,10 @@ class AgentLoop:
         if self.is_root and children is not None and getattr(children, "remote", False):
             children.cancel_children()
         cancel = self.s.cancel
-        aborted = bool(cancel is not None and cancel.is_interrupt)
+        deferred = bool(cancel is not None and cancel.is_deferred)
+        # A deferred interrupt never preempted the running tool: the step completed
+        # and only the next safe point stopped, so aborted stays False (PROTOCOL §6.3).
+        aborted = bool(cancel is not None and cancel.is_interrupt and not deferred)
         effect = cancel.effect if cancel is not None else "none"
         return self._finish("stopped", "остановлено внешним запросом", True, "модель больше не вызывалась",
                             aborted=aborted, abort_effect=effect, aborted_step=self.step if aborted else None)
@@ -3160,6 +3170,11 @@ class AgentLoop:
                 claimed = self._local_port.begin_claimed_write(action.params["path"])
             except (OSError, ValueError, ToolError):
                 pass  # advisory claims do not deny file operations
+        cancel_token = s.cancel
+        boundary_id = (cancel_token.begin_boundary(action.type, self.step, interruptible=False)
+                       if cancel_token is not None else None)
+        tool_failed = False
+        pre_mutation_unchanged = False
         try:
             if action.type == "run_background":
                 result = self._start_background(action)
@@ -3258,16 +3273,18 @@ class AgentLoop:
             result, note = self._tool_timeout(action, exc), TOOL_TIMEOUT_NOTE
         except (ToolError, TypeError, ValueError, OSError) as exc:
             result, note = f"Ошибка инструмента: {exc}", "ошибка"
-            if (intent is not None and not intent_finalized
-                    and self._is_definitive_pre_mutation_failure(
-                        action, before_target_state,
-                        mutation_applied=mutation_applied, mcp_invoked=mcp_invoked)):
-                try:
-                    s.session.record_tool_intent(
-                        **intent, status="failed", outcome=TOOL_INTENT_FAILURE_OUTCOME)
-                    intent_finalized = True
-                except (OSError, TypeError, ValueError):
-                    LOGGER.warning("Не удалось записать tool_intent failed")
+            tool_failed = True
+            if intent is not None and not intent_finalized:
+                pre_mutation_unchanged = self._is_definitive_pre_mutation_failure(
+                    action, before_target_state,
+                    mutation_applied=mutation_applied, mcp_invoked=mcp_invoked)
+                if pre_mutation_unchanged:
+                    try:
+                        s.session.record_tool_intent(
+                            **intent, status="failed", outcome=TOOL_INTENT_FAILURE_OUTCOME)
+                        intent_finalized = True
+                    except (OSError, TypeError, ValueError):
+                        LOGGER.warning("Не удалось записать tool_intent failed")
         finally:
             # A timed-out call may still be running. Keep that claim until TTL.
             if claimed and self._local_port is not None and timed_out is None:
@@ -3275,6 +3292,20 @@ class AgentLoop:
                     self._local_port.end_claimed_write()
                 except (OSError, ValueError):
                     pass
+            if cancel_token is not None:
+                cancel_token.end_boundary(boundary_id)
+        interrupt_now = bool(cancel_token is not None and cancel_token.is_interrupt)
+        if interrupt_now and action.type in COMMITTING_ACTIONS:
+            if timed_out is not None:
+                # The abandoned call may still finish later: outcome is unobserved.
+                cancel_token.set_effect("unknown", promote=True)  # type: ignore[union-attr]
+            elif tool_failed:
+                if not pre_mutation_unchanged:
+                    cancel_token.set_effect("unknown", promote=True)  # type: ignore[union-attr]
+            else:
+                cancel_token.set_effect("applied", promote=True)  # type: ignore[union-attr]
+        if interrupt_now and not cancel_token.is_deferred:  # type: ignore[union-attr]
+            return self._aborted_step_result(action, label, cancel_token, tool_failed=tool_failed)  # type: ignore[arg-type]
         if timed_out is None:
             self._tool_timeouts = 0  # инструмент ответил в срок — серия таймаутов прервана
         elif self._tool_timeouts >= self._max_tool_timeouts():
@@ -3740,7 +3771,8 @@ class AgentLoop:
         if self._action_announced is None:
             self._notify_action("start", action, label)
 
-    def _notify_action(self, phase: str, action: Action, label: str, note: str = "") -> None:
+    def _notify_action(self, phase: str, action: Action, label: str, note: str = "", *,
+                       effect: str | None = None, reason: str | None = None) -> None:
         """S134-07: событие действия для внешнего протокола (ACP); сбой наблюдателя не влияет на цикл."""
         self._child_step(phase, action)
         if phase == "start":
@@ -3751,11 +3783,40 @@ class AgentLoop:
         if hook is None:
             return
         call_id = self._action_tool_call_id or f"call-{self.step}-{action.type}"
+        event: dict[str, Any] = {"phase": phase, "agent": self.agent_id, "step": self.step,
+                                  "action": action.type, "label": label, "note": note,
+                                  "toolCallId": call_id}
+        if effect is not None:
+            event["effect"] = effect
+        if reason is not None:
+            event["reason"] = reason
         try:
-            hook({"phase": phase, "agent": self.agent_id, "step": self.step, "action": action.type,
-                  "label": label, "note": note, "toolCallId": call_id})
+            hook(event)
         except Exception:  # noqa: BLE001 — протокол не должен ронять исполнение
             pass
+
+    def _note_committed_effect(self, action_type: str) -> None:
+        """Record an observable committed side effect on the active interrupt token."""
+        cancel = self.s.cancel
+        if cancel is not None and cancel.is_interrupt and action_type in COMMITTING_ACTIONS:
+            cancel.set_effect("applied", promote=True)
+
+    def _aborted_step_result(self, action: Action, label: str, cancel: CancelToken, *,
+                             tool_failed: bool = False) -> Report:
+        """Stop after an interrupt that actually cut this step: journal and emit step.aborted."""
+        effect = str(cancel.effect)
+        if effect not in ("none", "applied", "unknown"):
+            effect = "unknown"
+        reason = cancel.reason or "interrupt"
+        self._line(f"шаг {self.step}  {label:<40} прервано: эффект {effect}")
+        self.s.session.append_step({
+            "agent": self.agent_id, "step": self.step, "kind": "step_aborted",
+            "action": action.type, "effect": effect, "reason": reason,
+        })
+        self._notify_action("aborted", action, label,
+                            note=f"aborted failed: effect={effect}, reason={reason}",
+                            effect=effect, reason=reason)
+        return self._stopped()
 
     # --- S133-01/S135-06/S137-19/S139-18: plan artifact and owner review ---
     def _save_plan(self, params: dict[str, Any]) -> PlanArtifact:
@@ -3841,6 +3902,7 @@ class AgentLoop:
             artifact = self._save_plan(dict(action.params))
         except (PlanModeError, OSError) as exc:
             return self._done_step(action, label, "ошибка", f"Ошибка plan_write: {exc}")
+        self._note_committed_effect("plan_write")
         written = PLAN_WRITTEN_TEXT.format(path=artifact.path, plan_id=artifact.plan_id)
         gate = self.s.plan_gate
         if gate is None:
@@ -3989,6 +4051,7 @@ class AgentLoop:
             )
         except (ZoneIntegrationError, ValueError, OSError) as exc:
             return self._done_step(action, label, "ошибка", f"Ошибка plan_split: {redact(str(exc))}")
+        self._note_committed_effect("plan_split")
         if self._acceptance is None:
             self._install_acceptance(build_acceptance_board(plan_text, emit=self._acceptance_event))
         self._plan_event("plan.split.ready", {
@@ -4018,6 +4081,7 @@ class AgentLoop:
             )
         except (ZoneIntegrationError, ValueError, OSError) as exc:
             return self._done_step(action, label, "ошибка", f"Ошибка plan_run: {redact(str(exc))}")
+        self._note_committed_effect("plan_run")
         self._record_zone_acceptance(result)
         totals = result.report.get("totals", {}) if isinstance(result.report, dict) else {}
         summary = (f"plan_run {result.run_id}: статус={result.status}, merged={totals.get('merged', 0)}, "

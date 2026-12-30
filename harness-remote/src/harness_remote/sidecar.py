@@ -675,6 +675,10 @@ class SidecarServer:
                     self._emit_event("steer.applied", {"request_id": f"st-{seq}", "step": self.step}, step=self.step)
                 elif kind == "checkpoint":
                     self._emit_event("checkpoint", {"step": self.step, "path": "checkpoint.json", "reason": "cadence", "durable": True}, step=self.step)
+                elif kind == "step_aborted":
+                    # Canonical step.aborted is emitted from the loop's aborted action event;
+                    # never misreport an aborted step as a completed `step`.
+                    pass
                 else:
                     self._emit_event("step", {"step": self.step, "action": kind[:80], "phase": "completed", "note": redact(summary)[:200]}, step=self.step)
                 if not advanced:
@@ -784,6 +788,13 @@ class SidecarServer:
                         except McpError as exc:
                             raise ToolError(str(exc)) from None
                     mcp_call = invoke
+                base_action_observer = base_deps.action_observer
+
+                def _action_observer(event: dict[str, Any]) -> None:
+                    self._on_action_event(event)
+                    if base_action_observer is not None:
+                        base_action_observer(event)
+
                 return replace(
                     base_deps,
                     model=proxied_model, clock=self._clock,
@@ -796,6 +807,7 @@ class SidecarServer:
                     out=self._log_err if base_deps.out is print else base_deps.out,
                     steer=LocalSteerTransport(self.steer_store),
                     observer=_observer,
+                    action_observer=_action_observer,
                     approval_mode="careful" if read_only_phase else self.engine_approval,
                     permission_mode="read_only" if read_only_phase else self.permission_mode,
                     confirm=self._confirm_handler if not read_only_phase else None,
@@ -1706,6 +1718,30 @@ class SidecarServer:
             self.waiting_on = "none"
             return ans
 
+    def _on_action_event(self, event: dict[str, Any]) -> None:
+        """Emit canonical `step.aborted` for a step the loop actually interrupted."""
+        if event.get("phase") != "aborted":
+            return
+        action = str(event.get("action") or "")
+        if not action:
+            return
+        step = event.get("step")
+        if type(step) is not int:
+            step = self.step
+        effect = str(event.get("effect") or "unknown")
+        if effect not in ("none", "applied", "unknown"):
+            effect = "unknown"
+        reason = redact(str(event.get("reason") or "interrupt"))[:160]
+        try:
+            self._emit_event(
+                "step.aborted",
+                {"step": step, "action": action, "effect": effect, "reason": reason},
+                agent=str(event.get("agent") or "root"),
+                step=step,
+            )
+        except Exception:  # noqa: BLE001 — protocol observer must not break the cycle
+            pass
+
     def _handle_stop(self, cmd: dict[str, Any]) -> None:
         cmd_id = cmd["id"]
         with self._state_lock:
@@ -1715,11 +1751,20 @@ class SidecarServer:
             mode = str(cmd["mode"])
             reason = str(cmd.get("reason") or "user")
             self.cancel.request(mode, reason=reason)  # type: ignore[arg-type]
-            if mode == "interrupt" and self._in_uninterruptible:
+            active = self.cancel.active_boundary()
+            uninterruptible = bool(
+                self._in_uninterruptible
+                or self.cancel.has_uninterruptible_boundary()
+                or (active is not None and not active.interruptible)
+            )
+            if mode == "interrupt" and uninterruptible:
                 self.cancel.mark_deferred("uninterruptible_boundary")
+                tool_name = active.tool if active is not None and not active.interruptible else "step"
+                effect = self.cancel.effect
+                stop_effect = effect if effect in ("applied", "unknown") else "unknown"
                 self._emit_event(
                     "stop.deferred",
-                    {"mode": mode, "request_id": cmd_id, "tool": "step", "effect": "unknown"},
+                    {"mode": mode, "request_id": cmd_id, "tool": tool_name, "effect": stop_effect},
                     step=self.step,
                 )
             elif self.state not in TERMINAL_CYCLE_STATES:
