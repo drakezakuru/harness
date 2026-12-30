@@ -280,6 +280,67 @@ class CheckReleaseTests(unittest.TestCase):
         result = run_guard(root, "--next")
         self.assert_contract_failure(result, "v0.1.5.2")
 
+    def test_next_fails_when_next_changelog_heading_present(self) -> None:
+        appended_section = (
+            "\n## v0.1.5.2\n\n"
+            "Внутренняя версия `0.1.52`.\n\n"
+            "- **W1 — next release entry:** heading already exists.\n"
+        )
+        cases = {
+            "appended_section_with_body": appended_section,
+            "appended_bare_heading": "\n## v0.1.5.2\n",
+        }
+        for label, addition in cases.items():
+            with self.subTest(case=label):
+                root = self.baseline_clone("next_heading_" + label)
+                changelog = root / "CHANGELOG.md"
+                text = changelog.read_text(encoding="utf-8").rstrip("\n") + "\n" + addition
+                changelog.write_text(text, encoding="utf-8")
+                result = run_guard(root, "--next")
+                self.assert_contract_failure(result, "CHANGELOG.md", "v0.1.5.2", "heading")
+
+    def test_next_fails_when_next_heading_is_lower_in_multiline_changelog(self) -> None:
+        root = self.baseline_clone("next_heading_lower_in_body")
+        changelog = root / "CHANGELOG.md"
+        text = changelog.read_text(encoding="utf-8")
+        self.assertTrue(text.startswith("# Changelog Sqwidix\n\n## v0.1.5.1\n"), text)
+        marker = "- **W1 — fixture release:** guard fixture content."
+        self.assertIn(marker, text)
+        replacement = (
+            marker
+            + "\n\n## v0.1.5.2\n\nВнутренняя версия `0.1.52`.\n\n"
+            + "- **W1 — next release entry:** lower in body away from top.\n"
+        )
+        changelog.write_text(text.replace(marker, replacement, 1), encoding="utf-8")
+        updated = changelog.read_text(encoding="utf-8")
+        self.assertLess(updated.index("## v0.1.5.1"), updated.index("## v0.1.5.2"))
+        result = run_guard(root, "--next")
+        self.assert_contract_failure(result, "CHANGELOG.md", "v0.1.5.2", "heading")
+        self.assertNotIn("NEXT:", result.stdout)
+
+    def test_next_fails_when_next_queue_row_present(self) -> None:
+        root = self.baseline_clone("next_queue_row")
+        queue = root / "docs" / "PLAN-QUEUE.md"
+        queue.write_text(
+            queue.read_text(encoding="utf-8").rstrip("\n")
+            + "\n| 20 | 0.1.5.2 | `docs/sqwidix-v0.1.5.2/PLAN.md` | in_progress | 19 закрыта | W1 идёт. |\n",
+            encoding="utf-8",
+        )
+        result = run_guard(root, "--next")
+        self.assert_contract_failure(result, "docs/PLAN-QUEUE.md", "0.1.5.2")
+
+    def test_next_fails_when_next_readme_row_present(self) -> None:
+        root = self.baseline_clone("next_readme_row")
+        readme = root / "docs" / "README.md"
+        readme.write_text(
+            readme.read_text(encoding="utf-8").rstrip("\n")
+            + "\n| `0.1.5.2` | `sqwidix-v0.1.5.2/` | `0.1.52` | in_progress | "
+            "[sqwidix-v0.1.5.2/PLAN.md](./sqwidix-v0.1.5.2/PLAN.md) |\n",
+            encoding="utf-8",
+        )
+        result = run_guard(root, "--next")
+        self.assert_contract_failure(result, "docs/README.md", "0.1.5.2")
+
     def test_each_single_version_literal_drift_fails(self) -> None:
         drift = {
             "harness/pyproject.toml": ('version = "0.1.52"', 'version = "0.1.53"'),
@@ -327,6 +388,9 @@ class CheckReleaseTests(unittest.TestCase):
             ("--bogus",),
             ("--tag",),
             ("--tag", "v0.1.5.2", "extra"),
+            ("--next", "extra"),
+            ("--next", "--next"),
+            ("-h", "extra"),
         ):
             with self.subTest(args=args):
                 result = run_guard(self.base, *args)
