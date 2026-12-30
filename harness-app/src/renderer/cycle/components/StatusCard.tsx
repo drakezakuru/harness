@@ -128,6 +128,7 @@ export default function StatusCard() {
   // S134-16: the badge shows the presentation status, while data-state keeps the transport truth.
   const displayStatus = deriveDisplayStatus(activeCycle);
   const displayDetail = displayStatusDetail(displayStatus, language);
+  const nonOwnerPermissionNotice = displayStatus === "permission_timed_out" || displayStatus === "permission_cancelled";
 
   return (
     <section
@@ -160,6 +161,16 @@ export default function StatusCard() {
 
       {displayStatus === "user_rejected" && displayDetail && (
         <div className="cy-banner cy-rejection" role="status" data-testid="user-rejected-banner">
+          {displayDetail}
+        </div>
+      )}
+
+      {nonOwnerPermissionNotice && displayDetail && (
+        <div
+          className="cy-banner cy-warning"
+          role="status"
+          data-testid={displayStatus === "permission_timed_out" ? "permission-timeout-banner" : "permission-cancelled-banner"}
+        >
           {displayDetail}
         </div>
       )}
