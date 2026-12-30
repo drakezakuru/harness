@@ -1,14 +1,43 @@
 # Sqwidix v0.1.5.2 — план релиза-кандидата (`PLAN.md`)
 
-**Статус:** release candidate, `in_progress` (pre-tag).
+<!-- sqwidix-release-doc-state:v1
+{
+  "schema": "sqwidix-release-doc-state.v1",
+  "kind": "pre-tag-snapshot",
+  "version": "0.1.5.2",
+  "snapshot": {
+    "as_of_commit": "5d31c67d1f299c1684bb2cdc231a5b1197ee6cdd",
+    "recorded_at": "2026-12-30",
+    "tag_at_snapshot": "not-created",
+    "draft_at_snapshot": "not-created"
+  },
+  "historical_record": {
+    "tag_oid": "9cc2936563418e0e6355d4010519aee7fc5ea731",
+    "main_commit": "5d31c67d1f299c1684bb2cdc231a5b1197ee6cdd",
+    "draft_id": "504125623",
+    "status": "historical-record-only-not-verified"
+  },
+  "replacement": {
+    "status": "planned-conditional",
+    "condition": "repaired main + new full gate + owner action"
+  },
+  "post_verification_receipt": {
+    "state": "not-yet-recorded"
+  }
+}
+-->
+
+**Статус документа:** датированный неизменяемый **pre-tag snapshot** (`as of 2026-12-30`, коммит `5d31c67d1f299c1684bb2cdc231a5b1197ee6cdd` до создания тега/Draft). Это не текущий статус тега, Draft, вложений или приёмки. Историческая запись: старый тег `v0.1.5.2` (объект `9cc2936563418e0e6355d4010519aee7fc5ea731` на `main` `5d31c67d1f299c1684bb2cdc231a5b1197ee6cdd`) и старый Draft `504125623` существуют как исторические артефакты; они не заявляются как verified/accepted и не удаляются. Замена тега и Draft — **planned/conditional**: только после исправленного `main` (включая отдельный wrapper fix (PR #92), которого ещё нет в actual `main` `5d31c67`), нового полного гейта и действия владельца; на момент записи новая замена не создана и не проверена. `post_verification_receipt.state = not-yet-recorded`; публикация не выполнялась.
 **Внутренняя версия (целевая):** `0.1.52`; отображение тега: `v0.1.5.2` ↔ `0.1.52`.
-**Фактическая база:** публичный `main` `de467186cfc2e2a330db970cdff3a04d756d656b` (tree `aa4ac00351038cc04aefaf797666de4c8360fe26`, parent `30912e9e2d208962f308011ba27a7cbdecae4cfb`); PR #87 влит 2026-12-30 13:31:22Z, PR #83 (`30912e9`) влит 2026-12-30 12:49:07Z, PR #81 (`57711da`) влит 2026-12-30 12:34:16Z. Относительно тега `v0.1.5.1` (`75db3fa`) — 94 коммита и 262 изменённых файла (104967 вставок, 1776 удалений). В `de467186` все пять version-манифестов = `0.1.52`; добавлен `scripts/check-release` (964 строки; dir-fd/O_NOFOLLOW, лимит 1 MiB, `re.MULTILINE`). Исторический снимок `30912e9` (93 коммита / 248 файлов, литералы `0.1.51`, без `scripts/check-release`) замещён и сохранён только как исторический.
-**Ветка документации:** `impl/d1-docs-0152-r25` в изолированном docs-worktree `nextgen-d1-docs-0152-r25` (база `de467186`, новый коммит поверх `de467186`; owned-документы r21/r21d/r21e перенесены в `de467186` PR #87 и актуализированы под фактический `main` `de467186`).
+**Фактическая база:** публичный `main` `5d31c67d1f299c1684bb2cdc231a5b1197ee6cdd` (tree `63fa4ac363ba02f6a1951ec347122b52c046f299`, parent `de467186cfc2e2a330db970cdff3a04d756d656b`, commit date `2026-12-30T15:50:40+01:00`; PR #89 — r28 docs truth update, фактически изменено 6 файлов, `docs/README.md` не менялся с PR #87). Относительно тега `v0.1.5.1` (`75db3fa`) — 95 коммитов и 262 изменённых файла (105042 вставки, 1779 удалений). В `5d31c67` все пять version-манифестов = `0.1.52`; `scripts/check-release` присутствует (dir-fd/O_NOFOLLOW, лимит 1 MiB, `re.MULTILINE`). Исторический снимок `main` `de467186` (PR #87; 94 коммита / 262 файла, 104967 вставок / 1776 удалений) и `30912e9` (93 коммита / 248 файлов, литералы `0.1.51`, без `scripts/check-release`) сохранены только как исторические. **В actual `main` `5d31c67` нет wrapper fix (отдельный PR #92, не влит): замену тега/Draft нельзя выполнять из одного `5d31c67`.**
+**Ветка документации:** `impl/d1-refinement-0152-r31` в изолированном worktree `nextgen-d1-refinement-writer` (база `5d31c67`; правка owned-документов и узкого guard-контракта, без изменения кода продукта).
 
 > [!IMPORTANT]
-> Это документы и данные **release candidate** для последующего гейта. Наблюдаемый `Sqwidix Acceptance Gate` run `52760368189` на `main` `de467186` (push, head `de467186`) — **completed success, 5/5 jobs success** (`docs-and-guards` 13:32:19Z, `desktop-native` 13:33:37Z, `server-and-pg` 13:36:36Z, `desktop-renderer` 13:37:06Z, `core-and-wheels` 14:00:49Z); это гейт на `main` `de467186`, а не на смерженном D1-head этой docs-ветки (его гейт остаётся pending); `Sqwidix opt-in live acceptance` run `52760368081` на `de467186` completed success только потому, что job `live` — skipped (push event; `live` запускается только на non-push при `SQWIDIX_ENABLE_LIVE=1` и `scenario != 'http-502'`), живые провайдеры/model-quality не заявляются. Этот workflow — `nightly.yml` (`Sqwidix opt-in live acceptance`): job `http-502` (один offline HTTP 502 тест) success, job `live` skipped; это **не** полный nightly full-suite и не broad nightly coverage — отдельного широкого nightly full-test-suite workflow в репозитории нет (только `acceptance.yml`, `nightly.yml`, `release-desktop.yml`); полный nightly full-suite не реализован/отсутствует. Аннотированный тег `v0.1.5.2`, Draft Release и независимая проверка вложений ещё **не выполнены и не подтверждены**. Публикация не выполнялась.
+> **Решение владельца (ответ `97b87135-17f4-4d00-8193-1f04588ceca0`, 2026-12-30):** явно выбран **вариант A** — пересоздать тег `v0.1.5.2` и Draft `v0.1.5.2` после исправлений и нового полного гейта; `main` не переписывать. Текст и границы решения — в [decisions.json](./decisions.json). Публикация этим решением не разрешена и требует отдельного решения владельца.
 >
-> **Фактический `main` и исторические снимки:** в фактическом `main` `de467186` пять version-литералов (`harness/pyproject.toml`, `harness/src/harness/__init__.py`, `harness-remote/pyproject.toml`, `harness-remote/src/harness_remote/__init__.py`, `harness-app/package.json`) равны `0.1.52`, `scripts/check-release` присутствует (964 строки; dir-fd/O_NOFOLLOW, лимит 1 MiB, `re.MULTILINE`), а статусы в наших документах остаются `in_progress`. Исторический снимок `main` `30912e9` (tree `fe9cf2af`, parent `57711da`; 93 коммита / 248 файлов; литералы `0.1.51`, `scripts/check-release` отсутствует) и docs-зоны r21d на базе `57711da` (`989377f`; 92 коммита / 246 файлов, 102279 вставок, 1763 удаления), r21 на базе `3ced760` (`53cd9d3` → `2409e82` → `92cbae9`) сохранены только как исторические и замещены. Head составных кандидатов PR82 (`3edf66c`) / PR84 (`156ee9d`) на базе `3ced760` и промежуточный PR85 (`b531619`, merge на базе `57711da` с docs-коммитом `989377f`) закрыты/замещены и являются только историческими снимками ревью. Текущий финальный кандидат — `de467186` (PR #87); его тег, Draft, вложения и полный nightly full-suite не заявляются. Эта правка r25 меняет только 7 owned-путей: `CHANGELOG.md`, `docs/sqwidix-v0.1.5.2/{PLAN,WORK,ACCEPTANCE-EVIDENCE,USER-GUIDE}.md`, `docs/PLAN-QUEUE.md`, `docs/README.md`.
+> **Датированный pre-tag snapshot / исторические доказательства (как записано на момент снимка):** наблюдаемый `Sqwidix Acceptance Gate` run `52760368189` на `main` `de467186` (push, head `de467186`) — **completed success, 5/5 jobs success** (`docs-and-guards` 13:32:19Z, `desktop-native` 13:33:37Z, `server-and-pg` 13:36:36Z, `desktop-renderer` 13:37:06Z, `core-and-wheels` 14:00:49Z); это гейт на `main` `de467186`, а не на смерженном D1-head этой docs-ветки. `Sqwidix opt-in live acceptance` (`nightly.yml`) run `52760368081` на `de467186` completed success только потому, что job `live` — skipped (push event; `live` запускается только на non-push при `SQWIDIX_ENABLE_LIVE=1` и `scenario != 'http-502'`), `http-502` success; это не полный nightly full-suite (отдельного широкого nightly full-test-suite workflow нет). Read-only аудит r24 — audit context (ожидаемые 8 Draft-вложений: 6 файлов `dist-release` + `ACCEPTANCE-EVIDENCE.md` + `USER-GUIDE.md`; контракт проверки — `isDraft`, 8 вложений, `sha256sum --check --strict` 4/4, `cosign verify-blob`), артефакты не заявляются; старый тег и Draft — только историческая запись, не verified/accepted.
+>
+> **Будущие действия (не выполнены и не заявляются как выполненные):** новый тег `v0.1.5.2`, новый Draft Release, независимая проверка вложений и `post_verification_receipt` остаются planned/conditional до исправленного `main` (включая PR #92), нового полного гейта и действия владельца. На момент записи `post_verification_receipt.state = not-yet-recorded`; публикация не выполнялась. Точный post-verification receipt позже записывается только в `main` отдельным явно помеченным обновлением.
 
 ## 1. Главный фокус
 
@@ -34,30 +63,25 @@
 - **A20:** бюджеты — только `seconds` и `steps`/`cycles`; токены не являются лимитом; `max_tokens` провайдеру не отправляется.
 - **Лицензии:** `harness/` и `harness-remote/` — MIT; `harness-app/` — AGPL-3.0-or-later (без изменений); новый код и заимствования — только MIT/Apache-2.0/BSD.
 - **Ядро на stdlib:** `harness/pyproject.toml` остаётся с `dependencies = []`; новых зависимостей нет.
-- **Безопасность:** секреты не попадают в git, логи, промпты, JSONL или renderer; тесты и проверки — без реальных провайдеров, ключей и реального `~`.
-- **Опасные действия запрещены:** этот контур не создаёт тег, Draft, публикацию, деплой, PR/merge в `main`, force-push, не вызывает провайдеров и не устанавливает пакеты.
-- **Границы файлов (pre-tag проход r25):** изменяются только 7 owned-путей: `CHANGELOG.md`, `docs/sqwidix-v0.1.5.2/{PLAN,WORK,ACCEPTANCE-EVIDENCE,USER-GUIDE}.md`, `docs/PLAN-QUEUE.md`, `docs/README.md`. `docs/harness/РАСШИРЕНИЯ.md` и `docs/NEXTGEN-PROVIDER-COMPOSITION.md` в этом проходе не редактируются (уже в `de467186` из PR #87). Version-файлы, `scripts/check-release`, workflows, тесты, `harness-app` docs/source и прочие файлы не редактируются: в `de467186` пять version-литералов `0.1.52` и `scripts/check-release` уже присутствуют из PR #87.
-- **Новые skill-файлы/AGENTS.md** не добавляются и не меняются.
+- **Безопасность:** секреты не попадают в git, логи, промпты, JSONL или renderer; проверки — без реальных провайдеров, ключей и реального `~`.
+- **Опасные действия запрещены:** этот контур не создаёт/не пересоздаёт тег, Draft, публикацию, деплой, PR/merge в `main`, force-push, не вызывает провайдеров и не устанавливает пакеты.
+- **Границы файлов (r31):** изменяются только owned-документы (`CHANGELOG.md`, `docs/sqwidix-v0.1.5.2/{PLAN,WORK,ACCEPTANCE-EVIDENCE,USER-GUIDE}.md`, `docs/PLAN-QUEUE.md`, `docs/README.md`), новый `docs/sqwidix-v0.1.5.2/decisions.json` и узкое расширение `scripts/check-release`. Version-файлы, `scripts/freeze-engine.py`, workflows, тесты, `harness-app/**`, файлы других зон и release/tag/Draft не редактируются. `docs/harness/РАСШИРЕНИЯ.md` и `docs/NEXTGEN-PROVIDER-COMPOSITION.md` в этом проходе не редактируются.
+- **Исторический счётчик r25/r28:** в r25 было заявлено «7 owned-путей включая `docs/README.md`», но фактические коммиты `893da42`, `2549f0f`, `f350794`, `494be52`, `5d31c67` меняли 6 файлов каждый; `docs/README.md` не менялся с PR #87 (`de467186`). Семь путей — заявленная граница владения, а не число изменённых файлов; исправлено здесь и в `WORK.md`/`ACCEPTANCE-EVIDENCE.md`.
 
 ## 4. Проверочный чек-лист
 
-Локальные проверки (фактические команды и результаты текущего прохода r25 — в разделе r25 [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md); записи по точечным тестам ниже — исторический снимок r21e, в проходе r25 они не перезапускались):
+Датированный pre-tag snapshot (исторический контекст, не текущая проверка нового тега/Draft; фактические локальные прогоны r31 — в [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md)):
 
-- [x] `./scripts/check-docs` — ожидается 0 ошибок, включая авто-обнаруженный `docs/sqwidix-v0.1.5.2` (4 markdown-файла).
-- [x] `./scripts/check-docs --release-docs v0.1.5.2` — ожидается OK для `ACCEPTANCE-EVIDENCE.md` и `USER-GUIDE.md`; проверка использует имя каталога `sqwidix-v0.1.5.2`, а не внутреннюю версию.
+- [x] `./scripts/check-docs` — 0 ошибок, включая `docs/sqwidix-v0.1.5.2`.
+- [x] `./scripts/check-docs --release-docs v0.1.5.2` — наличие `ACCEPTANCE-EVIDENCE.md` и `USER-GUIDE.md`.
 - [x] `git diff --check` — без whitespace-ошибок.
 - [x] Пять guards из корня worktree: `./scripts/check-docs`, `python3 scripts/secret_scan.py`, `python3 scripts/rename_guard.py`, `python3 scripts/gen_secret_paths.py --check`, `python3 scripts/unwired_guard.py`.
-- [x] Точечный контрактный тест `harness/tests/test_phase_m_extensions.py` после правки строки `nextgen` в `РАСШИРЕНИЯ.md` (через venv Python) — исторический снимок r21e, в r25 не перезапускался.
-- [x] Точечный регрессионный тест `harness/tests/test_timeout_disabled_and_sidecar.py` для `[model].timeout` = `"off"`/null (локальные fake-модели, без провайдеров/сети; через venv Python) — исторический снимок r21e, в r25 не перезапускался.
 
-Составной кандидат (вне изолированного docs-worktree; этим docs-писателем не редактировалось):
+Будущие действия (planned/conditional; не заявляются выполненными):
 
-- [x] Фактический `main` `de467186` (PR #87): пять version-литералов `0.1.52`, `scripts/check-release` присутствует (964 строки, dir-fd/O_NOFOLLOW, лимит 1 MiB, `re.MULTILINE`), `./scripts/check-release` и `./scripts/check-release --tag v0.1.5.2` — `rc=0` (фактические прогоны — в [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md)). Исторические снимки PR82 (`3edf66c`) / PR84 (`156ee9d`) на базе `3ced760` и промежуточный PR85 (`b531619`, merge на базе `57711da`, замещён r21e) закрыты/замещены: пять литералов `0.1.52`, `scripts/check-release` присутствовал (read-only `git show`); исторический `main` `30912e9` имел литералы `0.1.51` и не имел `scripts/check-release` — замещён `de467186` и сохранён только как исторический.
-
-Ожидает выполнения вне этой ветки/писателя (не заявляется как выполненное):
-
-- [ ] Финальный полный гейт на смерженном D1-head этой docs-ветки: сьют, `acceptance.yml` 5/5, guards, Desktop-проверки (числа и run id — только из машинных источников после фактического прогона); отдельного broad nightly full-suite workflow нет (`nightly.yml` — opt-in live acceptance), полный nightly full-suite не реализован/отсутствует. Наблюдаемый `Sqwidix Acceptance Gate` run `52760368189` на `main` `de467186` (push, head `de467186`) — **completed success, 5/5 jobs success** (`docs-and-guards` 13:32:19Z, `desktop-native` 13:33:37Z, `server-and-pg` 13:36:36Z, `desktop-renderer` 13:37:06Z, `core-and-wheels` 14:00:49Z); это гейт на `main` `de467186`, а не на смерженном D1-head этой ветки; `nightly.yml` (`Sqwidix opt-in live acceptance`) — run `52760368081` на `main` `de467186` (push): `http-502` success, `live` skipped (push event; `live` запускается только на non-push при `SQWIDIX_ENABLE_LIVE=1` и `scenario != 'http-502'`); это opt-in live workflow (один offline HTTP 502 тест), не широкий nightly full-suite; отдельного broad nightly full-test-suite workflow нет, полный nightly full-suite не реализован/отсутствует.
-- [ ] Аннотированный тег `v0.1.5.2`, сборка Draft Release workflow `release-desktop.yml`, независимая проверка вложений (`isDraft`, число вложений, `sha256sum --check --strict`, `cosign verify-blob`, совпадение вложенных документов с тегом). Read-only аудит r24 (audit context, не артефакты): ожидаемые 8 Draft-вложений — 6 файлов `dist-release` (2 `.deb`, 2 `.spdx.json`, `SHA256SUMS` 4 строки, `SHA256SUMS.sigstore.json`) + `ACCEPTANCE-EVIDENCE.md` + `USER-GUIDE.md`; контракт проверки — `isDraft`, 8 вложений, `sha256sum --check --strict` 4/4, `cosign verify-blob`.
+- [ ] Включить исправленный код (включая отдельный wrapper fix PR #92) в `main` без переписывания истории; затем новый полный гейт на исправленном `main` (сьют, guards, `acceptance.yml` 5/5, Desktop-проверки; числа и run id — только из машинных источников после фактического прогона). Наблюдаемый гейт run `52760368189` относится к историческому `main` `de467186` и не является новым гейтом.
+- [ ] По явному действию владельца пересоздать тег `v0.1.5.2` на исправленном `main` (старый объект `9cc2936563418e0e6355d4010519aee7fc5ea731` остаётся исторической записью), собрать Draft Release workflow `release-desktop.yml` и независимо проверить вложения (`isDraft`, число вложений, `sha256sum --check --strict`, `cosign verify-blob`, совпадение вложенных документов с тегом). Ожидаемые 8 Draft-вложений по историческому r24-контракту: 6 файлов `dist-release` (2 `.deb`, 2 `.spdx.json`, `SHA256SUMS` 4 строки, `SHA256SUMS.sigstore.json`) + `ACCEPTANCE-EVIDENCE.md` + `USER-GUIDE.md`.
+- [ ] Записать post-verification receipt в `main` отдельным явно помеченным обновлением; до этого `post_verification_receipt.state = not-yet-recorded`, а новые тег/Draft не заявляются созданными или проверенными.
 - [ ] Решение владельца о публикации (в `done` не входит; не запрашивается этим документом).
 
 ## 5. Честные ограничения
@@ -69,5 +93,5 @@
 - Старые child/approval stores (schema 1) fail-closed: unowned legacy child recipes и непустые legacy pending queues отклоняются; legacy saved approvals не дают разрешений и требуют нового явного жеста.
 - `sessions export --summary` — только локальные сессии (в профиле `[server]` нужен `--offline`); сводка не является контекстом модели, разрешением или доказательством приёмки.
 - PR #83 устраняет падение `TypeError` при отключённом таймауте модели и сохраняет off-режим btw-таймаута sidecar; проверка — только локальные fake-модели/регрессии, живые провайдеры, model-quality и production-активация не заявляются.
-- Draft Release не опубликован; финальный гейт/тег/Draft pending. `Sqwidix opt-in live acceptance` run `52760368081` на `de467186` completed success только потому, что job `live` — skipped (push event; `live` запускается только на non-push при `SQWIDIX_ENABLE_LIVE=1` и `scenario != 'http-502'`); живые провайдеры и model-quality не заявляются. Этот workflow — `nightly.yml`; он не полный nightly full-suite (job `http-502` — один offline тест, `live` skipped), отдельного широкого nightly full-suite workflow нет. PR #88 (r23b, открыт) не входит в frozen 0.1.5.2 и не заявляется. Read-only аудит r24 — audit context (ожидаемые 8 Draft-вложений, контракт проверки), артефакты не заявляются; `scripts/check-release` проверяет лишь локальные метаданные и не доказывает Draft/CI.
+- `scripts/check-release` проверяет только локальные метаданные и не доказывает удалённый тег, Draft, вложения, подписи или CI. Старые тег `9cc29365...` и Draft `504125623` — историческая запись (не verified/accepted); новый тег/Draft и post-verification receipt не созданы и не подтверждены на момент этого снимка. Публикация не выполнялась. В actual `main` `5d31c67` отсутствует wrapper fix (PR #92); новый тег нельзя резать только из `5d31c67`.
 - Известные расхождения документации вне owned-зоны перечислены в [WORK.md](./WORK.md) и [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md) и не исправлялись.
