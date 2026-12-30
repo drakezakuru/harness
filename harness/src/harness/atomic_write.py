@@ -205,11 +205,13 @@ def safe_append_private_line(directory: Path | str, name: str, line: str, *, mod
     root = _canonical_existing_private_dir(directory)
     if root is None:
         raise ToolError("небезопасный каталог: отсутствует")
-    dir_fd, root_dev = _open_dir_chain(root, [])
+    parts = _validate_rel_parts(name)
+    dir_fd, root_dev = _open_dir_chain(root, parts[:-1])
+    target = parts[-1]
     file_fd = -1
     try:
         try:
-            before = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+            before = os.stat(target, dir_fd=dir_fd, follow_symlinks=False)
         except FileNotFoundError:
             before = None
         except OSError as exc:
@@ -219,7 +221,7 @@ def safe_append_private_line(directory: Path | str, name: str, line: str, *, mod
         flags = (os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
                  | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
         try:
-            file_fd = os.open(name, flags, mode, dir_fd=dir_fd)
+            file_fd = os.open(target, flags, mode, dir_fd=dir_fd)
         except OSError as exc:
             raise ToolError(f"не записать {name}: {type(exc).__name__}") from exc
         opened = os.fstat(file_fd)
