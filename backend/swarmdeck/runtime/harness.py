@@ -77,6 +77,14 @@ COPY_BEAT_AFTER = 20.0  # копия входа дольше этого срок
 STOP_WAIT = 30.0  # сколько reap ждёт выхода потока после сигнала остановки
 FOREIGN_GRACE = timedelta(seconds=120)  # запуск чужого/прежнего процесса считается физически ушедшим только после двух lease
 _STOP_CODES = {ErrorCode.stale_run, ErrorCode.system_paused, ErrorCode.not_found, ErrorCode.authority_unavailable}
+_FAILED_STOPS = frozenset({"model_error", "protocol_errors", "crash", "child_crash"})
+_FAILED_STOP_TEXT = {
+    "model_error": "модель не ответила",
+    "protocol_errors": "ошибки протокола",
+    "crash": "падение харнесса",
+    "child_crash": "дочерний агент завершился аварийно",
+}
+_FAILURE_REASON_MAX = 1024
 Resolver = object  # .resolve(role: str, important: bool) -> Awaitable[str]
 
 
@@ -159,6 +167,22 @@ def cleanup_published_result(out_dir: Path) -> None:
     """Убрать байты несостоявшейся публикации вместе с каталогом конфликтов слияния."""
     shutil.rmtree(out_dir, ignore_errors=True)
     shutil.rmtree(Path(out_dir).parent / "conflicts", ignore_errors=True)
+
+
+def _bounded_failure_reason(stop_reason: str, summary: object) -> str:
+    """Непустая безопасная причина отказа: сохраняет summary, иначе даёт текст по stop_reason."""
+    if isinstance(summary, str) and summary.strip():
+        return summary if len(summary) <= _FAILURE_REASON_MAX else summary[:_FAILURE_REASON_MAX]
+    return _FAILED_STOP_TEXT.get(stop_reason, "аварийная остановка запуска")
+
+
+def _terminal_outcome(report) -> tuple[str, str | None]:
+    """Единая таблица исхода серверного запуска: аварийные stop-причины -> failed, не partial."""
+    if report.stop_reason == "finish" and not bool(getattr(report, "partial", False)):
+        return "completed", None
+    if report.stop_reason in _FAILED_STOPS:
+        return "failed", _bounded_failure_reason(report.stop_reason, getattr(report, "summary", ""))
+    return "partial", None
 
 
 class HarnessActuator:
@@ -536,12 +560,7 @@ class HarnessActuator:
     # ---- итог -------------------------------------------------------------------------------------------------------
 
     async def _publish(self, started: StartedTaskRun, prepared, report, run_dir: Path) -> None:
-        if report.stop_reason == "finish" and not report.partial:
-            outcome, reason = "completed", None
-        elif report.stop_reason == "model_error":
-            outcome, reason = "failed", report.summary or "модель не ответила"
-        else:
-            outcome, reason = "partial", None
+        outcome, reason = _terminal_outcome(report)
         limitations = [item.strip() for item in (report.limitations or "").split(";") if item.strip()][:20]
         if report.unknown_usage_calls:
             limitations.append(f"unknown_usage_calls={report.unknown_usage_calls}")
