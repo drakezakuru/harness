@@ -10,12 +10,15 @@ Exit codes:
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 import sys
 import tomllib
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).absolute().parent.parent
+MAX_METADATA_BYTES = 1024 * 1024
 
 MANIFESTS = (
     ("harness/pyproject.toml", "toml"),
@@ -53,6 +56,13 @@ Root is resolved relative to this script file (scripts/check-release -> parent.p
 there is no --root option. Copy this file to <fixture>/scripts/check-release to test a
 temporary fixture checkout. No files are written, no subprocess or network is used,
 and no live tag, GitHub Draft Release or publication state is queried or claimed.
+
+All checked paths are inspected with lstat/no-follow semantics: every directory
+component must be a real (non-symlink) directory and every checked file must be a
+regular (non-symlink) file. Symlinks anywhere in a checked path fail. Metadata
+files (version manifests, CHANGELOG.md, docs/PLAN-QUEUE.md, docs/README.md and
+release-doc files) are bounded to 1 MiB (1048576 bytes); larger files fail
+cleanly instead of being read in full.
 
 MODES
   (no arguments)       Validate the current checkout. The five version manifests must
@@ -107,24 +117,111 @@ def clip(value: object, limit: int = 100) -> str:
     return text if len(text) <= limit else text[: limit - 3] + "..."
 
 
-def read_text(rel: str) -> tuple[str | None, str | None]:
-    path = REPO_ROOT / rel
-    try:
-        if not path.is_file():
+def checked_parts(rel: str) -> tuple[str, ...] | None:
+    parts = Path(rel).parts
+    if not parts or Path(rel).is_absolute() or ".." in parts:
+        return None
+    return parts
+
+
+def stat_checked_file(
+    rel: str, *, optional: bool
+) -> tuple[os.stat_result | None, str | None]:
+    """lstat every path component; accept only a bounded regular file, no symlinks."""
+    parts = checked_parts(rel)
+    if parts is None:
+        return None, f"{rel}: invalid path"
+    cur = REPO_ROOT
+    for index, part in enumerate(parts):
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            if optional:
+                return None, None
             return None, f"{rel}: file missing"
-        return path.read_text(encoding="utf-8"), None
-    except (OSError, UnicodeError) as exc:
+        except OSError as exc:
+            return None, f"{rel}: could not inspect ({exc.__class__.__name__})"
+        if stat.S_ISLNK(st.st_mode):
+            return None, f"{rel}: symlink not allowed ({part})"
+        if index < len(parts) - 1:
+            if not stat.S_ISDIR(st.st_mode):
+                return None, f"{rel}: path component is not a directory ({part})"
+        else:
+            if not stat.S_ISREG(st.st_mode):
+                return None, f"{rel}: not a regular file"
+            if st.st_size > MAX_METADATA_BYTES:
+                return (
+                    None,
+                    f"{rel}: exceeds metadata size limit of {MAX_METADATA_BYTES} bytes",
+                )
+            return st, None
+    return None, f"{rel}: invalid path"
+
+
+def stat_checked_dir(rel: str) -> tuple[os.stat_result | None, str | None]:
+    """lstat every path component; accept only a real (non-symlink) directory."""
+    parts = checked_parts(rel)
+    if parts is None:
+        return None, f"{rel}: invalid path"
+    cur = REPO_ROOT
+    for part in parts:
+        cur = cur / part
+        try:
+            st = os.lstat(cur)
+        except FileNotFoundError:
+            return None, f"{rel}: directory missing"
+        except OSError as exc:
+            return None, f"{rel}: could not inspect ({exc.__class__.__name__})"
+        if stat.S_ISLNK(st.st_mode):
+            return None, f"{rel}: symlink not allowed ({part})"
+        if not stat.S_ISDIR(st.st_mode):
+            return None, f"{rel}: not a directory"
+        last = st
+    return last, None
+
+
+def read_text(
+    rel: str, *, optional: bool = False
+) -> tuple[str | None, str | None]:
+    st, error = stat_checked_file(rel, optional=optional)
+    if error:
+        return None, error
+    if st is None:
+        return None, None
+    path = REPO_ROOT / rel
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+    fd = -1
+    try:
+        fd = os.open(path, flags)
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode):
+            return None, f"{rel}: not a regular file"
+        if opened.st_size > MAX_METADATA_BYTES:
+            return None, (
+                f"{rel}: exceeds metadata size limit of {MAX_METADATA_BYTES} bytes"
+            )
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            data = handle.read(MAX_METADATA_BYTES + 1)
+    except OSError as exc:
         return None, f"{rel}: could not read ({exc.__class__.__name__})"
+    finally:
+        if fd != -1:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+    if len(data) > MAX_METADATA_BYTES:
+        return None, f"{rel}: exceeds metadata size limit of {MAX_METADATA_BYTES} bytes"
+    try:
+        return data.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return None, f"{rel}: could not read (UnicodeDecodeError)"
 
 
 def read_text_optional(rel: str) -> tuple[str | None, str | None]:
-    path = REPO_ROOT / rel
-    try:
-        if not path.exists() and not path.is_symlink():
-            return None, None
-    except OSError as exc:
-        return None, f"{rel}: could not read ({exc.__class__.__name__})"
-    return read_text(rel)
+    return read_text(rel, optional=True)
 
 
 def internal_for_tag(tag: str) -> str | None:
@@ -385,19 +482,22 @@ def check_changelog(target_tag: str, target_internal: str) -> tuple[list[str], s
 
 def check_release_docs(target_tag: str) -> tuple[list[str], str | None]:
     rel_dir = f"docs/sqwidix-{target_tag}"
-    directory = REPO_ROOT / rel_dir
-    if not directory.is_dir():
-        return [f"{rel_dir}: release documentation directory missing"], None
+    _directory_st, directory_error = stat_checked_dir(rel_dir)
+    if directory_error:
+        if directory_error.endswith(": directory missing"):
+            return [f"{rel_dir}: release documentation directory missing"], None
+        return [directory_error], None
     errors: list[str] = []
     for name in REQUIRED_RELEASE_DOCS:
-        path = directory / name
-        try:
-            if not path.is_file():
-                errors.append(f"{rel_dir}/{name}: missing")
-            elif path.stat().st_size == 0:
-                errors.append(f"{rel_dir}/{name}: empty")
-        except OSError as exc:
-            errors.append(f"{rel_dir}/{name}: could not stat ({exc.__class__.__name__})")
+        rel_file = f"{rel_dir}/{name}"
+        path_st, path_error = stat_checked_file(rel_file, optional=False)
+        if path_error:
+            if path_error.endswith(": file missing"):
+                errors.append(f"{rel_file}: missing")
+            else:
+                errors.append(path_error)
+        elif path_st is None or path_st.st_size == 0:
+            errors.append(f"{rel_file}: empty")
     if errors:
         return errors, None
     return [], (
@@ -641,12 +741,12 @@ def run_next() -> int:
     next_internal = f"0.1.{50 + number + 1}"
     errors: list[str] = []
 
-    docs_dir = REPO_ROOT / "docs" / f"sqwidix-{next_tag}"
-    try:
-        if docs_dir.exists() or docs_dir.is_symlink():
-            errors.append(f"docs/sqwidix-{next_tag}: next-version release docs already exist")
-    except OSError as exc:
-        errors.append(f"docs/sqwidix-{next_tag}: could not inspect ({exc.__class__.__name__})")
+    rel_docs_dir = f"docs/sqwidix-{next_tag}"
+    _dir_st, dir_error = stat_checked_dir(rel_docs_dir)
+    if dir_error is None:
+        errors.append(f"{rel_docs_dir}: next-version release docs already exist")
+    elif not dir_error.endswith(": directory missing"):
+        errors.append(dir_error)
 
     changelog_text, changelog_error = read_text_optional("CHANGELOG.md")
     if changelog_error:
