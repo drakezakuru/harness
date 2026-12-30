@@ -282,6 +282,37 @@ test("Electron preset import dialog is a real modal with contained Tab, import-o
       };
     }, native.workspace);
 
+    // Deterministic deferred native confirmation: real main confirmation flow stays intact, but the
+    // preset import owner prompt stays unresolved until released, proving stale confirmImport() settlement.
+    await native.app.evaluate(({ dialog }) => {
+      type PendingConfirm = { resolve: (accepted: boolean) => void };
+      type ConfirmController = {
+        calls: number;
+        pending: Map<number, PendingConfirm>;
+        original: (...args: unknown[]) => Promise<unknown>;
+      };
+      const d = dialog as unknown as Record<string, unknown>;
+      const original = d.showMessageBox as (...args: unknown[]) => Promise<unknown>;
+      const state: ConfirmController = { calls: 0, pending: new Map(), original };
+      (globalThis as unknown as { __sqwidixPresetConfirm?: ConfirmController }).__sqwidixPresetConfirm = state;
+      d.showMessageBox = (...args: unknown[]) => {
+        const options = args.at(-1) as { detail?: string } | undefined;
+        if (typeof options?.detail !== "string" || !options.detail.startsWith("presets.import")) {
+          return original(...args);
+        }
+        state.calls += 1;
+        const call = state.calls;
+        return new Promise((resolve) => {
+          state.pending.set(call, {
+            resolve: (accepted) => {
+              if (!state.pending.delete(call)) return;
+              resolve({ response: accepted ? 1 : 0, checkboxChecked: false });
+            },
+          });
+        });
+      };
+    });
+
     const readPicker = async () =>
       native.app.evaluate(() => {
         type PickerState = { calls: number; inFlight: number; maxInFlight: number; reentrant: number; pending: Map<number, unknown> };
@@ -323,7 +354,7 @@ test("Electron preset import dialog is a real modal with contained Tab, import-o
       release: { kind: "cancel" } | { kind: "file"; path: string },
       call: number | null = null,
     ) => {
-      const released = await native.app.evaluate((_electron, input) => {
+      const released = await native.app.evaluate(async (_electron, input) => {
         const state = (globalThis as unknown as {
           __sqwidixPresetPicker?: { pending: Map<number, { resolve: (result: unknown) => void }> };
         }).__sqwidixPresetPicker;
@@ -333,6 +364,8 @@ test("Electron preset import dialog is a real modal with contained Tab, import-o
         if (!pending) return false;
         if (input.release.kind === "cancel") pending.resolve({ canceled: true, filePaths: [] });
         else pending.resolve({ canceled: false, filePaths: [input.release.path] });
+        // Let the main-process continuation and IPC reply run before returning to the test.
+        await new Promise<void>((resolve) => setImmediate(resolve));
         return true;
       }, { release, call });
       expect(
@@ -351,9 +384,85 @@ test("Electron preset import dialog is a real modal with contained Tab, import-o
       expect(armed, "one-shot overlap permit armed while the abandoned picker is still pending").toBe(true);
     };
 
-    // Renderer -> main -> renderer checkpoint on the same IPC channel. The stale picker's reply was sent
-    // before this reply, so its promise continuation (including the guarded finally) has run before the
-    // unchanged pending UI is asserted, without setTimeout/sleep racing.
+    const readConfirmation = async () =>
+      native.app.evaluate(() => {
+        const state = (globalThis as unknown as {
+          __sqwidixPresetConfirm?: { calls: number; pending: Map<number, unknown> };
+        }).__sqwidixPresetConfirm;
+        return {
+          calls: state?.calls ?? -1,
+          pending: state ? state.pending.size : -1,
+        };
+      });
+
+    const waitForPendingConfirmation = async (expectedCalls: number) => {
+      await expect.poll(
+        async () => (await readConfirmation()).pending > 0,
+        { message: "native preset import confirmation entered a real pending promise" },
+      ).toBe(true);
+      expect(await readConfirmation(), "stable pending checkpoint: exactly one unresolved native confirmation").toEqual({
+        calls: expectedCalls,
+        pending: 1,
+      });
+    };
+
+    const releaseConfirmation = async (accepted: boolean, call: number) => {
+      const released = await native.app.evaluate(async (_electron, input) => {
+        const state = (globalThis as unknown as {
+          __sqwidixPresetConfirm?: { pending: Map<number, { resolve: (accepted: boolean) => void }> };
+        }).__sqwidixPresetConfirm;
+        const pending = state?.pending.get(input.call);
+        if (!pending) return false;
+        pending.resolve(input.accepted);
+        // Let the main-process continuation and IPC reply run before returning to the test.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        return true;
+      }, { accepted, call });
+      expect(released, `native confirmation #${call} was still pending when released`).toBe(true);
+    };
+
+    // Browser and React suppress real clicks on disabled controls, so a plain DOM click does not enter
+    // pick(). Resolve the mounted React onClick handler through the React props key and invoke it directly
+    // (outside disabled DOM suppression) to exercise the real pick() reentrancy guard.
+    const startPickWithFastReentry = async (message: string) => {
+      const result = await chooseButton.evaluate((button) => {
+        // First mounted-handler entry starts pick() synchronously before React commits disabled state;
+        // an actual DOM click then targets the still-enabled React control, and a second direct handler
+        // entry deterministically re-enters pick() with the same pre-disable state.
+        const element = button as HTMLButtonElement;
+        const key = Object.getOwnPropertyNames(element).find((name) => name.startsWith("__reactProps$"));
+        const props = key ? (element as unknown as Record<string, { onClick?: (event?: unknown) => void }>)[key] : undefined;
+        const handler = props?.onClick;
+        if (typeof handler !== "function") return { handlerFound: false, invocations: 0, clickAccepted: false };
+        const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+        handler(event);
+        const clickAccepted = element.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+        handler(event);
+        return { handlerFound: true, invocations: 2, clickAccepted };
+      });
+      expect(result, message).toEqual({ handlerFound: true, invocations: 2, clickAccepted: true });
+    };
+    const invokeMountedPickHandler = async (times: number, message: string) => {
+      const result = await chooseButton.evaluate((button, count) => {
+        const element = button as HTMLButtonElement;
+        const key = Object.getOwnPropertyNames(element).find((name) => name.startsWith("__reactProps$"));
+        const props = key ? (element as unknown as Record<string, { onClick?: (event?: unknown) => void }>)[key] : undefined;
+        const handler = props?.onClick;
+        if (typeof handler !== "function") return { handlerFound: false, invocations: 0 };
+        const event = new MouseEvent("click", { bubbles: true, cancelable: true });
+        let invocations = 0;
+        for (let i = 0; i < count; i += 1) {
+          handler(event);
+          invocations += 1;
+        }
+        return { handlerFound: true, invocations };
+      }, times);
+      expect(result, message).toEqual({ handlerFound: true, invocations: times });
+    };
+
+    // Renderer -> main -> renderer checkpoint on the same IPC channel, run after the main-side release
+    // barrier has already dispatched the stale reply. Its promise continuation (including the guarded
+    // finally) has run before the unchanged pending UI is asserted, without setTimeout/sleep racing.
     const settleRendererIpc = async () => {
       const checkpoint = await page.evaluate(async () => {
         const api = (window as Window & { harnessDesktop?: { rpc?: (request: { type: string }) => Promise<{ ok: boolean }> } }).harnessDesktop;
@@ -470,13 +579,14 @@ test("Electron preset import dialog is a real modal with contained Tab, import-o
     });
 
     // Fresh successful re-pick of synthetic archive B: B replaces A, the old trust is cleared, Import stays enabled.
-    await chooseButton.click();
+    // Fast synchronous reentry starts pick(), attempts an actual DOM click before React disables the control,
+    // and invokes the mounted React onClick handler again; pick()'s synchronous inFlightRef guard must keep
+    // this to one native picker call.
+    await startPickWithFastReentry("fast pre-disable reentry enters the mounted React onClick handler twice with one native picker call");
     await waitForPendingPicker(4);
     expect((await expectPendingControlsDisabled()).activeIsDialog, "busy pending re-pick parks focus on the modal dialog").toBe(true);
-    // A duplicate activation attempt while pending must not reach main a second time.
-    await chooseButton.evaluate((button) => {
-      (button as HTMLButtonElement).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    });
+    // Invoking the mounted React onClick handler twice while busy must hit the pick() guard, not main.
+    await invokeMountedPickHandler(2, "while busy, direct React onClick reentry still enters the guarded pick() handler twice");
     expect(await readPicker(), "no reentrant or duplicate native picker call while pending").toEqual({
       calls: 4, inFlight: 1, maxInFlight: 1, reentrant: 0, pending: true,
     });
@@ -533,9 +643,7 @@ test("Electron preset import dialog is a real modal with contained Tab, import-o
       "new-session picker overlaps the abandoned pending picker exactly once",
     );
     expect((await expectPendingControlsDisabled()).activeIsDialog, "new-session pending picker parks focus on the modal dialog").toBe(true);
-    await chooseButton.evaluate((button) => {
-      (button as HTMLButtonElement).dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
-    });
+    await invokeMountedPickHandler(2, "after the one-shot overlap permit is consumed, direct React onClick reentry while busy cannot start a third native picker");
     expect(await readPicker(), "no reentrant native picker call after the one-shot overlap permit is consumed").toEqual({
       calls: 6, inFlight: 2, maxInFlight: 2, reentrant: 0, pending: true,
     });
@@ -567,6 +675,63 @@ test("Electron preset import dialog is a real modal with contained Tab, import-o
     await expect(importButton).toBeEnabled();
     expect(await readPicker(), "new-session picker completes after stale settlement with no duplicate native call").toEqual({
       calls: 6, inFlight: 0, maxInFlight: 2, reentrant: 0, pending: false,
+    });
+
+    // Stale import settlement: with archive B selected, Import starts the real native owner confirmation.
+    // Hold that confirmation pending, close/reopen, start a new-session picker, then decline the abandoned
+    // confirmation; stale confirmImport() settlement must neither clear the new busy state nor alter the session.
+    await importButton.click();
+    await waitForPendingConfirmation(1);
+    expect((await expectPendingControlsDisabled()).activeIsDialog, "pending import confirmation disables controls and parks focus on the modal dialog").toBe(true);
+    await closeButton.click();
+    await expect(importDialog).toHaveCount(0);
+    await expect(settings).toBeVisible();
+    await expect(trigger).toBeFocused();
+    expect(await readConfirmation(), "closing while import confirmation is pending keeps the abandoned confirmation pending").toEqual({
+      calls: 1, pending: 1,
+    });
+
+    await trigger.click();
+    await expect(importDialog).toBeVisible();
+    await expect(chooseButton).toBeEnabled();
+    await expect(chooseButton).toBeFocused();
+    await expect(importDialog.getByText("No archive selected", { exact: true })).toBeVisible();
+    await expect(importDialog.getByText("synthetic-b.tar.gz", { exact: true })).toHaveCount(0);
+    await expect(trustBox).not.toBeChecked();
+    await expect(trustBox).toBeEnabled();
+    await expect(importButton).toBeDisabled();
+    await expect(importDialog.getByRole("alert")).toHaveCount(0);
+
+    await chooseButton.click();
+    await waitForPickerState(
+      { calls: 7, inFlight: 1, maxInFlight: 2, reentrant: 0, pending: true },
+      "new-session picker #7 enters a pending promise while the stale import confirmation remains pending",
+    );
+    expect((await expectPendingControlsDisabled()).activeIsDialog, "new-session picker #7 parks focus on the modal dialog").toBe(true);
+    await releaseConfirmation(false, 1);
+    await settleRendererIpc();
+    await expect(importDialog).toBeVisible();
+    await expect(importDialog.getByText("No archive selected", { exact: true })).toBeVisible();
+    await expect(importDialog.getByText("synthetic-a.tar.gz", { exact: true })).toHaveCount(0);
+    await expect(importDialog.getByText("synthetic-b.tar.gz", { exact: true })).toHaveCount(0);
+    await expect(importDialog.getByRole("alert")).toHaveCount(0);
+    expect(await readConfirmation(), "stale declined confirmation settled cleanly").toEqual({ calls: 1, pending: 0 });
+    expect((await expectPendingControlsDisabled()).activeIsDialog, "stale import settlement leaves the new session busy state disabled and parked focus intact").toBe(true);
+    expect(await readPicker(), "stale import settlement leaves the new native picker pending once").toEqual({
+      calls: 7, inFlight: 1, maxInFlight: 2, reentrant: 0, pending: true,
+    });
+
+    await releasePicker({ kind: "file", path: archiveA }, 7);
+    await expect(chooseButton).toBeEnabled();
+    await expect(chooseButton).toBeFocused();
+    await expect(importDialog.getByText("synthetic-a.tar.gz", { exact: true })).toBeVisible();
+    await expect(importDialog.getByText("1 KiB", { exact: true })).toBeVisible();
+    await expect(importDialog.getByText("synthetic-b.tar.gz", { exact: true })).toHaveCount(0);
+    await expect(trustBox).not.toBeChecked();
+    await expect(importDialog.getByRole("alert")).toHaveCount(0);
+    await expect(importButton).toBeEnabled();
+    expect(await readPicker(), "new-session picker #7 completes after stale import settlement with no duplicate native call").toEqual({
+      calls: 7, inFlight: 0, maxInFlight: 2, reentrant: 0, pending: false,
     });
 
     await cancelButton.click();
