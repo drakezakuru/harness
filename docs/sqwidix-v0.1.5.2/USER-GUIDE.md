@@ -2,7 +2,7 @@
 
 Целевая внутренняя версия: `0.1.52` (тег `v0.1.5.2` ↔ `0.1.52`).
 Статус: release candidate, `in_progress` до финального гейта, тега и проверки Draft; публикация не выполнялась.
-База: фактический `main` `30912e9` (PR #83 влит 2026-12-30 12:49:07Z; PR #81 влит 2026-12-30 12:34:16Z; 93 коммита / 248 файлов после `v0.1.5.1`).
+База: фактический `main` `de467186` (PR #87 влит 2026-12-30 13:31:22Z; PR #83 `30912e9` влит 2026-12-30 12:49:07Z; PR #81 `57711da` влит 2026-12-30 12:34:16Z; 94 коммита / 262 файла после `v0.1.5.1`; все пять version-манифестов = `0.1.52`, `scripts/check-release` присутствует — 964 строки, dir-fd/O_NOFOLLOW, лимит 1 MiB, `re.MULTILINE`). Исторический снимок `30912e9` (93/248, литералы `0.1.51`, без `scripts/check-release`) замещён и сохранён только как исторический.
 
 ## Установка и запуск
 
@@ -27,9 +27,9 @@ python3 -m venv .venv
 
 ### Desktop (Electron-only)
 
-Desktop — только Electron: Tauri/Rust Desktop удалён в `0.1.4.0.7`, лицензия `harness-app/` остаётся AGPL-3.0-or-later. Workflow `.github/workflows/release-desktop.yml` собирает подписанные Linux `.deb` для архитектур `x64` и `arm64` и прикрепляет их вместе с `docs/sqwidix-<tag>/ACCEPTANCE-EVIDENCE.md` и `USER-GUIDE.md` к создаваемому **Draft Release** (сам Draft не публикуется). Имя файла — `Sqwidix-Electron-<внутренняя версия>-linux-<x64|arm64>.deb` (целевая внутренняя версия `0.1.52`; отображение тега: `v0.1.5.N` ↔ `0.1.(50+N)`).
+Desktop — только Electron: Tauri/Rust Desktop удалён в `0.1.4.0.7`, лицензия `harness-app/` остаётся AGPL-3.0-or-later. Workflow `.github/workflows/release-desktop.yml` собирает подписанные Linux `.deb` для архитектур `x64` и `arm64` и прикрепляет их вместе с `docs/sqwidix-<tag>/ACCEPTANCE-EVIDENCE.md` и `USER-GUIDE.md` к создаваемому **Draft Release** (сам Draft не публикуется). Имя файла — `Sqwidix-Electron-<внутренняя версия>-linux-<x64|arm64>.deb` (в фактическом `main` `de467186` внутренняя версия уже `0.1.52`; отображение тега: `v0.1.5.N` ↔ `0.1.(50+N)`). Read-only аудит r24 (audit context, не артефакты) ожидает 8 Draft-вложений: 6 файлов `dist-release` (`2` `.deb`, `2` `.spdx.json`, `SHA256SUMS` из 4 строк, `SHA256SUMS.sigstore.json`) плюс `ACCEPTANCE-EVIDENCE.md` и `USER-GUIDE.md`; тег и Draft не создавались.
 
-> Примечание о документации: `README.md` и `harness-app/README.md` в фактическом `main` `30912e9` ещё содержат устаревшие или неточные подсказки (Tauri v2/AppImage в `harness-app/README.md`; `amd64` и отсутствие упоминания Draft в корневом `README.md`). Эти файлы вне ownership данного docs-прохода и не исправлялись; расхождения перечислены в [WORK.md](./WORK.md) и [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md).
+> Примечание о документации: `README.md` и `harness-app/README.md` в фактическом `main` `de467186` (как и в историческом `30912e9`) ещё содержат устаревшие или неточные подсказки (Tauri v2/AppImage в `harness-app/README.md`; `amd64` и отсутствие упоминания Draft в корневом `README.md`). Эти файлы вне ownership данного docs-прохода и не исправлялись; расхождения перечислены в [WORK.md](./WORK.md) и [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md).
 
 ## Что нового в 0.1.5.2
 
@@ -94,4 +94,4 @@ Desktop — только Electron: Tauri/Rust Desktop удалён в `0.1.4.0.7
 
 - NextGen-контур остаётся экспериментальным: `sqwidix nextgen` — fixture-only без провайдеров и сервисов; `nextgen_provider_cli` — CLI/API-only с offline loopback fixtures и явным одноразовым owner ACK для `run-once`; `nextgen_curated_memory_cli` — offline operator CLI; `nextgensqx` — provisional Phase 0. Живые провайдеры, model-quality и unattended production supervisor не заявляются.
 - PR #83 (timeout `off`/null) проверен локальными fake-моделями/регрессиями; реальные вызовы провайдеров и model-quality не заявляются.
-- Финальный полный гейт/CI, аннотированный тег `v0.1.5.2`, Draft Release и независимая проверка вложений ещё не подтверждены; публикация не выполнялась. Фактические локальные проверки этого docs-кандидата и известные расхождения документации вне ownership — в [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md), [WORK.md](./WORK.md) и [PLAN-QUEUE.md](../PLAN-QUEUE.md).
+- На момент записи: `Sqwidix Acceptance Gate` run `52760368189` на `main` `de467186` (push) — status `in_progress`, 4/5 jobs success (`docs-and-guards`, `desktop-native`, `server-and-pg`, `desktop-renderer`), `core-and-wheels` в работе (5/5 не заявляется); `Sqwidix opt-in live acceptance` run `52760368081` на `de467186` completed success только потому, что job `live` — skipped (owner opt-in disabled), живые провайдеры и model-quality не заявляются. Аннотированный тег `v0.1.5.2`, Draft Release и независимая проверка вложений ещё не выполнены и не подтверждены; публикация не выполнялась. PR #88 (r23b, открыт) не входит в frozen 0.1.5.2 и не заявляется. Фактические локальные проверки этого docs-кандидата и известные расхождения документации вне ownership — в [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md), [WORK.md](./WORK.md) и [PLAN-QUEUE.md](../PLAN-QUEUE.md).

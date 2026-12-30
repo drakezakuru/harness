@@ -4,9 +4,9 @@
 (опрос 28 отложенных 2026-12-11) + `docs/sqwidix-v0.1.4.0/WORK.md` (75 принятых).
 
 Статусы: `waiting` → `in_progress` → `done`. Версия считается `done` только когда:
-все её фазы слиты в `v0.1.4.0-work`, полный гейт зелёный (корпус ×2 профиля, матрица 10/10,
+все её фазы слиты в целевую ветку/`main` (историческая база `v0.1.4.0-work`), полный гейт зелёный (корпус ×2 профиля, матрица 10/10,
 четыре guard, acceptance.yml + nightly.yml на финальном SHA), аннотированный тег выставлен,
-Draft Release собран и независимо проверены вложения (sha256 14/14, cosign). Публикация —
+Draft Release собран и независимо проверены вложения (Electron-only `release-desktop.yml`: 8 вложений, `SHA256SUMS` 4 строки, `sha256sum --check --strict` 4/4, cosign). Публикация —
 всегда отдельное решение владельца и НЕ входит в `done`.
 
 | # | Версия | План | Статус | Вход-критерий | Что внутри |
@@ -31,7 +31,7 @@ Draft Release собран и независимо проверены вложе
 | 17 | 0.1.4.9 | `docs/sqwidix-v0.1.4.9/PLAN.md` + `WORK.md` | done | 16 закрыта | W1–W4 и D1 выполнены (`05943a9`, `44fbf2e`, `ecdc606`, `a3fe33f`), внутр. `0.1.20`: мемоизация `CycleFeed`/`StudioDiffViewer`, split `Composer.tsx`, `TODO(merge)`, `reconnectBackoffMs`/`CycleSeqDeduper`, JSONL-диагностика, слоты `children.py`, IPC 5 `presets.import` (`confirm.request`), ревизия allowlist/backlog, фиксы CI/e2e (`cf6667b`). CI `50609731537` 5/5 success; `main` ff до `844145f` (`USER-GUIDE.md` + `ACCEPTANCE-EVIDENCE.md`); тег `v0.1.4.9` (`b179192`); Draft run `50614242481` 4/4 success: `isDraft=true`, 8/8 вложений, sha256 4/4 OK, cosign `Verified OK`, docs `cmp -s` OK. Публикация не выполнялась. |
 | 18 | 0.1.5.0 | `docs/sqwidix-v0.1.5.0/PLAN.md` | done | 17 закрыта | Консолидация `0.1.5` (внутр. `0.1.50`, ветка `v0.1.5.0-work`, тег `v0.1.5.0` на `e2f8550`): W1–W5 выполнены, гейт `c516989` run `50627739278` 5/5. |
 | 19 | 0.1.5.1 | `docs/sqwidix-v0.1.5.1/PLAN.md` | done | 18 закрыта | Закрытие хвоста `0.1.5.0` + clean-room рой `0.1.5.1` (внутр. `0.1.51`, ветка `v0.1.5.1-work`): W1–W6 выполнены (`runtime_context`, Desktop UX, 0 `.ss-*`, `mission_contract`, `wave_scheduler`, `peer_mailbox`, `arena_race`, `stacked_diffs`, `tiered_memory`, `session_transfer`, `architect_editor`, `lsp_adapter`, `key_rotation`, `mcp_elicitation`, `otel_waterfall`, `ui_selftest`, `host_takeover`, `adversary_idle`, `telegram_steering`); гейт `e6f3361` run `50647869763` **5/5 success**; тег `v0.1.5.1` (Draft Release проверка). |
-| 20 | 0.1.5.2 | `docs/sqwidix-v0.1.5.2/PLAN.md` | in_progress | 19 закрыта; база — фактический `main` `30912e9` (tree `fe9cf2af`, parent `57711da`; 93 коммита / 248 файлов относительно `v0.1.5.1`); release-candidate docs/data, финальный гейт/CI/тег/Draft — pending | Release-candidate `0.1.52` (тег `v0.1.5.2` ↔ `0.1.52`, тег не выставлен): CHANGELOG `v0.1.5.2` и `docs/sqwidix-v0.1.5.2/{PLAN,WORK,ACCEPTANCE-EVIDENCE,USER-GUIDE}.md`; экспериментальный NextGen offline/fixture CLI (`sqwidix nextgen`, `python -m sqwidix.nextgen_provider_cli`, `python -m sqwidix.nextgen_curated_memory_cli`), nextgensqx offline-валидаторы; `sessions export --summary` и privacy/export guard; A20-отказ `max_output_tokens`/`provider_max_output_tokens` в конфиге; durability/rewind/journal/children/approval/delivery/CLI/TUI/web/server/MCP/desktop фиксы (включая PR #80 `3ced760`, PR #81 `57711da` — header Share transcript UI fix и PR #83 `30912e9` — безопасный `[model].timeout = "off"`/null в `ResilientModel` и sidecar btw с регрессиями `test_timeout_disabled_and_sidecar.py`). Финальный гейт, CI `acceptance.yml`/`nightly.yml`, аннотированный тег `v0.1.5.2` и проверка Draft не подтверждены; публикация не выполнялась. |
+| 20 | 0.1.5.2 | `docs/sqwidix-v0.1.5.2/PLAN.md` | in_progress | 19 закрыта; база — фактический `main` `de467186` (tree `aa4ac003`, parent `30912e9`; PR #87 влит 2026-12-30 13:31:22Z; 94 коммита / 262 файла относительно `v0.1.5.1`; все пять version-литералов `0.1.52`, `scripts/check-release` присутствует); release-candidate docs/data, финальный гейт/CI/тег/Draft — pending | Release-candidate `0.1.52` (тег `v0.1.5.2` ↔ `0.1.52`, тег не выставлен): CHANGELOG `v0.1.5.2` и `docs/sqwidix-v0.1.5.2/{PLAN,WORK,ACCEPTANCE-EVIDENCE,USER-GUIDE}.md`; экспериментальный NextGen offline/fixture CLI (`sqwidix nextgen`, `python -m sqwidix.nextgen_provider_cli`, `python -m sqwidix.nextgen_curated_memory_cli`), nextgensqx offline-валидаторы; `sessions export --summary` и privacy/export guard; A20-отказ `max_output_tokens`/`provider_max_output_tokens` в конфиге; durability/rewind/journal/children/approval/delivery/CLI/TUI/web/server/MCP/desktop фиксы (включая PR #80 `3ced760`, PR #81 `57711da` — header Share transcript UI fix, PR #83 `30912e9` — безопасный `[model].timeout = "off"`/null в `ResilientModel` и sidecar btw с регрессиями `test_timeout_disabled_and_sidecar.py`, и PR #87 `de467186` — freeze: пять version-литералов `0.1.52`, `scripts/check-release` 964 строки с dir-fd/O_NOFOLLOW, лимитом 1 MiB и `re.MULTILINE`, тесты `tests/test_check_release.py` и `harness/tests/test_release_version_sync.py`). Наблюдаемые CI-факты на `de467186` (push): `Sqwidix Acceptance Gate` run `52760368189` — status `in_progress`, 4/5 jobs success (`docs-and-guards`, `desktop-native`, `server-and-pg`, `desktop-renderer`), `core-and-wheels` в работе (5/5 не заявляется); `Sqwidix opt-in live acceptance` run `52760368081` — completed success только потому, что job `live` — skipped (owner opt-in disabled), живые провайдеры/model-quality не заявляются. Аннотированный тег `v0.1.5.2`, Draft Release, вложения и nightly не подтверждены; guard проверяет только локальные метаданные; PR #88 (r23b, открыт) не входит в frozen 0.1.5.2; публикация не выполнялась. |
 
 ## Протокол продвижения (одно и то же для каждой версии)
 
@@ -203,8 +203,8 @@ Draft Release собран и независимо проверены вложе
   `ACCEPTANCE-EVIDENCE.md` как исторический; статусы оставались `in_progress`; run id и числа CI не
   заявлялись; публикация не выполнялась.
 
-- Проверка очереди 2026-12-30 (r21e): **0.1.5.2 — release candidate (`in_progress`)**. База — фактический
-  `main` `30912e9e2d208962f308011ba27a7cbdecae4cfb` (tree `fe9cf2afb1a15a396b778158c27ebb51351aefdb`,
+- Историческая запись 2026-12-30 (docs-зона r21e, база `30912e9`; замещена PR #87 `de467186`): **0.1.5.2 — release candidate (`in_progress`)**. База на момент той записи —
+  исторический `main` `30912e9e2d208962f308011ba27a7cbdecae4cfb` (tree `fe9cf2afb1a15a396b778158c27ebb51351aefdb`,
   parent `57711da`; PR #83 влит 2026-12-30 12:49:07Z, PR #81 влит 12:34:16Z); относительно `v0.1.5.1` —
   93 коммита / 248 файлов (102734 вставки / 1769 удалений). В свежей изолированной docs-зоне
   (`impl/release-docs-0152-r21e`, worktree `nextgen-release-docs-r21e`, база `30912e9`) перенесены и
@@ -217,10 +217,33 @@ Draft Release собран и независимо проверены вложе
   коммита / 246 файлов) сохранены в `ACCEPTANCE-EVIDENCE.md` как исторические; head составных
   кандидатов PR82 (`3edf66c`) / PR84 (`156ee9d`) на базе `3ced760` и промежуточный PR85 (`b531619`,
   merge на базе `57711da` с docs-коммитом `989377f`) закрыты/замещены (PR85 замещён r21e) и остаются
-  только снимками ревью. В фактическом `main` `30912e9` пять version-литералов ещё `0.1.51`,
-  `scripts/check-release` отсутствует; в текущем составном кандидате на базе `30912e9` (после
-  отдельной commit-зоны Writer A) литералы станут `0.1.52` и guard появится; статусы — `in_progress`.
-  Финальный гейт/CI, аннотированный тег `v0.1.5.2`, Draft Release и независимая проверка вложений —
+  только снимками ревью. На момент той записи в `main` `30912e9` пять version-литералов были `0.1.51`,
+  `scripts/check-release` отсутствовал — исторический факт; замещено PR #87 `de467186` (литералы `0.1.52`, guard присутствует); статусы — `in_progress`.
+  Финальный гейт/CI, аннотированный тег `v0.1.5.2`, Draft Release и независимая проверка вложений на момент той записи —
   pending (не выполнялись и не подтверждены); run id, числа CI и head составного кандидата не
-  заявляются; публикация не выполнялась. Записи журнала до 2026-12-30 задним числом не
+  заявлялись; публикация не выполнялась. Записи журнала до 2026-12-30 задним числом не
   переписывались; актуальные статусы версий — в таблице выше.
+
+- Проверка очереди 2026-12-30 (pre-tag D1 docs r25): **0.1.5.2 — release candidate (`in_progress`)**.
+  База — фактический `main` `de467186cfc2e2a330db970cdff3a04d756d656b` (tree
+  `aa4ac00351038cc04aefaf797666de4c8360fe26`, parent `30912e9`; PR #87 влит 2026-12-30 13:31:22Z);
+  относительно `v0.1.5.1` — 94 коммита / 262 файла (104967 вставок / 1776 удалений). В `de467186` все
+  пять version-литералов равны `0.1.52`, `scripts/check-release` присутствует (964 строки;
+  dir-fd/O_NOFOLLOW, лимит 1 MiB, `re.MULTILINE`). В изолированном docs-worktree
+  `nextgen-d1-docs-0152-r25` (ветка `impl/d1-docs-0152-r25`) обновлены owned-пути: `CHANGELOG.md`,
+  `docs/sqwidix-v0.1.5.2/{PLAN,WORK,ACCEPTANCE-EVIDENCE,USER-GUIDE}.md`, `docs/PLAN-QUEUE.md`,
+  `docs/README.md` (статус `0.1.5.2` — `in_progress`, внутр. `0.1.52`; в этом проходе без изменений);
+  `docs/harness/РАСШИРЕНИЯ.md` и `docs/NEXTGEN-PROVIDER-COMPOSITION.md` уже в `de467186` (PR #87)
+  и не редактировались. Наблюдаемые CI-факты на момент записи: `Sqwidix Acceptance Gate` run
+  `52760368189` на `de467186` (push) — status `in_progress`, 4/5 jobs success (`docs-and-guards`,
+  `desktop-native`, `server-and-pg`, `desktop-renderer`), `core-and-wheels` в работе (5/5 не
+  заявляется); `Sqwidix opt-in live acceptance` run `52760368081` на `de467186` — completed success,
+  job `live` skipped (owner opt-in disabled), живые провайдеры/model-quality не заявляются.
+  Исторические снимки `30912e9` (93/248, `0.1.51`, без guard), docs-зон r21/r21d и закрытые
+  PR82/84/85 сохранены только как исторические/замещённые. Read-only аудит r24 — audit context
+  (ожидаемые 8 Draft-вложений: 6 файлов `dist-release` + `ACCEPTANCE-EVIDENCE.md` +
+  `USER-GUIDE.md`; контракт проверки — `isDraft`, 8 вложений, `sha256sum --check --strict` 4/4,
+  `cosign verify-blob`), артефакты не заявляются; guard проверяет только локальные метаданные
+  (не доказывает тег/Draft/CI). PR #88 (r23b, открыт) не входит в frozen 0.1.5.2 и не заявляется.
+  Аннотированный тег `v0.1.5.2`, Draft Release, вложения, nightly и публикация — pending/не
+  выполнялись; запись журнала до 2026-12-30 не переписывалась.
