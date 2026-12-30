@@ -833,7 +833,8 @@ def _begin_cycle_turn(state: ChatReplState, sid: str, out_fn: Callable[[str], No
     if state.cfg.cycle.profile != "simple":
         return
     try:
-        history = SimpleCycleHistory(Path(state.cfg.session.dir) / sid / "snapshots", Path(state.cfg.workspace.root))
+        session_dir = validate_session_path(Path(state.cfg.session.dir), sid)
+        history = SimpleCycleHistory(session_dir / "snapshots", Path(state.cfg.workspace.root))
         history.capture(0)
     except Exception as exc:  # noqa: BLE001 — snapshot errors never block the turn
         out_fn(f"snapshot_failed на шаге 0: {type(exc).__name__}")
@@ -847,7 +848,11 @@ def _simple_history_for(state: ChatReplState) -> SimpleCycleHistory | None:
         return state.cycle_history
     if not state.active_session_id or not SESSION_ID.fullmatch(state.active_session_id):
         return None
-    root = Path(state.cfg.session.dir) / state.active_session_id / "snapshots"
+    try:
+        session_dir = validate_session_path(Path(state.cfg.session.dir), state.active_session_id)
+    except SessionError:
+        return None
+    root = session_dir / "snapshots"
     if not (root / "index.json").is_file():
         return None
     try:
