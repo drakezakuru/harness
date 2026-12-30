@@ -1,0 +1,964 @@
+#!/usr/bin/env python3
+"""Local release-contract guard for Sqwidix (stdlib only, offline, read-only).
+
+Exit codes:
+  0 - release contract verified (or --help / --next report complete)
+  1 - contract violation(s)
+  2 - invalid CLI usage or unsupported --tag
+"""
+
+from __future__ import annotations
+
+import errno
+import json
+import os
+import re
+import stat
+import sys
+import tomllib
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).absolute().parent.parent
+MAX_METADATA_BYTES = 1024 * 1024
+O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+DIR_OPEN_FLAGS = os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
+FILE_OPEN_FLAGS = os.O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
+
+MANIFESTS = (
+    ("harness/pyproject.toml", "toml"),
+    ("harness/src/harness/__init__.py", "python"),
+    ("harness-remote/pyproject.toml", "toml"),
+    ("harness-remote/src/harness_remote/__init__.py", "python"),
+    ("harness-app/package.json", "json"),
+)
+REQUIRED_RELEASE_DOCS = (
+    "PLAN.md",
+    "WORK.md",
+    "ACCEPTANCE-EVIDENCE.md",
+    "USER-GUIDE.md",
+)
+QUEUE_STATUSES = ("waiting", "in_progress", "done")
+USAGE = "Usage: {prog} [--tag v0.1.5.N | --next | --help]"
+
+SUPPORTED_TAG_RE = re.compile(r"^v0\.1\.5\.(0|[1-9][0-9]{0,2})$")
+INTERNAL_RE = re.compile(r"^0\.1\.(0|[1-9][0-9]*)$")
+VERSION_VALUE_RE = re.compile(r"^(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)$")
+PY_VERSION_RE = re.compile(
+    r"""^[ \t]*__version__[ \t]*=[ \t]*["']([^"']*)["'][ \t]*(?:#.*)?$""",
+    re.MULTILINE,
+)
+CHANGELOG_HEADING_RE = re.compile(r"^##[ \t]+(\S+)[ \t]*$")
+PENDING_RE = re.compile(
+    r"(?i)(не\s+проверен\w*|не\s+собран\w*|не\s+выставлен\w*|pending"
+    r"|ожидает\s+(?:проверки|тега|draft|сборки))"
+)
+
+HELP_TEXT = """\
+{prog} - local release-contract guard for Sqwidix (read-only, offline, stdlib only).
+
+Root is resolved relative to this script file (scripts/check-release -> parent.parent);
+there is no --root option. Copy this file to <fixture>/scripts/check-release to test a
+temporary fixture checkout. No files are written, no subprocess or network is used,
+and no live tag, GitHub Draft Release or publication state is queried or claimed.
+
+All checked paths are traversed relative to the repository-root directory descriptor,
+one component at a time, using no-follow opens (O_NOFOLLOW/O_DIRECTORY/O_NONBLOCK
+where available; parent directories above the repository root are not restricted and
+may legitimately contain symlinks). Every checked directory component below the root
+must be a real (non-symlink) directory and every checked file must be a regular
+(non-symlink) file; symlinks anywhere below the root in a checked path fail. Final
+file identity, regular-file type and size are re-verified by fstat after open. All
+metadata files (five version manifests, CHANGELOG.md, docs/PLAN-QUEUE.md,
+docs/README.md and release-doc files) are limited to 1 MiB (1048576 bytes): files
+larger than 1048576 bytes fail cleanly with exit 1, reads are capped at 1048577 bytes,
+and invalid paths (absolute or containing '..') fail cleanly as invalid path.
+
+MODES
+  (no arguments)       Validate the current checkout. The five version manifests must
+                       agree on one internal version and map to a supported tag
+                       v0.1.5.N <-> internal 0.1.(50+N), N=0..999; that tag is the
+                       target for all checks below.
+  --tag v0.1.5.N       Validate explicit target tag (also --tag=v0.1.5.N). Strict form:
+                       v0.1.5.N with N=0..999 and no leading zeros. Target internal is
+                       0.1.(50+N); all five manifests must equal it. Malformed or
+                       unsupported tags are rejected with exit 2.
+  --next               Report the next absent target after the current manifest version:
+                       v0.1.5.(N+1) / internal 0.1.(50+N+1). Requires the five manifests
+                       to agree and map to a supported tag. Fails if the next version is
+                       already present in docs/sqwidix-<tag>/, CHANGELOG.md headings,
+                       docs/PLAN-QUEUE.md, or docs/README.md. Does not run the current
+                       release docs/queue/README contract checks.
+  --help, -h           Print this help and exit 0.
+
+CHECKS FOR A TARGET RELEASE (default and --tag)
+  1. Five version literals are present, valid, equal, and equal the target internal:
+       harness/pyproject.toml                  [project].version (TOML)
+       harness/src/harness/__init__.py         one __version__ = "..." assignment
+       harness-remote/pyproject.toml           [project].version (TOML)
+       harness-remote/src/harness_remote/__init__.py
+                                               one __version__ = "..." assignment
+       harness-app/package.json                "version" (JSON)
+  2. CHANGELOG.md top '## v...' heading equals the target tag and the first up to 8
+     non-empty body lines note the target internal version as an exact token.
+  3. docs/sqwidix-<tag>/ contains non-empty regular files: PLAN.md, WORK.md,
+     ACCEPTANCE-EVIDENCE.md, USER-GUIDE.md.
+  4. docs/PLAN-QUEUE.md version table has a row for the target version. Allowed table
+     statuses are waiting, in_progress, done. The target row must be in_progress or
+     done (waiting is stale/missing preparation). If done, the row must contain the
+     exact tag token v<version> and a Draft token (Draft/драфт/черновик), and must not
+     contain explicit pending/unverified wording. Historical rows are checked for
+     duplicates and valid statuses only.
+  5. docs/README.md version table has a row for the target version and every present
+     row is consistent: folder sqwidix-v<version>/, internal version mapping where not
+     marked '-', and status matching docs/PLAN-QUEUE.md for numeric queue rows
+     (including fixing stale waiting/done contradictions). Other queue statuses are
+     waiting, in_progress, done.
+
+Output: passing checks print 'OK: ...' lines to stdout and a final local-only summary;
+violations print 'FAIL: ...' lines to stderr and exit 1. Usage/tag errors print an
+'ERROR:' line and usage to stderr and exit 2. This guard checks local metadata only;
+it never verifies a remote tag, Draft Release, publication or CI state.
+"""
+
+
+def clip(value: object, limit: int = 100) -> str:
+    text = str(value).replace("\n", " ").replace("\r", " ")
+    return text if len(text) <= limit else text[: limit - 3] + "..."
+
+
+def checked_parts(rel: str) -> tuple[str, ...] | None:
+    parts = Path(rel).parts
+    if not parts or Path(rel).is_absolute() or ".." in parts:
+        return None
+    return parts
+
+
+def _close_quietly(fd: int) -> None:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def _open_root_dir(rel: str) -> tuple[int | None, str | None]:
+    """Open the repository root without restricting legitimate parent symlinks."""
+    try:
+        fd = os.open(
+            REPO_ROOT,
+            os.O_RDONLY | O_DIRECTORY | O_CLOEXEC,
+        )
+    except OSError as exc:
+        return None, f"{rel}: could not inspect ({exc.__class__.__name__})"
+    try:
+        st = os.fstat(fd)
+    except OSError as exc:
+        _close_quietly(fd)
+        return None, f"{rel}: could not inspect ({exc.__class__.__name__})"
+    if not stat.S_ISDIR(st.st_mode):
+        _close_quietly(fd)
+        return None, f"{rel}: could not inspect (NotADirectoryError)"
+    return fd, None
+
+
+def _open_dir_parts(
+    rel: str,
+    parts: tuple[str, ...],
+    *,
+    optional: bool,
+    missing_message: str,
+) -> tuple[int | None, os.stat_result | None, str | None]:
+    """Traverse directory components relative to a root dir fd with O_NOFOLLOW."""
+    current, error = _open_root_dir(rel)
+    if error:
+        return None, None, error
+    last_st = None
+    for part in parts:
+        try:
+            pre = os.stat(part, dir_fd=current, follow_symlinks=False)
+        except FileNotFoundError:
+            _close_quietly(current)
+            if optional:
+                return None, None, None
+            return None, None, missing_message
+        except OSError as exc:
+            _close_quietly(current)
+            return None, None, f"{rel}: could not inspect ({exc.__class__.__name__})"
+        if stat.S_ISLNK(pre.st_mode):
+            _close_quietly(current)
+            return None, None, f"{rel}: symlink not allowed ({part})"
+        if not stat.S_ISDIR(pre.st_mode):
+            _close_quietly(current)
+            return None, None, f"{rel}: not a directory"
+        try:
+            next_fd = os.open(part, DIR_OPEN_FLAGS, dir_fd=current)
+        except FileNotFoundError:
+            _close_quietly(current)
+            if optional:
+                return None, None, None
+            return None, None, missing_message
+        except OSError as exc:
+            _close_quietly(current)
+            if exc.errno == errno.ELOOP:
+                return None, None, f"{rel}: symlink not allowed ({part})"
+            if exc.errno == errno.ENOTDIR:
+                return None, None, f"{rel}: not a directory"
+            if exc.errno == errno.ENOENT:
+                if optional:
+                    return None, None, None
+                return None, None, missing_message
+            return None, None, f"{rel}: could not inspect ({exc.__class__.__name__})"
+        try:
+            opened = os.fstat(next_fd)
+        except OSError as exc:
+            _close_quietly(next_fd)
+            _close_quietly(current)
+            return None, None, f"{rel}: could not inspect ({exc.__class__.__name__})"
+        if not stat.S_ISDIR(opened.st_mode):
+            _close_quietly(next_fd)
+            _close_quietly(current)
+            return None, None, f"{rel}: not a directory"
+        _close_quietly(current)
+        current = next_fd
+        last_st = opened
+    return current, last_st, None
+
+
+def _open_checked_file(
+    rel: str, *, optional: bool, missing_message: str | None = None
+) -> tuple[int | None, os.stat_result | None, str | None]:
+    parts = checked_parts(rel)
+    if parts is None:
+        return None, None, f"{rel}: invalid path"
+    missing = missing_message or f"{rel}: file missing"
+    parent_fd, _parent_st, error = _open_dir_parts(
+        rel,
+        parts[:-1],
+        optional=optional,
+        missing_message=missing,
+    )
+    if error:
+        return None, None, error
+    if parent_fd is None:
+        return None, None, None
+    name = parts[-1]
+    try:
+        try:
+            pre = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            if optional:
+                return None, None, None
+            return None, None, missing
+        except OSError as exc:
+            return None, None, f"{rel}: could not inspect ({exc.__class__.__name__})"
+        if stat.S_ISLNK(pre.st_mode):
+            return None, None, f"{rel}: symlink not allowed ({name})"
+        if not stat.S_ISREG(pre.st_mode):
+            return None, None, f"{rel}: not a regular file"
+        if pre.st_size > MAX_METADATA_BYTES:
+            return None, None, (
+                f"{rel}: exceeds metadata size limit of {MAX_METADATA_BYTES} bytes"
+            )
+        try:
+            fd = os.open(name, FILE_OPEN_FLAGS, dir_fd=parent_fd)
+        except FileNotFoundError:
+            if optional:
+                return None, None, None
+            return None, None, missing
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                return None, None, f"{rel}: symlink not allowed ({name})"
+            if exc.errno == errno.ENOENT:
+                if optional:
+                    return None, None, None
+                return None, None, missing
+            if exc.errno == errno.ENOTDIR:
+                return None, None, f"{rel}: not a regular file"
+            return None, None, f"{rel}: could not read ({exc.__class__.__name__})"
+        try:
+            opened = os.fstat(fd)
+        except OSError as exc:
+            _close_quietly(fd)
+            return None, None, f"{rel}: could not read ({exc.__class__.__name__})"
+        if not stat.S_ISREG(opened.st_mode):
+            _close_quietly(fd)
+            return None, None, f"{rel}: not a regular file"
+        if opened.st_size > MAX_METADATA_BYTES:
+            _close_quietly(fd)
+            return None, None, (
+                f"{rel}: exceeds metadata size limit of {MAX_METADATA_BYTES} bytes"
+            )
+        if (
+            opened.st_dev != pre.st_dev
+            or opened.st_ino != pre.st_ino
+            or opened.st_nlink < 1
+        ):
+            _close_quietly(fd)
+            return None, None, f"{rel}: path changed during inspection"
+        return fd, opened, None
+    finally:
+        _close_quietly(parent_fd)
+
+
+def stat_checked_file(
+    rel: str, *, optional: bool
+) -> tuple[os.stat_result | None, str | None]:
+    """Open a checked regular file via dir-fd traversal and return its fstat."""
+    fd, st, error = _open_checked_file(rel, optional=optional)
+    if error:
+        return None, error
+    if fd is None:
+        return None, None
+    _close_quietly(fd)
+    return st, None
+
+
+def stat_checked_dir(rel: str) -> tuple[os.stat_result | None, str | None]:
+    """Open a checked real directory via dir-fd traversal and return its fstat."""
+    parts = checked_parts(rel)
+    if parts is None:
+        return None, f"{rel}: invalid path"
+    fd, st, error = _open_dir_parts(
+        rel,
+        parts,
+        optional=False,
+        missing_message=f"{rel}: directory missing",
+    )
+    if error:
+        return None, error
+    if fd is None:
+        return None, f"{rel}: directory missing"
+    _close_quietly(fd)
+    return st, None
+
+
+def read_text(
+    rel: str, *, optional: bool = False
+) -> tuple[str | None, str | None]:
+    fd, _st, error = _open_checked_file(rel, optional=optional)
+    if error:
+        return None, error
+    if fd is None:
+        return None, None
+    try:
+        with os.fdopen(fd, "rb") as handle:
+            fd = -1
+            data = handle.read(MAX_METADATA_BYTES + 1)
+    except OSError as exc:
+        return None, f"{rel}: could not read ({exc.__class__.__name__})"
+    finally:
+        if fd != -1:
+            _close_quietly(fd)
+    if len(data) > MAX_METADATA_BYTES:
+        return None, f"{rel}: exceeds metadata size limit of {MAX_METADATA_BYTES} bytes"
+    try:
+        return data.decode("utf-8"), None
+    except UnicodeDecodeError:
+        return None, f"{rel}: could not read (UnicodeDecodeError)"
+
+
+def read_text_optional(rel: str) -> tuple[str | None, str | None]:
+    return read_text(rel, optional=True)
+
+
+def internal_for_tag(tag: str) -> str | None:
+    match = SUPPORTED_TAG_RE.fullmatch(tag)
+    if not match:
+        return None
+    return f"0.1.{50 + int(match.group(1))}"
+
+
+def tag_for_internal(version: str) -> str | None:
+    match = INTERNAL_RE.fullmatch(version)
+    if not match:
+        return None
+    number = int(match.group(1)) - 50
+    if number < 0 or number > 999:
+        return None
+    return f"v0.1.5.{number}"
+
+
+def expected_internal_for_version(version: str) -> str | None:
+    match = re.fullmatch(r"0\.1\.5\.(0|[1-9][0-9]{0,2})", version)
+    if match:
+        return f"0.1.{50 + int(match.group(1))}"
+    if version == "0.1.4.0":
+        return "0.1.4"
+    match = re.fullmatch(r"0\.1\.4\.0\.(0|[1-9][0-9]*)", version)
+    if match:
+        return f"0.1.{4 + int(match.group(1))}"
+    match = re.fullmatch(r"0\.1\.4\.(0|[1-9][0-9]*)", version)
+    if match and int(match.group(1)) >= 1:
+        return f"0.1.{11 + int(match.group(1))}"
+    if version in {"0.1.3", "0.1.2", "0.1.1", "0.1.0"}:
+        return version
+    return None
+
+
+def extract_version(rel: str, kind: str) -> tuple[str | None, str | None]:
+    text, error = read_text(rel)
+    if error:
+        return None, error
+    assert text is not None
+    if kind == "toml":
+        try:
+            data = tomllib.loads(text)
+        except tomllib.TOMLDecodeError as exc:
+            return None, f"{rel}: invalid TOML ({clip(exc, 120)})"
+        project = data.get("project")
+        if not isinstance(project, dict) or not isinstance(project.get("version"), str):
+            return None, f"{rel}: missing [project].version string"
+        version = project["version"]
+    elif kind == "json":
+        try:
+            data = json.loads(text)
+        except json.JSONDecodeError as exc:
+            return None, f"{rel}: invalid JSON ({clip(exc, 120)})"
+        if not isinstance(data, dict) or not isinstance(data.get("version"), str):
+            return None, f"{rel}: missing version string"
+        version = data["version"]
+    else:
+        matches = PY_VERSION_RE.findall(text)
+        if len(matches) != 1:
+            return None, f"{rel}: expected exactly one __version__ assignment, found {len(matches)}"
+        version = matches[0]
+    if not VERSION_VALUE_RE.fullmatch(version):
+        return None, f"{rel}: malformed version literal {clip(version)!r}"
+    return version, None
+
+
+def load_versions() -> tuple[dict[str, str], list[str]]:
+    values: dict[str, str] = {}
+    errors: list[str] = []
+    for rel, kind in MANIFESTS:
+        version, error = extract_version(rel, kind)
+        if error:
+            errors.append(error)
+        else:
+            assert version is not None
+            values[rel] = version
+    return values, errors
+
+
+def split_table_row(line: str) -> list[str] | None:
+    stripped = line.strip()
+    if not stripped.startswith("|"):
+        return None
+    body = stripped[1:]
+    if body.endswith("|") and not body.endswith(r"\|"):
+        body = body[:-1]
+    return [cell.strip().replace(r"\|", "|") for cell in re.split(r"(?<!\\)\|", body)]
+
+
+def is_separator(cells: list[str]) -> bool:
+    return bool(cells) and all(re.fullmatch(r":?-{3,}:?", cell.strip()) for cell in cells)
+
+
+def parse_markdown_tables(text: str) -> list[tuple[list[str], list[tuple[int, list[str]]]]]:
+    tables: list[tuple[list[str], list[tuple[int, list[str]]]]] = []
+    lines = text.splitlines()
+    index = 0
+    while index < len(lines):
+        if not lines[index].lstrip().startswith("|"):
+            index += 1
+            continue
+        block: list[tuple[int, list[str]]] = []
+        while index < len(lines) and lines[index].lstrip().startswith("|"):
+            cells = split_table_row(lines[index])
+            if cells is not None:
+                block.append((index + 1, cells))
+            index += 1
+        if len(block) >= 2 and is_separator(block[1][1]):
+            tables.append((block[0][1], block[2:]))
+    return tables
+
+
+def unquote_cell(cell: str) -> str:
+    value = cell.strip()
+    if len(value) >= 2 and value.startswith("`") and value.endswith("`"):
+        value = value[1:-1].strip()
+    return value
+
+
+def normalize_header(cell: str) -> str:
+    return re.sub(r"\s+", " ", unquote_cell(cell)).strip()
+
+
+def load_queue(required: bool) -> tuple[dict[str, tuple[int, str, str]], list[str]]:
+    if required:
+        text, error = read_text("docs/PLAN-QUEUE.md")
+    else:
+        text, error = read_text_optional("docs/PLAN-QUEUE.md")
+    if error:
+        return {}, [error]
+    if text is None:
+        return {}, []
+    table = None
+    for headers, rows in parse_markdown_tables(text):
+        normalized = [normalize_header(cell) for cell in headers]
+        if "Версия" in normalized and "Статус" in normalized:
+            table = (normalized, rows)
+            break
+    if table is None:
+        return {}, ["docs/PLAN-QUEUE.md: version status table not found"]
+    headers, rows = table
+    version_index = headers.index("Версия")
+    status_index = headers.index("Статус")
+    records: dict[str, tuple[int, str, str]] = {}
+    errors: list[str] = []
+    for lineno, cells in rows:
+        if len(cells) <= max(version_index, status_index):
+            if any(cell.strip() for cell in cells):
+                errors.append(f"docs/PLAN-QUEUE.md:{lineno}: malformed table row")
+            continue
+        version = unquote_cell(cells[version_index])
+        if not re.fullmatch(r"\d+(?:\.\d+)+", version):
+            continue
+        status = unquote_cell(cells[status_index])
+        row_text = " | ".join(cells)
+        if version in records:
+            errors.append(f"docs/PLAN-QUEUE.md:{lineno}: duplicate queue row for {version}")
+            continue
+        records[version] = (lineno, status, row_text)
+        if status not in QUEUE_STATUSES:
+            errors.append(
+                f"docs/PLAN-QUEUE.md:{lineno}: unsupported status {clip(status)!r} "
+                f"for {version} (allowed: waiting, in_progress, done)"
+            )
+    return records, errors
+
+
+def load_readme(required: bool) -> tuple[dict[str, tuple[int, str, str, str, str]], list[str]]:
+    if required:
+        text, error = read_text("docs/README.md")
+    else:
+        text, error = read_text_optional("docs/README.md")
+    if error:
+        return {}, [error]
+    if text is None:
+        return {}, []
+    required_columns = ("Версия", "Папка", "Внутр. версия", "Статус")
+    table = None
+    for headers, rows in parse_markdown_tables(text):
+        normalized = [normalize_header(cell) for cell in headers]
+        if all(column in normalized for column in required_columns):
+            table = (normalized, rows)
+            break
+    if table is None:
+        return {}, ["docs/README.md: version table with Версия/Папка/Внутр. версия/Статус not found"]
+    headers, rows = table
+    indexes = {column: headers.index(column) for column in required_columns}
+    records: dict[str, tuple[int, str, str, str, str]] = {}
+    errors: list[str] = []
+    for lineno, cells in rows:
+        if len(cells) <= max(indexes.values()):
+            if any(cell.strip() for cell in cells):
+                errors.append(f"docs/README.md:{lineno}: malformed table row")
+            continue
+        version = unquote_cell(cells[indexes["Версия"]])
+        if not re.fullmatch(r"\d+(?:\.\d+)+", version):
+            continue
+        folder = unquote_cell(cells[indexes["Папка"]])
+        internal = unquote_cell(cells[indexes["Внутр. версия"]])
+        status = unquote_cell(cells[indexes["Статус"]])
+        if version in records:
+            errors.append(f"docs/README.md:{lineno}: duplicate version row for {version}")
+            continue
+        records[version] = (lineno, folder, internal, status, " | ".join(cells))
+    return records, errors
+
+
+def readme_status_word(status: str) -> str | None:
+    match = re.match(r"(waiting|in_progress|done)(?![A-Za-z0-9_])", status.strip())
+    return match.group(1) if match else None
+
+
+def check_changelog(target_tag: str, target_internal: str) -> tuple[list[str], str | None]:
+    text, error = read_text("CHANGELOG.md")
+    if error:
+        return [error], None
+    assert text is not None
+    lines = text.splitlines()
+    heading_index = None
+    heading_tag = None
+    for index, line in enumerate(lines):
+        match = CHANGELOG_HEADING_RE.match(line)
+        if match:
+            heading_index = index
+            heading_tag = match.group(1)
+            break
+    if heading_index is None or heading_tag is None:
+        return ["CHANGELOG.md: top '## v...' heading missing"], None
+    errors: list[str] = []
+    if not re.fullmatch(r"v\d+(?:\.\d+)+", heading_tag):
+        errors.append(f"CHANGELOG.md:{heading_index + 1}: malformed top heading {clip(heading_tag)!r}")
+    elif heading_tag != target_tag:
+        errors.append(
+            f"CHANGELOG.md:{heading_index + 1}: top heading '{heading_tag}' != target '{target_tag}'"
+        )
+    body: list[str] = []
+    for line in lines[heading_index + 1 :]:
+        if line.startswith("## "):
+            break
+        if line.strip():
+            body.append(line)
+        if len(body) >= 8:
+            break
+    internal_pattern = re.compile(
+        rf"(?<![\d.]){re.escape(target_internal)}(?![\d.])"
+    )
+    if not any(internal_pattern.search(line) for line in body):
+        errors.append(
+            f"CHANGELOG.md:{heading_index + 1}: top section first body lines lack "
+            f"internal version '{target_internal}'"
+        )
+    if errors:
+        return errors, None
+    return [], f"OK: CHANGELOG top heading {target_tag} matches internal version {target_internal}"
+
+
+def check_release_docs(target_tag: str) -> tuple[list[str], str | None]:
+    rel_dir = f"docs/sqwidix-{target_tag}"
+    _directory_st, directory_error = stat_checked_dir(rel_dir)
+    if directory_error:
+        if directory_error.endswith(": directory missing"):
+            return [f"{rel_dir}: release documentation directory missing"], None
+        return [directory_error], None
+    errors: list[str] = []
+    for name in REQUIRED_RELEASE_DOCS:
+        rel_file = f"{rel_dir}/{name}"
+        path_st, path_error = stat_checked_file(rel_file, optional=False)
+        if path_error:
+            if path_error.endswith(": file missing"):
+                errors.append(f"{rel_file}: missing")
+            else:
+                errors.append(path_error)
+        elif path_st is None or path_st.st_size == 0:
+            errors.append(f"{rel_file}: empty")
+    if errors:
+        return errors, None
+    return [], (
+        f"OK: release docs complete for {target_tag}: "
+        + ", ".join(REQUIRED_RELEASE_DOCS)
+    )
+
+
+def check_queue(
+    target_tag: str,
+) -> tuple[list[str], str | None, dict[str, str]]:
+    target_version = target_tag.removeprefix("v")
+    records, errors = load_queue(required=True)
+    statuses = {version: status for version, (_, status, _) in records.items()}
+    if target_version not in records:
+        errors.append(
+            f"docs/PLAN-QUEUE.md: missing row for target version {target_version} "
+            f"(tag {target_tag})"
+        )
+        return errors, None, statuses
+    lineno, status, row_text = records[target_version]
+    before = len(errors)
+    if status == "waiting":
+        errors.append(
+            f"docs/PLAN-QUEUE.md:{lineno}: status 'waiting' is stale for prepared release "
+            f"{target_version} (expected in_progress or done)"
+        )
+    elif status == "in_progress":
+        pass
+    elif status == "done":
+        if not re.search(rf"(?<![\w.]){re.escape(target_tag)}(?![\w.])", row_text):
+            errors.append(
+                f"docs/PLAN-QUEUE.md:{lineno}: done status for {target_version} "
+                f"lacks tag '{target_tag}' evidence"
+            )
+        if not re.search(r"(?i)\b(draft|драфт|черновик)\b", row_text):
+            errors.append(
+                f"docs/PLAN-QUEUE.md:{lineno}: done status for {target_version} "
+                "lacks Draft evidence"
+            )
+        if PENDING_RE.search(row_text):
+            errors.append(
+                f"docs/PLAN-QUEUE.md:{lineno}: done status for {target_version} "
+                "contradicts pending/unverified evidence"
+            )
+    if len(errors) != before:
+        return errors, None, statuses
+    if status == "in_progress":
+        return errors, f"OK: PLAN-QUEUE row {target_version} status in_progress (prepared release)", statuses
+    if status == "done":
+        return errors, f"OK: PLAN-QUEUE row {target_version} status done with tag+Draft evidence", statuses
+    return errors, None, statuses
+
+
+def check_readme(
+    target_tag: str,
+    target_internal: str,
+    queue_statuses: dict[str, str],
+) -> tuple[list[str], str | None]:
+    target_version = target_tag.removeprefix("v")
+    records, errors = load_readme(required=True)
+    for version, (lineno, folder, internal, status, _row_text) in records.items():
+        expected_folder = f"sqwidix-v{version}/"
+        if folder != expected_folder:
+            errors.append(
+                f"docs/README.md:{lineno}: row {version} folder {clip(folder)!r} "
+                f"!= expected '{expected_folder}'"
+            )
+        internal_clean = internal.strip()
+        internal_missing = internal_clean in {"", "—", "-", "–"}
+        expected_internal = expected_internal_for_version(version)
+        if expected_internal is not None:
+            if internal_missing:
+                if version == target_version:
+                    errors.append(
+                        f"docs/README.md:{lineno}: target {version} missing internal version "
+                        f"(expected '{expected_internal}')"
+                    )
+            elif internal_clean != expected_internal:
+                errors.append(
+                    f"docs/README.md:{lineno}: row {version} internal '{clip(internal_clean)}' "
+                    f"!= expected '{expected_internal}'"
+                )
+        elif version == target_version:
+            if internal_missing or internal_clean != target_internal:
+                errors.append(
+                    f"docs/README.md:{lineno}: target {version} internal '{clip(internal_clean)}' "
+                    f"!= expected '{target_internal}'"
+                )
+        status_word = readme_status_word(status)
+        if version in queue_statuses:
+            queue_status = queue_statuses[version]
+            if status_word != queue_status:
+                errors.append(
+                    f"docs/README.md:{lineno}: row {version} status {clip(status)!r} "
+                    f"contradicts PLAN-QUEUE status '{queue_status}'"
+                )
+        elif version == target_version:
+            if status_word is None:
+                errors.append(
+                    f"docs/README.md:{lineno}: target {version} has unrecognized status "
+                    f"{clip(status)!r} (expected in_progress or done)"
+                )
+            elif status_word == "waiting":
+                errors.append(
+                    f"docs/README.md:{lineno}: target {version} status 'waiting' is stale "
+                    "for prepared release"
+                )
+    if target_version not in records:
+        expected_status = queue_statuses.get(target_version, "in_progress")
+        errors.append(
+            f"docs/README.md: missing version row for target {target_version} "
+            f"(expected status '{expected_status}', internal '{target_internal}')"
+        )
+        return errors, None
+    lineno, _folder, internal, status, _row_text = records[target_version]
+    if errors:
+        return errors, None
+    return errors, (
+        f"OK: docs/README row {target_version} status {readme_status_word(status)}, "
+        f"internal {internal.strip()}"
+    )
+
+
+def emit_failures(errors: list[str]) -> None:
+    for error in errors:
+        print(f"FAIL: {error}", file=sys.stderr)
+
+
+def run_check(explicit_tag: str | None) -> int:
+    values, load_errors = load_versions()
+    target_tag: str | None = None
+    target_internal: str | None = None
+    version_errors: list[str] = []
+    version_ok: str | None = None
+    if explicit_tag is not None:
+        target_tag = explicit_tag
+        target_internal = internal_for_tag(explicit_tag)
+        assert target_internal is not None
+        version_errors.extend(load_errors)
+        for rel, _kind in MANIFESTS:
+            if rel in values and values[rel] != target_internal:
+                version_errors.append(
+                    f"{rel}: version {values[rel]} != expected {target_internal} "
+                    f"(tag {target_tag})"
+                )
+        if not version_errors:
+            version_ok = (
+                f"OK: version manifests agree: {target_internal} "
+                f"(target tag {target_tag})"
+            )
+    else:
+        version_errors.extend(load_errors)
+        if not version_errors:
+            unique = sorted(set(values.values()))
+            if len(unique) != 1:
+                version_errors.append(
+                    "version manifests disagree: "
+                    + ", ".join(f"{rel}={values[rel]}" for rel, _kind in MANIFESTS)
+                )
+            else:
+                internal = unique[0]
+                mapped = tag_for_internal(internal)
+                if mapped is None:
+                    version_errors.append(
+                        f"version manifests = {internal}; cannot map to supported tag "
+                        "v0.1.5.N (internal 0.1.(50+N), N=0..999)"
+                    )
+                else:
+                    target_tag = mapped
+                    target_internal = internal
+                    version_ok = (
+                        f"OK: version manifests agree: {internal} "
+                        f"(target tag {mapped})"
+                    )
+    if version_ok:
+        print(version_ok)
+    if target_tag is None or target_internal is None:
+        emit_failures(version_errors)
+        return 1
+
+    errors: list[str] = list(version_errors)
+    changelog_errors, changelog_ok = check_changelog(target_tag, target_internal)
+    errors.extend(changelog_errors)
+    if changelog_ok and not changelog_errors:
+        print(changelog_ok)
+
+    docs_errors, docs_ok = check_release_docs(target_tag)
+    errors.extend(docs_errors)
+    if docs_ok and not docs_errors:
+        print(docs_ok)
+
+    queue_errors, queue_ok, queue_statuses = check_queue(target_tag)
+    errors.extend(queue_errors)
+    if queue_ok and not queue_errors:
+        print(queue_ok)
+
+    readme_errors, readme_ok = check_readme(target_tag, target_internal, queue_statuses)
+    errors.extend(readme_errors)
+    if readme_ok and not readme_errors:
+        print(readme_ok)
+
+    if errors:
+        emit_failures(errors)
+        return 1
+    print(
+        f"OK: release contract verified for {target_tag} (internal {target_internal}); "
+        "local metadata only, no publication claim."
+    )
+    return 0
+
+
+def run_next() -> int:
+    values, load_errors = load_versions()
+    if load_errors:
+        emit_failures(load_errors)
+        return 1
+    unique = sorted(set(values.values()))
+    if len(unique) != 1:
+        emit_failures([
+            "version manifests disagree: "
+            + ", ".join(f"{rel}={values[rel]}" for rel, _kind in MANIFESTS)
+        ])
+        return 1
+    current_internal = unique[0]
+    current_tag = tag_for_internal(current_internal)
+    if current_tag is None:
+        emit_failures([
+            f"version manifests = {current_internal}; cannot map to supported tag "
+            "v0.1.5.N (internal 0.1.(50+N), N=0..999)"
+        ])
+        return 1
+    match = SUPPORTED_TAG_RE.fullmatch(current_tag)
+    assert match is not None
+    number = int(match.group(1))
+    if number >= 999:
+        emit_failures([f"no supported next tag after {current_tag} (N max 999)"])
+        return 1
+    next_tag = f"v0.1.5.{number + 1}"
+    next_version = next_tag.removeprefix("v")
+    next_internal = f"0.1.{50 + number + 1}"
+    errors: list[str] = []
+
+    rel_docs_dir = f"docs/sqwidix-{next_tag}"
+    _dir_st, dir_error = stat_checked_dir(rel_docs_dir)
+    if dir_error is None:
+        errors.append(f"{rel_docs_dir}: next-version release docs already exist")
+    elif not dir_error.endswith(": directory missing"):
+        errors.append(dir_error)
+
+    changelog_text, changelog_error = read_text_optional("CHANGELOG.md")
+    if changelog_error:
+        errors.append(changelog_error)
+    elif changelog_text is not None:
+        headings = CHANGELOG_HEADING_RE.findall(changelog_text)
+        if next_tag in headings:
+            errors.append(f"CHANGELOG.md: contains next-version heading '{next_tag}'")
+
+    queue_records, queue_errors = load_queue(required=False)
+    errors.extend(queue_errors)
+    if next_version in queue_records:
+        errors.append(
+            f"docs/PLAN-QUEUE.md:{queue_records[next_version][0]}: "
+            f"next-version row {next_version} already exists"
+        )
+
+    readme_records, readme_errors = load_readme(required=False)
+    errors.extend(readme_errors)
+    if next_version in readme_records:
+        errors.append(
+            f"docs/README.md:{readme_records[next_version][0]}: "
+            f"next-version row {next_version} already exists"
+        )
+
+    if errors:
+        emit_failures(errors)
+        return 1
+    print(f"NEXT: {next_tag} (internal {next_internal}) is absent; ready to prepare.")
+    return 0
+
+
+def parse_cli(argv: list[str]) -> tuple[str, str | None] | tuple[None, str]:
+    if not argv:
+        return ("check", None)
+    if len(argv) == 1 and argv[0] in {"--help", "-h"}:
+        return ("help", None)
+    if len(argv) == 1 and argv[0] == "--next":
+        return ("next", None)
+    if len(argv) == 2 and argv[0] == "--tag":
+        value = argv[1]
+    elif len(argv) == 1 and argv[0].startswith("--tag="):
+        value = argv[0][len("--tag=") :]
+    else:
+        return (None, f"unexpected arguments: {' '.join(clip(arg, 40) for arg in argv)}")
+    if not SUPPORTED_TAG_RE.fullmatch(value):
+        return (
+            None,
+            f"unsupported tag {clip(value)!r}; supported format is v0.1.5.N "
+            "(N=0..999, no leading zeros)",
+        )
+    return ("tag", value)
+
+
+def main(argv: list[str]) -> int:
+    for stream in (sys.stdout, sys.stderr):
+        try:
+            stream.reconfigure(encoding="utf-8")
+        except (AttributeError, ValueError):
+            pass
+    mode, value = parse_cli(argv)
+    prog = sys.argv[0] if sys.argv else "scripts/check-release"
+    if mode is None:
+        print(f"ERROR: {value}", file=sys.stderr)
+        print(USAGE.format(prog=prog), file=sys.stderr)
+        return 2
+    if mode == "help":
+        print(HELP_TEXT.format(prog=prog), end="")
+        return 0
+    if mode == "next":
+        return run_next()
+    return run_check(value)
+
+
+if __name__ == "__main__":
+    raise SystemExit(main(sys.argv[1:]))
