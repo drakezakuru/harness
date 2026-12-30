@@ -7,7 +7,7 @@ from pathlib import Path
 
 import pytest
 
-from sqwidix.config import Config, ModelConfig, SessionConfig, WorkspaceConfig
+from sqwidix.config import Config, CycleConfig, ModelConfig, SessionConfig, WorkspaceConfig
 from sqwidix.simple_cycle import (
     RedoConflict,
     RedoUnavailable,
@@ -18,13 +18,23 @@ from sqwidix.simple_cycle import (
 from sqwidix.limits import Limits
 from sqwidix.loop import Deps
 from sqwidix.model import ModelReply
-from sqwidix.tui.chat_repl import ChatReplState, _begin_cycle_turn, run_chat_repl
+from sqwidix.tui.chat_repl import ChatReplState, _begin_cycle_turn, _simple_history_for, run_chat_repl
 
 
 def _workspace(tmp_path: Path) -> Path:
     ws = tmp_path / "ws"
     ws.mkdir()
     return ws
+
+
+def _simple_config(ws: Path, session_base: Path) -> Config:
+    return Config(
+        workspace=WorkspaceConfig(root=str(ws)),
+        session=SessionConfig(dir=str(session_base)),
+        model=ModelConfig(model="fake-chat"),
+        limits=Limits(steps=5, minutes=5),
+        cycle=CycleConfig(profile="simple"),
+    )
 
 
 def test_zero_steps_undo_is_unavailable(tmp_path: Path) -> None:
@@ -170,6 +180,82 @@ def test_turn_without_undoable_step_reports_unavailable(tmp_path: Path, monkeypa
     _begin_cycle_turn(state, "sess-nosnapshot", lines.append)
     assert state.cycle_history is None
     assert lines and lines[0].startswith("snapshot_failed")
+
+
+def test_simple_history_accepts_configured_session_base_symlink_parent(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path)
+    (ws / "a.txt").write_text("v=0\n", encoding="utf-8")
+    real_base = tmp_path / "real-sessions"
+    real_base.mkdir()
+    linked_base = tmp_path / "linked-sessions"
+    linked_base.symlink_to(real_base, target_is_directory=True)
+    cfg = _simple_config(ws, linked_base)
+    sid = "sess-symlink-base"
+
+    state = ChatReplState(cfg=cfg, deps=Deps(model=None), client=object())
+    lines: list[str] = []
+    _begin_cycle_turn(state, sid, lines.append)
+    canonical_snapshots = real_base.resolve() / sid / "snapshots"
+    assert lines == []
+    assert state.cycle_history is not None
+    assert state.cycle_history.root == canonical_snapshots
+    assert [entry.step for entry in state.cycle_history.entries] == [0]
+    assert (canonical_snapshots / "index.json").is_file()
+
+    resumed = ChatReplState(cfg=cfg, deps=Deps(model=None), client=object(), active_session_id=sid)
+    loaded = _simple_history_for(resumed)
+    assert loaded is not None
+    assert loaded.root == canonical_snapshots
+    assert [entry.step for entry in loaded.entries] == [0]
+
+
+def test_simple_history_rejects_symlinked_final_session_component(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path)
+    (ws / "a.txt").write_text("v=0\n", encoding="utf-8")
+    base = tmp_path / "sessions"
+    base.mkdir()
+    outside = tmp_path / "outside-session"
+    outside.mkdir()
+    sid = "sess-final-symlink"
+    (base / sid).symlink_to(outside, target_is_directory=True)
+    cfg = _simple_config(ws, base)
+
+    state = ChatReplState(cfg=cfg, deps=Deps(model=None), client=object())
+    lines: list[str] = []
+    _begin_cycle_turn(state, sid, lines.append)
+    assert state.cycle_history is None
+    assert len(lines) == 1 and lines[0].startswith("snapshot_failed на шаге 0:")
+    assert list(outside.iterdir()) == []
+    assert not (outside / "snapshots").exists()
+
+    resumed = ChatReplState(cfg=cfg, deps=Deps(model=None), client=object(), active_session_id=sid)
+    assert _simple_history_for(resumed) is None
+    assert list(outside.iterdir()) == []
+
+
+def test_simple_history_canonical_session_path_control(tmp_path: Path) -> None:
+    ws = _workspace(tmp_path)
+    (ws / "a.txt").write_text("v=0\n", encoding="utf-8")
+    base = tmp_path / "sessions"
+    base.mkdir()
+    cfg = _simple_config(ws, base)
+    sid = "sess-canonical"
+
+    state = ChatReplState(cfg=cfg, deps=Deps(model=None), client=object())
+    lines: list[str] = []
+    _begin_cycle_turn(state, sid, lines.append)
+    expected = base.resolve() / sid / "snapshots"
+    assert lines == []
+    assert state.cycle_history is not None
+    assert state.cycle_history.root == expected
+    assert [entry.step for entry in state.cycle_history.entries] == [0]
+    assert (expected / "index.json").is_file()
+
+    resumed = ChatReplState(cfg=cfg, deps=Deps(model=None), client=object(), active_session_id=sid)
+    loaded = _simple_history_for(resumed)
+    assert loaded is not None
+    assert loaded.root == expected
+    assert [entry.step for entry in loaded.entries] == [0]
 
 
 def test_chat_repl_undo_redo_restores_steps(tmp_path: Path) -> None:
