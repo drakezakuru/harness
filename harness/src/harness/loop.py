@@ -2978,6 +2978,8 @@ class AgentLoop:
                 reviewed = self._review_finish_plan(action, label, rich_rep)
                 if reviewed is not None or self._finish_plan_revised:
                     return reviewed
+                if self._cancel_interrupted():
+                    return self._completed_stop_report(rich_report=rich_rep)
             # S137-01/S137-02: finish is accepted only after the independent
             # verifier finds a fresh tool proof for every goal check.
             if not final and self._goal is not None:
@@ -3055,12 +3057,8 @@ class AgentLoop:
                     "counts": counts,
                 })
             return self._done_step(action, label, "ok", self._render_todos())
-        if action.type == PLAN_WRITE_ACTION:
-            return self._plan_write(action, label)
-        if action.type == "plan_split":
-            return self._plan_split(action, label)
-        if action.type == "plan_run":
-            return self._plan_run(action, label)
+        if action.type in {PLAN_WRITE_ACTION, "plan_split", "plan_run"}:
+            return self._plan_dispatch(action, label)
         if action.type == "ask_user":
             if not self.is_root or self._question_store is None:
                 return self._done_step(action, label, "запрещено", "ask_user запрещён субагентам (только корень)")
@@ -3875,8 +3873,12 @@ class AgentLoop:
         if cancel is not None and cancel.is_interrupt:
             cancel.set_effect(effect, promote=True)  # type: ignore[arg-type]
 
+    def _cancel_interrupted(self) -> bool:
+        cancel = self.s.cancel
+        return bool(cancel is not None and cancel.is_interrupt)
+
     def _note_committed_effect(self, action_type: str) -> None:
-        """Narrow effect truth for plan_* handlers without a tool dispatch boundary.
+        """Observed effect truth for plan_* dispatches (wrapped in a CancelToken boundary).
 
         plan_write/plan_split success proves the artifact/zones write; plan_run
         merge proof is not local, so it stays unknown under interrupt. Call this
@@ -3892,12 +3894,23 @@ class AgentLoop:
             cancel.set_effect("unknown", promote=True)
 
     def _interrupted_abort_effect(self) -> str:
-        """Abort effect for a plan_* terminal report when interrupt arrived after commit."""
+        """Abort effect for a terminal report when interrupt arrived after plan commit."""
         cancel = self.s.cancel
         if cancel is None or not cancel.is_interrupt:
             return "none"
         effect = str(cancel.effect)
         return effect if effect in ("none", "applied", "unknown") else "none"
+
+    def _completed_stop_report(self, *, rich_report: str | dict[str, Any] = "") -> Report:
+        """Safe-point stop after a completed plan_* operation: no interrupted step row."""
+        cancel = self.s.cancel
+        effect = str(cancel.effect) if cancel is not None and cancel.is_interrupt else "none"
+        if effect not in ("none", "applied", "unknown"):
+            effect = "unknown"
+        return self._finish(
+            "stopped", "остановлено внешним запросом", True, "модель больше не вызывалась",
+            aborted=False, abort_effect=effect, aborted_step=None, rich_report=rich_report,
+        )
 
     def _aborted_step_result(self, action: Action, label: str, cancel: CancelToken, *,
                              tool_failed: bool = False) -> Report:
@@ -3985,6 +3998,8 @@ class AgentLoop:
                                         "plan_id": payload["plan_id"], "decision": "approve"})
             self._line(f"ревью плана: approve ({payload['plan_id']}); режим build — со следующего запуска")
             self._note_committed_effect("plan_write")
+            if self._cancel_interrupted():
+                return self._completed_stop_report(rich_report=rich_rep)
             return self._finish("finish", f"план одобрен владельцем: {payload['plan_path']}", False,
                                 rich_report={**rich_rep, "approved": True},
                                 abort_effect=self._interrupted_abort_effect())
@@ -3994,6 +4009,9 @@ class AgentLoop:
                             f"План {payload['plan_id']} записан. Владелец просит доработать: "
                             + (note or "без комментария") + ". Скорректируй план и вызови plan_write или finish снова.")
             self._note_committed_effect("plan_write")
+            if self._cancel_interrupted():
+                self._pending_plan = None
+                return self._completed_stop_report(rich_report=rich_rep)
             # Tell the finish handler to continue the run instead of ending it, and let the
             # next finish (or plan_write) write a new revision instead of reusing this one.
             self._finish_plan_revised = True
@@ -4005,19 +4023,47 @@ class AgentLoop:
                             rich_report=payload, pause_reason="interrupted",
                             abort_effect=self._interrupted_abort_effect())
 
+    def _plan_dispatch(self, action: Action, label: str) -> Report | None:
+        """Wrap plan_* local handlers in the same CancelToken boundary lifecycle as tools."""
+        cancel = self.s.cancel
+        if self._stop_requested():
+            self._notify_action("start", action, label)
+            if cancel is not None and cancel.is_interrupt and not cancel.is_deferred:
+                return self._aborted_step_result(action, label, cancel)
+            return self._stopped()
+        handler = {
+            PLAN_WRITE_ACTION: self._plan_write,
+            "plan_split": self._plan_split,
+            "plan_run": self._plan_run,
+        }[action.type]
+        boundary_id = (cancel.begin_boundary(action.type, self.step, interruptible=False)
+                       if cancel is not None else None)
+        try:
+            result = handler(action, label)
+        finally:
+            if cancel is not None:
+                cancel.end_boundary(boundary_id)
+        if result is None and cancel is not None and cancel.is_interrupt:
+            return self._completed_stop_report()
+        return result
+
     def _plan_write(self, action: Action, label: str) -> Report | None:
         """Write the only allowed Plan-phase file and hand it to the owner (S139-18)."""
         try:
             artifact = self._save_plan(dict(action.params))
         except (PlanModeError, OSError) as exc:
             self._note_interrupted_effect("unknown")
-            return self._done_step(action, label, "ошибка", f"Ошибка plan_write: {exc}")
+            done = self._done_step(action, label, "ошибка", f"Ошибка plan_write: {exc}")
+            self._note_interrupted_effect("unknown")
+            return done
         self._note_committed_effect("plan_write")
         written = PLAN_WRITTEN_TEXT.format(path=artifact.path, plan_id=artifact.plan_id)
         gate = self.s.plan_gate
         if gate is None:
             self._done_step(action, label, "waiting_plan", written)
             self._note_committed_effect("plan_write")
+            if self._cancel_interrupted():
+                return self._completed_stop_report(rich_report=artifact.review_payload())
             return self._finish("waiting_plan", f"план записан и ждёт ревью владельца: {artifact.path}",
                                 True, rich_report=artifact.review_payload(),
                                 abort_effect=self._interrupted_abort_effect())
@@ -4028,6 +4074,8 @@ class AgentLoop:
             self._note_committed_effect("plan_write")
             self._done_step(action, label, "ошибка ревью", redact(f"ревью плана не удалось: {type(exc).__name__}"))
             self._note_committed_effect("plan_write")
+            if self._cancel_interrupted():
+                return self._completed_stop_report(rich_report=artifact.review_payload())
             return self._finish("verification_failed", "ревью плана не удалось", True,
                                 pause_reason=PAUSE_VERIFIER_FAILED,
                                 abort_effect=self._interrupted_abort_effect())
@@ -4040,6 +4088,8 @@ class AgentLoop:
             self._line(f"ревью плана: approve ({artifact.plan_id}); режим build — со следующего запуска")
             self._done_step(action, label, "plan approved", written + " План одобрен; режим build — со следующего запуска.")
             self._note_committed_effect("plan_write")
+            if self._cancel_interrupted():
+                return self._completed_stop_report(rich_report=artifact.review_payload())
             return self._finish("finish", f"план одобрен владельцем: {artifact.path}", False,
                                 rich_report={**artifact.review_payload(), "approved": True},
                                 abort_effect=self._interrupted_abort_effect())
@@ -4049,9 +4099,13 @@ class AgentLoop:
                             written + (" Владелец просит доработать: " + (note or "без комментария")
                                        + ". Скорректируй план и вызови plan_write снова."))
             self._note_committed_effect("plan_write")
+            if self._cancel_interrupted():
+                return self._completed_stop_report(rich_report=artifact.review_payload())
             return None
         self._done_step(action, label, "plan stopped", written + " Владелец не одобрил план.")
         self._note_committed_effect("plan_write")
+        if self._cancel_interrupted():
+            return self._completed_stop_report(rich_report=artifact.review_payload())
         return self._finish("stopped", "ревью плана остановлено владельцем", True,
                             rich_report=artifact.review_payload(), pause_reason="interrupted",
                             abort_effect=self._interrupted_abort_effect())
@@ -4172,7 +4226,9 @@ class AgentLoop:
             )
         except (ZoneIntegrationError, ValueError, OSError) as exc:
             self._note_interrupted_effect("unknown")
-            return self._done_step(action, label, "ошибка", f"Ошибка plan_split: {redact(str(exc))}")
+            done = self._done_step(action, label, "ошибка", f"Ошибка plan_split: {redact(str(exc))}")
+            self._note_interrupted_effect("unknown")
+            return done
         self._note_committed_effect("plan_split")
         if self._acceptance is None:
             self._install_acceptance(build_acceptance_board(plan_text, emit=self._acceptance_event))
@@ -4206,7 +4262,9 @@ class AgentLoop:
             )
         except (ZoneIntegrationError, ValueError, OSError) as exc:
             self._note_interrupted_effect("unknown")
-            return self._done_step(action, label, "ошибка", f"Ошибка plan_run: {redact(str(exc))}")
+            done = self._done_step(action, label, "ошибка", f"Ошибка plan_run: {redact(str(exc))}")
+            self._note_interrupted_effect("unknown")
+            return done
         self._note_committed_effect("plan_run")
         self._record_zone_acceptance(result)
         totals = result.report.get("totals", {}) if isinstance(result.report, dict) else {}
