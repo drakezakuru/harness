@@ -344,6 +344,8 @@ export default function ConversationPane({ permission, claims, presetCards, onSa
   const live = current && !["stopped", "completed", "error", "crashed"].includes(current.state);
   const [menuOpen, setMenuOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
+  // Reset when the thread changes without stealing focus from a now-absent Share button.
+  useEffect(() => { setShareOpen(false); }, [thread?.id]);
   const taskMenu = useRef<HTMLDetailsElement>(null);
   const shareAnchor = useRef<HTMLSpanElement>(null), shareButton = useRef<HTMLButtonElement>(null);
   const closeShare = useCallback(() => {
