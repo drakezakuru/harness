@@ -21,7 +21,16 @@ from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Any
 
-from .atomic_write import _open_dir_chain, atomic_write_bytes, atomic_write_text, file_identity, safe_open_read_bytes, safe_unlink
+from .atomic_write import (
+    _open_dir_chain,
+    atomic_write_bytes,
+    atomic_write_text,
+    file_identity,
+    safe_append_private_line,
+    safe_open_read_bytes,
+    safe_read_optional_metadata_bytes,
+    safe_unlink,
+)
 from .port import ToolError
 from .secret_paths import is_secret_path, is_vcs_or_config_path
 from .shadow_git import (
@@ -1026,32 +1035,32 @@ def record_dead_end_note(
         note_id=f"den-{uuid.uuid4().hex[:12]}",
     )
     target_dir = Path(store_dir)
-    target_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
-    path = target_dir / DEAD_END_NOTES_FILE
-    line = json.dumps(note.to_dict(), ensure_ascii=False) + "\n"
-    fd = os.open(path, os.O_APPEND | os.O_CREAT | os.O_WRONLY, 0o600)
     try:
-        os.fchmod(fd, 0o600)
-        with os.fdopen(fd, "a", encoding="utf-8") as fh:
-            fh.write(line)
-            fh.flush()
-            os.fsync(fh.fileno())
-    except BaseException:
+        info = os.lstat(target_dir)
+    except FileNotFoundError:
+        info = None
+    except OSError as exc:
+        raise ToolError(f"небезопасный каталог: {type(exc).__name__}") from exc
+    if info is None:
         try:
-            os.close(fd)
-        except OSError:
+            target_dir.mkdir(parents=True, mode=0o700, exist_ok=True)
+        except FileExistsError:
             pass
-        raise
+        except OSError as exc:
+            raise ToolError(f"небезопасный каталог: {type(exc).__name__}") from exc
+    elif stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise ToolError("небезопасный каталог")
+    line = json.dumps(note.to_dict(), ensure_ascii=False) + "\n"
+    safe_append_private_line(target_dir, DEAD_END_NOTES_FILE, line)
     return note
 
 
 def read_dead_end_notes(store_dir: Path | str) -> list[DeadEndNote]:
     """Read all valid append-only `DeadEndNote` records from `store_dir/dead_end_notes.jsonl`."""
-    path = Path(store_dir) / DEAD_END_NOTES_FILE
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError:
+    raw_bytes = safe_read_optional_metadata_bytes(store_dir, DEAD_END_NOTES_FILE)
+    if raw_bytes is None:
         return []
+    raw = raw_bytes.decode("utf-8")
     notes: list[DeadEndNote] = []
     for line in raw.splitlines():
         if not line.strip():

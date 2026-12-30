@@ -167,6 +167,74 @@ def safe_open_read_bytes(
         os.close(parent_fd)
 
 
+def _canonical_existing_private_dir(directory: Path | str) -> Path | None:
+    """Resolve an existing non-symlink directory; configured parent symlinks stay allowed."""
+    path = Path(directory)
+    try:
+        info = os.lstat(path)
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise ToolError(f"небезопасный каталог: {type(exc).__name__}") from exc
+    if stat.S_ISLNK(info.st_mode) or not stat.S_ISDIR(info.st_mode):
+        raise ToolError("небезопасный каталог")
+    try:
+        return path.resolve(strict=True)
+    except (OSError, RuntimeError) as exc:
+        raise ToolError(f"небезопасный каталог: {type(exc).__name__}") from exc
+
+
+def safe_read_optional_metadata_bytes(
+    directory: Path | str, name: str, *, max_bytes: int = 16 * 1024 * 1024
+) -> bytes | None:
+    """Read an optional regular metadata file without following symlinks; missing -> None."""
+    root = _canonical_existing_private_dir(directory)
+    if root is None:
+        return None
+    try:
+        raw, _, _ = safe_open_read_bytes(root, name, max_bytes=max_bytes)
+    except ToolError as exc:
+        if isinstance(exc.__cause__, FileNotFoundError):
+            return None
+        raise
+    return raw
+
+
+def safe_append_private_line(directory: Path | str, name: str, line: str, *, mode: int = 0o600) -> None:
+    """Append one UTF-8 line via dir_fd + O_APPEND + O_NOFOLLOW; preserve 0600 and fsync."""
+    root = _canonical_existing_private_dir(directory)
+    if root is None:
+        raise ToolError("небезопасный каталог: отсутствует")
+    dir_fd, root_dev = _open_dir_chain(root, [])
+    file_fd = -1
+    try:
+        try:
+            before = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            before = None
+        except OSError as exc:
+            raise ToolError(f"небезопасный файл {name}: {type(exc).__name__}") from exc
+        if before is not None:
+            _check_regular_stat(before, root_dev)
+        flags = (os.O_APPEND | os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0)
+                 | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NONBLOCK", 0))
+        try:
+            file_fd = os.open(name, flags, mode, dir_fd=dir_fd)
+        except OSError as exc:
+            raise ToolError(f"не записать {name}: {type(exc).__name__}") from exc
+        opened = os.fstat(file_fd)
+        _check_regular_stat(opened, root_dev)
+        if before is not None and (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            raise ToolError(f"файл изменился перед записью: {name}")
+        os.fchmod(file_fd, mode)
+        _write_all_fd(file_fd, line.encode("utf-8"))
+        os.fsync(file_fd)
+    finally:
+        if file_fd >= 0:
+            os.close(file_fd)
+        os.close(dir_fd)
+
+
 def _temp_name(target_name: str) -> str:
     prefix = target_name[:180] if len(target_name) > 180 else target_name
     return f".{prefix}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp"
