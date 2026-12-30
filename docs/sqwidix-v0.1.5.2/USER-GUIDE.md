@@ -1,8 +1,8 @@
 # Sqwidix v0.1.5.2 — руководство пользователя (`USER-GUIDE.md`)
 
 Целевая внутренняя версия: `0.1.52` (тег `v0.1.5.2` ↔ `0.1.52`).
-Статус: release candidate, `in_progress` до финального гейта, тега и проверки Draft; публикация не выполнялась.
-База: фактический `main` `de467186` (PR #87 влит 2026-12-30 13:31:22Z; PR #83 `30912e9` влит 2026-12-30 12:49:07Z; PR #81 `57711da` влит 2026-12-30 12:34:16Z; 94 коммита / 262 файла после `v0.1.5.1`; все пять version-манифестов = `0.1.52`, `scripts/check-release` присутствует — 964 строки, dir-fd/O_NOFOLLOW, лимит 1 MiB, `re.MULTILINE`). Исторический снимок `30912e9` (93/248, литералы `0.1.51`, без `scripts/check-release`) замещён и сохранён только как исторический.
+Статус этого файла: постоянное руководство пользователя (evergreen); оно не фиксирует фазу релиза, run id гейта, OID тега или статус Draft. Приложенная к релизному тегу или черновику копия — **предрелизный снимок** на момент подготовки; актуальная проверка и доказательства — в `main`: [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md), [PLAN-QUEUE.md](../PLAN-QUEUE.md), [CHANGELOG.md](../../CHANGELOG.md), [WORK.md](./WORK.md).
+База подготовки: фактический `main` `5d31c67d1f299c1684bb2cdc231a5b1197ee6cdd` (PR #89 — docs truth update r28 поверх `de467186` PR #87 release freeze; PR #83 `30912e9`; PR #81 `57711da`; все пять version-манифестов = `0.1.52`; `scripts/check-release` присутствует — dir-fd/O_NOFOLLOW, лимит 1 MiB, `re.MULTILINE`).
 
 ## Установка и запуск
 
@@ -25,11 +25,36 @@ python3 -m venv .venv
 - `sqwidix doctor` показывает, какой конфиг выбран и почему, модель, ключи `0600`, JEV и SSH; итог — последней строкой.
 - **A20:** бюджеты задаются только `[limits].seconds` и `[limits].steps`/`[limits].cycles`; `max_tokens` провайдеру не отправляется. Старые ключи `[model].max_output_tokens` и `[model].provider_max_output_tokens` (а также в `fallback`/`mini`/`architect`/`editor` и `[profiles.<name>]`, включая `null`/`off`/`0`) теперь дают `ConfigError` с указанием A20 — удалите их из `harness.toml` до запуска.
 
-### Desktop (Electron-only)
+### Desktop (Electron-only, Linux x64/arm64)
 
-Desktop — только Electron: Tauri/Rust Desktop удалён в `0.1.4.0.7`, лицензия `harness-app/` остаётся AGPL-3.0-or-later. Workflow `.github/workflows/release-desktop.yml` собирает подписанные Linux `.deb` для архитектур `x64` и `arm64` и прикрепляет их вместе с `docs/sqwidix-<tag>/ACCEPTANCE-EVIDENCE.md` и `USER-GUIDE.md` к создаваемому **Draft Release** (сам Draft не публикуется). Имя файла — `Sqwidix-Electron-<внутренняя версия>-linux-<x64|arm64>.deb` (в фактическом `main` `de467186` внутренняя версия уже `0.1.52`; отображение тега: `v0.1.5.N` ↔ `0.1.(50+N)`). Read-only аудит r24 (audit context, не артефакты) ожидает 8 Draft-вложений: 6 файлов `dist-release` (`2` `.deb`, `2` `.spdx.json`, `SHA256SUMS` из 4 строк, `SHA256SUMS.sigstore.json`) плюс `ACCEPTANCE-EVIDENCE.md` и `USER-GUIDE.md`; тег и Draft не создавались.
+Desktop — только Electron: Tauri/Rust Desktop удалён в `0.1.4.0.7`, лицензия `harness-app/` остаётся AGPL-3.0-or-later. Workflow `.github/workflows/release-desktop.yml` собирает подписанные Linux `.deb` для архитектур `x64` и `arm64`, SBOM `.spdx.json`, `SHA256SUMS` и `SHA256SUMS.sigstore.json`, а затем создаёт **Draft Release** (черновик, не публикуется автоматически) с 8 вложениями: 2 `.deb`, 2 `.spdx.json`, `SHA256SUMS` (4 строки), `SHA256SUMS.sigstore.json`, `ACCEPTANCE-EVIDENCE.md`, `USER-GUIDE.md`.
 
-> Примечание о документации: `README.md` и `harness-app/README.md` в фактическом `main` `de467186` (как и в историческом `30912e9`) ещё содержат устаревшие или неточные подсказки (Tauri v2/AppImage в `harness-app/README.md`; `amd64` и отсутствие упоминания Draft в корневом `README.md`). Эти файлы вне ownership данного docs-прохода и не исправлялись; расхождения перечислены в [WORK.md](./WORK.md) и [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md).
+Имена файлов: `Sqwidix-Electron-<внутренняя версия>-linux-<x64|arm64>.deb` и `Sqwidix-Electron-<x64|arm64>-deb.spdx.json`; отображение тега `v0.1.5.N` ↔ внутренней версии `0.1.(50+N)` (для `v0.1.5.2` — `0.1.52`). Архитектура хоста: `uname -m` → `x86_64` = `x64`, `aarch64`/`arm64` = `arm64`.
+
+Где искать релиз и происхождение:
+- GitHub Releases: `https://github.com/drakezakuru/harness/releases` (опубликованный релиз появляется только после отдельного решения владельца; черновик виден владельцу/мейнтейнерам).
+- GitHub Actions: `https://github.com/drakezakuru/harness/actions/workflows/release-desktop.yml` — запуск workflow, сборка и подпись; журнал запуска и артефакты подтверждают происхождение.
+- Точный тег, запуск, статус Draft, число вложений и результаты независимой проверки фиксируются в `main` в [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md), [WORK.md](./WORK.md) и [PLAN-QUEUE.md](../PLAN-QUEUE.md), а не в этом руководстве.
+
+Установка `.deb` (после скачивания нужных файлов из одного релиза/черновика):
+```bash
+uname -m   # x86_64 -> x64; aarch64/arm64 -> arm64
+sudo apt install ./Sqwidix-Electron-0.1.52-linux-x64.deb
+# для arm64: sudo apt install ./Sqwidix-Electron-0.1.52-linux-arm64.deb
+```
+
+Проверка контрольных сумм и подписи (в каталоге со скачанными `SHA256SUMS` и `SHA256SUMS.sigstore.json`):
+```bash
+sha256sum --check --strict SHA256SUMS
+cosign verify-blob --bundle SHA256SUMS.sigstore.json \
+  --certificate-identity "https://github.com/drakezakuru/harness/.github/workflows/release-desktop.yml@refs/tags/v0.1.5.2" \
+  --certificate-oidc-issuer https://token.actions.githubusercontent.com \
+  SHA256SUMS
+```
+
+Приложенная к тегу или черновику копия этого `USER-GUIDE.md` — **предрелизный снимок** на момент подготовки релиза: она не фиксирует текущую фазу жизненного цикла, статус тега, Draft, вложений или приёмки. Актуальная проверка и доказательства — в `main` по ссылкам выше.
+
+> Примечание о документации: `README.md` и `harness-app/README.md` в текущем `main` `5d31c67` содержат устаревшие или неточные подсказки (Tauri v2/AppImage в `harness-app/README.md`; `amd64` и отсутствие упоминания Draft в корневом `README.md`). Расхождения перечислены в [WORK.md](./WORK.md) и [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md).
 
 ## Что нового в 0.1.5.2
 
@@ -94,4 +119,4 @@ Desktop — только Electron: Tauri/Rust Desktop удалён в `0.1.4.0.7
 
 - NextGen-контур остаётся экспериментальным: `sqwidix nextgen` — fixture-only без провайдеров и сервисов; `nextgen_provider_cli` — CLI/API-only с offline loopback fixtures и явным одноразовым owner ACK для `run-once`; `nextgen_curated_memory_cli` — offline operator CLI; `nextgensqx` — provisional Phase 0. Живые провайдеры, model-quality и unattended production supervisor не заявляются.
 - PR #83 (timeout `off`/null) проверен локальными fake-моделями/регрессиями; реальные вызовы провайдеров и model-quality не заявляются.
-- Наблюдаемо: `Sqwidix Acceptance Gate` run `52760368189` на `main` `de467186` (push, head `de467186`) — **completed success, 5/5 jobs success** (`docs-and-guards` 13:32:19Z, `desktop-native` 13:33:37Z, `server-and-pg` 13:36:36Z, `desktop-renderer` 13:37:06Z, `core-and-wheels` 14:00:49Z); это гейт на `main` `de467186`, а не на смерженном D1-head этой docs-ветки; `Sqwidix opt-in live acceptance` (`nightly.yml`) run `52760368081` на `de467186` completed success только потому, что job `live` — skipped (push event; `live` запускается только на non-push при `SQWIDIX_ENABLE_LIVE=1` и `scenario != 'http-502'`), `http-502` success; это не полный nightly full-suite (отдельного широкого nightly full-test-suite workflow нет), живые провайдеры и model-quality не заявляются. Аннотированный тег `v0.1.5.2`, Draft Release и независимая проверка вложений ещё не выполнены и не подтверждены; публикация не выполнялась. PR #88 (r23b, открыт) не входит в frozen 0.1.5.2 и не заявляется. Фактические локальные проверки этого docs-кандидата и известные расхождения документации вне ownership — в [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md), [WORK.md](./WORK.md) и [PLAN-QUEUE.md](../PLAN-QUEUE.md).
+- Актуальные проверки, известные ограничения и статус релиза/приёмки смотрите в `main`: [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md), [WORK.md](./WORK.md), [PLAN-QUEUE.md](../PLAN-QUEUE.md), [CHANGELOG.md](../../CHANGELOG.md). Приложенная к тегу/черновику копия этого руководства — предрелизный снимок и не фиксирует текущий статус тега, Draft, вложений или публикации; публикация выполняется только по отдельному решению владельца.

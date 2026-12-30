@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import json
 import shutil
 import subprocess
@@ -21,6 +22,15 @@ TARGET_DONE_DETAIL = (
     "(Draft Release проверка)."
 )
 IN_PROGRESS_DETAIL = "W1–W6 выполняются; релиз ещё не выпущен."
+HISTORICAL_SNAPSHOT_DATE = "2026-12-30"
+FIXTURE_AS_OF_COMMIT = "a" * 40
+FIXTURE_TAG_OID = "b" * 40
+FIXTURE_TARGET_COMMIT = "c" * 40
+FIXTURE_HISTORICAL_TAG_OID = "d" * 40
+FIXTURE_HISTORICAL_DRAFT_ID = "40000000001"
+FIXTURE_DRAFT_ID = "50000000001"
+FIXTURE_WORKFLOW_RUN_ID = "50000000002"
+RELEASE_STATE_DOCS = ("PLAN.md", "WORK.md", "ACCEPTANCE-EVIDENCE.md")
 MAX_METADATA_BYTES = 1024 * 1024
 OVERSIZE_BYTES = 2 * 1024 * 1024
 EIGHT_MIB_BYTES = 8 * 1024 * 1024
@@ -160,6 +170,140 @@ def set_readme_row(root: Path, *, status: str | None = None, internal: str | Non
         else:
             out.append(line)
     path.write_text("\n".join(out) + "\n", encoding="utf-8")
+
+
+def release_doc_path(root: Path, name: str, tag: str = "v0.1.5.2") -> Path:
+    return root / "docs" / f"sqwidix-{tag}" / name
+
+
+def write_release_doc(
+    root: Path, name: str, text: str, *, tag: str = "v0.1.5.2"
+) -> Path:
+    path = release_doc_path(root, name, tag)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    return path
+
+
+def write_release_doc_bytes(
+    root: Path, name: str, data: bytes, *, tag: str = "v0.1.5.2"
+) -> Path:
+    path = release_doc_path(root, name, tag)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(data)
+    return path
+
+
+def append_release_doc(
+    root: Path, name: str, addition: str, *, tag: str = "v0.1.5.2"
+) -> Path:
+    path = release_doc_path(root, name, tag)
+    existing = path.read_text(encoding="utf-8").rstrip("\n")
+    return write_release_doc(root, name, existing + "\n\n" + addition.strip("\n") + "\n", tag=tag)
+
+
+def release_state_marker(data: dict[str, object]) -> str:
+    return (
+        "<!-- sqwidix-release-doc-state:v1\n"
+        + json.dumps(data, ensure_ascii=False)
+        + "\n-->\n"
+    )
+
+
+def release_doc_state(
+    version: str = "0.1.5.2",
+    *,
+    receipt_state: str = "not-yet-recorded",
+) -> dict[str, object]:
+    data: dict[str, object] = {
+        "schema": "sqwidix-release-doc-state.v1",
+        "kind": "pre-tag-snapshot",
+        "version": version,
+        "snapshot": {
+            "as_of_commit": FIXTURE_AS_OF_COMMIT,
+            "recorded_at": HISTORICAL_SNAPSHOT_DATE,
+            "tag_at_snapshot": "not-created",
+            "draft_at_snapshot": "not-created",
+        },
+        "historical_record": {
+            "tag_oid": FIXTURE_HISTORICAL_TAG_OID,
+            "main_commit": FIXTURE_AS_OF_COMMIT,
+            "draft_id": FIXTURE_HISTORICAL_DRAFT_ID,
+            "status": "historical-record-only-not-verified",
+        },
+        "replacement": {
+            "status": "planned-conditional",
+            "condition": "fixture repaired main + fixture full gate + fixture owner action",
+        },
+        "post_verification_receipt": {"state": "not-yet-recorded"},
+    }
+    if receipt_state == "recorded":
+        data["replacement"] = {
+            "status": "completed",
+            "condition": "fixture-only recorded receipt for accepted replacement",
+        }
+        data["post_verification_receipt"] = {
+            "state": "recorded",
+            "verified_at": HISTORICAL_SNAPSHOT_DATE,
+            "tag_oid": FIXTURE_TAG_OID,
+            "target_commit": FIXTURE_TARGET_COMMIT,
+            "draft_id": FIXTURE_DRAFT_ID,
+            "workflow_run_id": FIXTURE_WORKFLOW_RUN_ID,
+            "is_draft": True,
+            "asset_count": 8,
+            "sha256sum": "fixture sha256sum --check --strict 4/4 OK",
+            "cosign_verify_blob": "fixture cosign verify-blob Verified OK",
+            "docs_cmp_tag": True,
+        }
+    return data
+
+
+def write_state_doc(
+    root: Path,
+    name: str,
+    data: dict[str, object],
+    *,
+    tag: str = "v0.1.5.2",
+    body: str | None = None,
+) -> Path:
+    if body is None:
+        body = (
+            f"# Sqwidix {tag} {name}\n\n"
+            "Dated fixture release document; historical wording is fixture-only.\n"
+        )
+    return write_release_doc(
+        root, name, release_state_marker(data) + "\n" + body, tag=tag
+    )
+
+
+def install_release_doc_state(
+    root: Path,
+    data: dict[str, object],
+    *,
+    docs: tuple[str, ...] = RELEASE_STATE_DOCS,
+    tag: str = "v0.1.5.2",
+    bodies: dict[str, str] | None = None,
+) -> None:
+    for name in docs:
+        write_state_doc(
+            root,
+            name,
+            data,
+            tag=tag,
+            body=(bodies or {}).get(name),
+        )
+
+
+def evergreen_user_guide(tag: str = "v0.1.5.2") -> str:
+    version = tag.removeprefix("v")
+    return (
+        f"# Sqwidix {tag} — руководство пользователя (`USER-GUIDE.md`)\n\n"
+        f"Целевая внутренняя версия: `{version}`.\n\n"
+        "## Установка и проверка\n\n"
+        "- Linux `.deb` для архитектур `x64` и `arm64`; установка и provenance.\n"
+        "- Проверка вложений: `sha256sum --check --strict` и `cosign verify-blob`.\n"
+        "- Draft Release и вложения ищутся через release discovery; публикация — отдельно.\n"
+    )
 
 
 class CheckReleaseTests(unittest.TestCase):
@@ -548,6 +692,610 @@ class CheckReleaseTests(unittest.TestCase):
         result = run_guard(root)
         self.assert_passed(result, "v0.1.5.2", "0.1.52")
         self.assertIn("OK: PLAN-QUEUE row 0.1.5.2 status done with tag+Draft evidence", result.stdout)
+
+    def test_help_documents_release_doc_state_and_stale_guide_checks(self) -> None:
+        result = run_guard(self.base, "--help")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertNotIn("Traceback", combined(result))
+        for needle in (
+            "sqwidix-release-doc-state:v1",
+            "USER-GUIDE.md is current-guide copy",
+            "stale lifecycle claims",
+            "Historical docs",
+            "outside the target release are not scanned.",
+        ):
+            self.assertIn(needle, result.stdout)
+
+    def test_pre_tag_release_doc_snapshot_with_historical_record_is_accepted(self) -> None:
+        root = self.clone("pre_tag_release_state_ok")
+        historical_body = (
+            "## Исторический снимок до тега (2026-12-30; не текущее состояние)\n\n"
+            "Статус на момент снимка: `in_progress`; тег и Draft не создавались; "
+            "Артефакты не существуют; Draft Release не проверен.\n"
+        )
+        install_release_doc_state(
+            root,
+            release_doc_state(),
+            bodies={
+                name: f"# sqwidix v0.1.5.2 {name}\n\n{historical_body}"
+                for name in RELEASE_STATE_DOCS
+            },
+        )
+        write_release_doc(
+            root,
+            "USER-GUIDE.md",
+            "# Historical v0.1.5.1 guide\n\n"
+            "Статус: `in_progress`; тег и Draft не создавались; Артефакты не существуют.\n",
+            tag="v0.1.5.1",
+        )
+        for args in ((), ("--tag", "v0.1.5.2"), ("--tag=v0.1.5.2",)):
+            with self.subTest(args=args):
+                result = run_guard(root, *args)
+                self.assert_passed(result, "v0.1.5.2", "0.1.52")
+                self.assertIn(
+                    "OK: USER-GUIDE has no stale lifecycle claims for v0.1.5.2",
+                    result.stdout,
+                )
+                self.assertIn(
+                    "OK: release-doc state verified for v0.1.5.2: pre-tag-snapshot "
+                    f"as of {FIXTURE_AS_OF_COMMIT[:12]}, "
+                    "post_verification_receipt not-yet-recorded",
+                    result.stdout,
+                )
+
+    def test_post_verification_receipt_recorded_on_main_is_accepted(self) -> None:
+        for label, args in (("default", ()), ("tag", ("--tag", "v0.1.5.2"))):
+            with self.subTest(mode=label):
+                root = self.clone("post_verification_receipt_" + label)
+                set_queue_status(root, "done", TARGET_DONE_DETAIL)
+                set_readme_row(root, status="done")
+                write_release_doc(root, "USER-GUIDE.md", evergreen_user_guide())
+                install_release_doc_state(
+                    root,
+                    release_doc_state(receipt_state="recorded"),
+                    bodies={
+                        name: (
+                            f"# sqwidix v0.1.5.2 {name}\n\n"
+                            "Recorded fixture post-verification receipt on main.\n"
+                        )
+                        for name in RELEASE_STATE_DOCS
+                    },
+                )
+                result = run_guard(root, *args)
+                self.assert_passed(result, "v0.1.5.2", "0.1.52")
+                self.assertIn(
+                    "OK: USER-GUIDE has no stale lifecycle claims for v0.1.5.2",
+                    result.stdout,
+                )
+                self.assertIn(
+                    "OK: release-doc state verified for v0.1.5.2: pre-tag-snapshot "
+                    f"as of {FIXTURE_AS_OF_COMMIT[:12]}, "
+                    "post_verification_receipt recorded",
+                    result.stdout,
+                )
+
+    def test_current_user_guide_stale_lifecycle_claims_are_rejected(self) -> None:
+        stale_claims = (
+            (
+                "in_progress_current_status",
+                "in_progress",
+                "Статус: release candidate, `in_progress` до финального гейта.",
+            ),
+            (
+                "tag_and_draft_not_created",
+                "tag/Draft not-created",
+                "Статус: тег и Draft не создавались.",
+            ),
+            (
+                "tag_not_verified",
+                "tag/Draft not-verified",
+                "Аннотированный тег не выполнен; вложения не подтверждены.",
+            ),
+            (
+                "draft_not_verified",
+                "tag/Draft not-verified",
+                "Draft Release не проверен.",
+            ),
+            (
+                "artifacts_and_pending_tag_draft",
+                "tag/Draft not-verified",
+                "Артефакты не существуют; тег и Draft не проверены.",
+            ),
+            (
+                "english_not_created",
+                "tag/Draft not-created",
+                "Tag not created; Draft not verified.",
+            ),
+        )
+        rel = "docs/sqwidix-v0.1.5.2/USER-GUIDE.md"
+        for args in ((), ("--tag", "v0.1.5.2")):
+            for label, expected_label, claim in stale_claims:
+                with self.subTest(args=args, claim=label):
+                    root = self.clone(
+                        "stale_current_guide_" + label + ("_tag" if args else "")
+                    )
+                    write_release_doc(
+                        root,
+                        "USER-GUIDE.md",
+                        "# Sqwidix v0.1.5.2 — руководство пользователя (`USER-GUIDE.md`)\n\n"
+                        "Целевая внутренняя версия: `0.1.52` (тег `v0.1.5.2` ↔ `0.1.52`).\n"
+                        f"{claim}\n",
+                    )
+                    result = run_guard(root, *args)
+                    self.assert_contract_failure(
+                        result,
+                        rel,
+                        f"stale lifecycle claim ({expected_label})",
+                        "keep dated pre-tag snapshot state in PLAN/WORK/ACCEPTANCE-EVIDENCE",
+                    )
+                    self.assertNotIn(
+                        "OK: USER-GUIDE has no stale lifecycle claims", result.stdout
+                    )
+
+    def test_historical_labeled_lifecycle_wording_is_not_globally_banned(self) -> None:
+        root = self.clone("historical_labeled_wording_allowed")
+        historical_body = (
+            "## Исторический снимок до тега (2026-12-30; не текущее состояние)\n\n"
+            "Исторический статус: `in_progress`; тег и Draft не создавались; "
+            "Артефакты не существуют; Draft Release не проверен.\n"
+        )
+        install_release_doc_state(
+            root,
+            release_doc_state(),
+            bodies={
+                name: f"# sqwidix v0.1.5.2 {name}\n\n{historical_body}"
+                for name in RELEASE_STATE_DOCS
+            },
+        )
+        write_release_doc(
+            root,
+            "USER-GUIDE.md",
+            evergreen_user_guide() + "\nИдентификатор поля: `sync_in_progress_flag`.\n",
+        )
+        for historical_tag in ("v0.1.5.0", "v0.1.5.1"):
+            write_release_doc(
+                root,
+                "USER-GUIDE.md",
+                f"# Historical {historical_tag} guide\n\n{historical_body}",
+                tag=historical_tag,
+            )
+        result = run_guard(root)
+        self.assert_passed(result, "v0.1.5.2", "0.1.52")
+        self.assertIn(
+            "OK: USER-GUIDE has no stale lifecycle claims for v0.1.5.2", result.stdout
+        )
+
+    def test_release_checks_follow_current_target_tag_context(self) -> None:
+        root = self.baseline_clone("target_context_baseline_ok")
+        write_release_doc(
+            root, "USER-GUIDE.md", evergreen_user_guide("v0.1.5.1"), tag="v0.1.5.1"
+        )
+        install_release_doc_state(
+            root,
+            release_doc_state("0.1.5.1", receipt_state="recorded"),
+            tag="v0.1.5.1",
+        )
+        for args in ((), ("--tag", "v0.1.5.1")):
+            with self.subTest(args=args):
+                result = run_guard(root, *args)
+                self.assert_passed(result, "v0.1.5.1", "0.1.51")
+                self.assertIn(
+                    "OK: USER-GUIDE has no stale lifecycle claims for v0.1.5.1",
+                    result.stdout,
+                )
+                self.assertIn(
+                    "OK: release-doc state verified for v0.1.5.1: pre-tag-snapshot "
+                    f"as of {FIXTURE_AS_OF_COMMIT[:12]}, "
+                    "post_verification_receipt recorded",
+                    result.stdout,
+                )
+
+        stale_root = self.baseline_clone("target_context_baseline_stale")
+        write_release_doc(
+            stale_root,
+            "USER-GUIDE.md",
+            "# Sqwidix v0.1.5.1 — руководство пользователя (`USER-GUIDE.md`)\n\n"
+            "Целевая внутренняя версия: `0.1.51` (тег `v0.1.5.1` ↔ `0.1.51`).\n"
+            "Статус: `in_progress`; тег и Draft не создавались.\n",
+            tag="v0.1.5.1",
+        )
+        for args in ((), ("--tag", "v0.1.5.1")):
+            with self.subTest(stale_args=args):
+                result = run_guard(stale_root, *args)
+                self.assert_contract_failure(
+                    result,
+                    "docs/sqwidix-v0.1.5.1/USER-GUIDE.md",
+                    "stale lifecycle claim (in_progress)",
+                )
+
+        wrong_version_root = self.baseline_clone("target_context_baseline_bad_version")
+        write_release_doc(
+            wrong_version_root,
+            "USER-GUIDE.md",
+            evergreen_user_guide("v0.1.5.1"),
+            tag="v0.1.5.1",
+        )
+        install_release_doc_state(
+            wrong_version_root,
+            release_doc_state("0.1.5.2"),
+            tag="v0.1.5.1",
+        )
+        result = run_guard(wrong_version_root)
+        self.assert_contract_failure(
+            result,
+            "docs/sqwidix-v0.1.5.1/PLAN.md",
+            "release-doc state version '0.1.5.2' != target '0.1.5.1'",
+        )
+
+    def test_release_doc_state_markers_require_identical_valid_blocks(self) -> None:
+        with self.subTest(case="missing_in_work"):
+            root = self.clone("state_missing_work")
+            install_release_doc_state(
+                root,
+                release_doc_state(),
+                docs=("PLAN.md", "ACCEPTANCE-EVIDENCE.md"),
+            )
+            result = run_guard(root)
+            self.assert_contract_failure(
+                result,
+                "docs/sqwidix-v0.1.5.2/WORK.md: missing release-doc state marker "
+                "(sqwidix-release-doc-state:v1)",
+                "PLAN.md, WORK.md, ACCEPTANCE-EVIDENCE.md must all declare "
+                "identical snapshot-vs-receipt state",
+            )
+
+        with self.subTest(case="duplicate_marker"):
+            root = self.clone("state_duplicate_marker")
+            data = release_doc_state()
+            write_state_doc(root, "WORK.md", data)
+            write_state_doc(root, "ACCEPTANCE-EVIDENCE.md", data)
+            write_release_doc(
+                root,
+                "PLAN.md",
+                release_state_marker(data)
+                + "\n"
+                + release_state_marker(data)
+                + "\n# sqwidix v0.1.5.2 PLAN.md\n",
+            )
+            result = run_guard(root)
+            self.assert_contract_failure(
+                result,
+                "docs/sqwidix-v0.1.5.2/PLAN.md: duplicate release-doc state marker "
+                "(found 2, expected exactly one)",
+            )
+
+        with self.subTest(case="invalid_json"):
+            root = self.clone("state_invalid_json")
+            data = release_doc_state()
+            write_state_doc(root, "WORK.md", data)
+            write_state_doc(root, "ACCEPTANCE-EVIDENCE.md", data)
+            write_release_doc(
+                root,
+                "PLAN.md",
+                "<!-- sqwidix-release-doc-state:v1\n{not valid json\n-->\n\n"
+                "# sqwidix v0.1.5.2 PLAN.md\n",
+            )
+            result = run_guard(root)
+            self.assert_contract_failure(
+                result,
+                "docs/sqwidix-v0.1.5.2/PLAN.md: invalid release-doc state marker JSON",
+            )
+
+        with self.subTest(case="not_json_object"):
+            root = self.clone("state_not_object")
+            data = release_doc_state()
+            write_state_doc(root, "WORK.md", data)
+            write_state_doc(root, "ACCEPTANCE-EVIDENCE.md", data)
+            write_release_doc(
+                root,
+                "PLAN.md",
+                "<!-- sqwidix-release-doc-state:v1\n[]\n-->\n\n"
+                "# sqwidix v0.1.5.2 PLAN.md\n",
+            )
+            result = run_guard(root)
+            self.assert_contract_failure(
+                result,
+                "docs/sqwidix-v0.1.5.2/PLAN.md: release-doc state marker must be a JSON object",
+            )
+
+        with self.subTest(case="differs_from_plan"):
+            root = self.clone("state_differs")
+            data = release_doc_state()
+            install_release_doc_state(root, data)
+            changed = copy.deepcopy(data)
+            changed["replacement"]["condition"] = "different fixture condition"
+            write_state_doc(root, "WORK.md", changed)
+            result = run_guard(root)
+            self.assert_contract_failure(
+                result,
+                "docs/sqwidix-v0.1.5.2/WORK.md: release-doc state marker differs "
+                "from docs/sqwidix-v0.1.5.2/PLAN.md",
+            )
+
+    def test_release_doc_state_marker_validation_rejects_invalid_schema(self) -> None:
+        cases: tuple[tuple[str, object, str], ...] = (
+            (
+                "wrong_schema",
+                lambda data: data.__setitem__("schema", "wrong.v1"),
+                "release-doc state schema must be 'sqwidix-release-doc-state.v1'",
+            ),
+            (
+                "wrong_kind",
+                lambda data: data.__setitem__("kind", "post-tag"),
+                "release-doc state kind must be 'pre-tag-snapshot'",
+            ),
+            (
+                "wrong_version",
+                lambda data: data.__setitem__("version", "0.1.5.1"),
+                "release-doc state version '0.1.5.1' != target '0.1.5.2'",
+            ),
+            (
+                "bad_as_of_commit",
+                lambda data: data["snapshot"].__setitem__("as_of_commit", "A" * 40),
+                "snapshot.as_of_commit must be 40 lowercase hex",
+            ),
+            (
+                "bad_recorded_at",
+                lambda data: data["snapshot"].__setitem__("recorded_at", "2026/12/30"),
+                "snapshot.recorded_at must be YYYY-MM-DD",
+            ),
+            (
+                "tag_created_at_snapshot",
+                lambda data: data["snapshot"].__setitem__("tag_at_snapshot", "created"),
+                "snapshot.tag_at_snapshot must be 'not-created' for kind 'pre-tag-snapshot'",
+            ),
+            (
+                "draft_created_at_snapshot",
+                lambda data: data["snapshot"].__setitem__("draft_at_snapshot", "created"),
+                "snapshot.draft_at_snapshot must be 'not-created' for kind 'pre-tag-snapshot'",
+            ),
+            (
+                "bad_historical_status",
+                lambda data: data["historical_record"].__setitem__("status", "verified"),
+                "historical_record.status must be 'historical-record-only' or "
+                "'historical-record-only-not-verified'",
+            ),
+            (
+                "bad_historical_tag_oid",
+                lambda data: data["historical_record"].__setitem__("tag_oid", "not-hex"),
+                "historical_record.tag_oid must be null or 40 lowercase hex",
+            ),
+            (
+                "bad_replacement_status",
+                lambda data: data["replacement"].__setitem__("status", "cancelled"),
+                "replacement.status must be 'planned-conditional' or 'completed'",
+            ),
+            (
+                "empty_replacement_condition",
+                lambda data: data["replacement"].__setitem__("condition", "  "),
+                "replacement.condition must be a non-empty string",
+            ),
+            (
+                "not_recorded_with_evidence",
+                lambda data: data.__setitem__(
+                    "post_verification_receipt",
+                    {"state": "not-yet-recorded", "verified_at": HISTORICAL_SNAPSHOT_DATE},
+                ),
+                "post_verification_receipt with state 'not-yet-recorded' must not "
+                "contain receipt evidence keys: verified_at",
+            ),
+            (
+                "completed_without_recorded_receipt",
+                lambda data: data["replacement"].__setitem__("status", "completed"),
+                "replacement.status 'completed' requires post_verification_receipt.state 'recorded'",
+            ),
+            (
+                "bad_receipt_state",
+                lambda data: data.__setitem__(
+                    "post_verification_receipt", {"state": "pending"}
+                ),
+                "post_verification_receipt.state must be 'not-yet-recorded' or 'recorded'",
+            ),
+        )
+        for label, mutate, expected in cases:
+            with self.subTest(case=label):
+                root = self.clone("state_invalid_" + label)
+                data = release_doc_state()
+                mutate(data)
+                install_release_doc_state(root, data)
+                result = run_guard(root)
+                self.assert_contract_failure(
+                    result, "docs/sqwidix-v0.1.5.2/PLAN.md", expected
+                )
+
+    def test_recorded_post_verification_receipt_schema_is_validated(self) -> None:
+        cases: tuple[tuple[str, object, str], ...] = (
+            (
+                "missing_verified_at",
+                lambda data: data["post_verification_receipt"].pop("verified_at"),
+                "post_verification_receipt.verified_at must be YYYY-MM-DD",
+            ),
+            (
+                "uppercase_tag_oid",
+                lambda data: data["post_verification_receipt"].__setitem__(
+                    "tag_oid", "A" * 40
+                ),
+                "post_verification_receipt.tag_oid must be 40 lowercase hex",
+            ),
+            (
+                "short_target_commit",
+                lambda data: data["post_verification_receipt"].__setitem__(
+                    "target_commit", "abc"
+                ),
+                "post_verification_receipt.target_commit must be 40 lowercase hex",
+            ),
+            (
+                "non_digit_draft_id",
+                lambda data: data["post_verification_receipt"].__setitem__(
+                    "draft_id", "draft-1"
+                ),
+                "post_verification_receipt.draft_id must be digits",
+            ),
+            (
+                "non_digit_workflow_run_id",
+                lambda data: data["post_verification_receipt"].__setitem__(
+                    "workflow_run_id", "run-1"
+                ),
+                "post_verification_receipt.workflow_run_id must be digits",
+            ),
+            (
+                "not_a_draft",
+                lambda data: data["post_verification_receipt"].__setitem__(
+                    "is_draft", False
+                ),
+                "post_verification_receipt.is_draft must be true",
+            ),
+            (
+                "zero_asset_count",
+                lambda data: data["post_verification_receipt"].__setitem__(
+                    "asset_count", 0
+                ),
+                "post_verification_receipt.asset_count must be a positive integer",
+            ),
+            (
+                "empty_sha256sum",
+                lambda data: data["post_verification_receipt"].__setitem__(
+                    "sha256sum", ""
+                ),
+                "post_verification_receipt.sha256sum must be a non-empty string",
+            ),
+            (
+                "empty_cosign_verify_blob",
+                lambda data: data["post_verification_receipt"].__setitem__(
+                    "cosign_verify_blob", "  "
+                ),
+                "post_verification_receipt.cosign_verify_blob must be a non-empty string",
+            ),
+            (
+                "docs_not_matching_tag",
+                lambda data: data["post_verification_receipt"].__setitem__(
+                    "docs_cmp_tag", False
+                ),
+                "post_verification_receipt.docs_cmp_tag must be true",
+            ),
+        )
+        for label, mutate, expected in cases:
+            with self.subTest(case=label):
+                root = self.clone("recorded_receipt_invalid_" + label)
+                data = release_doc_state(receipt_state="recorded")
+                mutate(data)
+                install_release_doc_state(root, data)
+                result = run_guard(root)
+                self.assert_contract_failure(
+                    result, "docs/sqwidix-v0.1.5.2/PLAN.md", expected
+                )
+
+    def test_release_doc_read_errors_fail_closed(self) -> None:
+        rel_dir = "docs/sqwidix-v0.1.5.2"
+        with self.subTest(case="invalid_utf8_user_guide"):
+            root = self.clone("read_error_user_guide")
+            install_release_doc_state(root, release_doc_state())
+            write_release_doc(
+                root, "USER-GUIDE.md", evergreen_user_guide(), tag="v0.1.5.2"
+            )
+            write_release_doc_bytes(
+                root, "USER-GUIDE.md", b"\xff\xfe\x00invalid-utf8-user-guide\n"
+            )
+            result = run_guard(root)
+            self.assert_contract_failure(
+                result,
+                f"{rel_dir}/USER-GUIDE.md",
+                "could not read (UnicodeDecodeError)",
+            )
+            self.assertNotIn("OK: USER-GUIDE has no stale lifecycle claims", result.stdout)
+
+        for name in RELEASE_STATE_DOCS:
+            label = name.replace("-", "_").replace(".", "_")
+            with self.subTest(case="invalid_utf8_marker_doc_" + label):
+                root = self.clone("read_error_state_" + label)
+                install_release_doc_state(root, release_doc_state())
+                write_release_doc_bytes(
+                    root,
+                    name,
+                    b"\xff\xfe\x00invalid-utf8-release-doc\n",
+                )
+                result = run_guard(root)
+                self.assert_contract_failure(
+                    result,
+                    f"{rel_dir}/{name}",
+                    "could not read (UnicodeDecodeError)",
+                )
+                self.assertNotIn(
+                    "OK: release-doc state verified for v0.1.5.2", result.stdout
+                )
+
+        with self.subTest(case="invalid_utf8_all_state_docs"):
+            root = self.clone("read_error_all_state_docs")
+            for name in RELEASE_STATE_DOCS:
+                write_release_doc_bytes(
+                    root,
+                    name,
+                    b"\xff\xfe\x00invalid-utf8-release-doc\n",
+                )
+            result = run_guard(root)
+            self.assert_contract_failure(
+                result,
+                f"{rel_dir}/PLAN.md",
+                "could not read (UnicodeDecodeError)",
+            )
+
+    def test_release_doc_symlink_and_oversize_fail_closed(self) -> None:
+        cases = {
+            "symlink_user_guide": "USER-GUIDE.md",
+            "symlink_plan_marker": "PLAN.md",
+            "oversize_user_guide": "USER-GUIDE.md",
+            "oversize_plan_marker": "PLAN.md",
+        }
+        for label, name in cases.items():
+            with self.subTest(case=label):
+                root = self.clone("read_error_" + label)
+                install_release_doc_state(root, release_doc_state())
+                path = release_doc_path(root, name)
+                if label.startswith("symlink_"):
+                    outside = write_outside(
+                        self._tmp_path() / ("outside_" + label),
+                        path.read_text(encoding="utf-8"),
+                    )
+                    path.unlink()
+                    path.symlink_to(outside)
+                    result = run_guard(root)
+                    self.assert_symlink_failure(
+                        result, f"docs/sqwidix-v0.1.5.2/{name}"
+                    )
+                else:
+                    with path.open("a", encoding="utf-8") as handle:
+                        handle.write("x" * OVERSIZE_BYTES + "\n")
+                    result = run_guard(root)
+                    self.assert_oversize_failure(
+                        result, f"docs/sqwidix-v0.1.5.2/{name}"
+                    )
+                self.assertNotIn("OK: release contract verified for v0.1.5.2", result.stdout)
+
+    def test_next_mode_keeps_ignoring_release_doc_checks(self) -> None:
+        root = self.clone("next_ignores_release_doc_checks")
+        write_release_doc(
+            root,
+            "USER-GUIDE.md",
+            "# Sqwidix v0.1.5.2 — руководство\n\nСтатус: `in_progress`; тег и Draft не создавались.\n",
+        )
+        data = release_doc_state()
+        write_state_doc(root, "WORK.md", data)
+        write_state_doc(root, "ACCEPTANCE-EVIDENCE.md", data)
+        write_release_doc(
+            root,
+            "PLAN.md",
+            release_state_marker(data)
+            + "\n"
+            + release_state_marker(data)
+            + "\n# sqwidix v0.1.5.2 PLAN.md\n",
+        )
+        result = run_guard(root, "--next")
+        self.assertEqual(result.returncode, 0, result)
+        self.assertNotIn("Traceback", combined(result))
+        self.assertIn(
+            "NEXT: v0.1.5.3 (internal 0.1.53) is absent; ready to prepare.",
+            result.stdout,
+        )
 
     def test_malformed_version_files_fail_cleanly(self) -> None:
         cases = (

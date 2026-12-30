@@ -55,6 +55,35 @@ PENDING_RE = re.compile(
     r"(?i)(не\s+проверен\w*|не\s+собран\w*|не\s+выставлен\w*|pending"
     r"|ожидает\s+(?:проверки|тега|draft|сборки))"
 )
+GUIDE_STALE_CLAIMS = (
+    (
+        "in_progress",
+        re.compile(r"(?<![A-Za-z0-9_])in_progress(?![A-Za-z0-9_])", re.IGNORECASE),
+    ),
+    (
+        "tag/Draft not-created",
+        re.compile(
+            r"(?i)(?:тег[^.\n]{0,100}не\s+создавал|draft[^.\n]{0,100}не\s+создавал|"
+            r"tag[^.\n]{0,100}not\s+created|draft[^.\n]{0,100}not\s+created)"
+        ),
+    ),
+    (
+        "tag/Draft not-verified",
+        re.compile(
+            r"(?i)(?:тег[^.\n]{0,100}не\s+выполнен|"
+            r"draft[^.\n]{0,100}не\s+(?:выполнен|создан|проверен)|"
+            r"tag[^.\n]{0,100}not\s+(?:created|verified)|"
+            r"draft[^.\n]{0,100}not\s+(?:created|verified))"
+        ),
+    ),
+)
+RELEASE_STATE_DOCS = ("PLAN.md", "WORK.md", "ACCEPTANCE-EVIDENCE.md")
+RELEASE_STATE_MARKER_RE = re.compile(
+    r"<!--[ \t]*sqwidix-release-doc-state:v1[ \t]*\r?\n(.*?)\r?\n[ \t]*-->",
+    re.DOTALL,
+)
+HEX40_RE = re.compile(r"^[0-9a-f]{40}$")
+DATE_RE = re.compile(r"^\d{4}-\d{2}-\d{2}$")
 
 HELP_TEXT = """\
 {prog} - local release-contract guard for Sqwidix (read-only, offline, stdlib only).
@@ -116,6 +145,18 @@ CHECKS FOR A TARGET RELEASE (default and --tag)
      marked '-', and status matching docs/PLAN-QUEUE.md for numeric queue rows
      (including fixing stale waiting/done contradictions). Other queue statuses are
      waiting, in_progress, done.
+  6. The target docs/sqwidix-<tag>/USER-GUIDE.md is current-guide copy and must not
+     contain stale lifecycle claims: the literal in_progress token or tag/Draft
+     not-created / not-verified wording. Dated pre-tag snapshot state belongs in
+     PLAN/WORK/ACCEPTANCE-EVIDENCE, not in the evergreen user guide. Historical docs
+     outside the target release are not scanned.
+  7. Optional structured release-doc state: if any of the target PLAN.md, WORK.md,
+     ACCEPTANCE-EVIDENCE.md contains a '<!-- sqwidix-release-doc-state:v1' JSON
+     marker, all three must carry identical valid JSON. kind='pre-tag-snapshot'
+     requires snapshot.tag_at_snapshot and snapshot.draft_at_snapshot = 'not-created';
+     post_verification_receipt.state is 'not-yet-recorded' (no evidence keys) or
+     'recorded' with required local fields. This guard validates local metadata only
+     and never verifies a remote tag, Draft, asset, signature or CI state.
 
 Output: passing checks print 'OK: ...' lines to stdout and a final local-only summary;
 violations print 'FAIL: ...' lines to stderr and exit 1. Usage/tag errors print an
@@ -645,6 +686,221 @@ def check_release_docs(target_tag: str) -> tuple[list[str], str | None]:
     )
 
 
+def check_user_guide_claims(target_tag: str) -> tuple[list[str], str | None]:
+    rel = f"docs/sqwidix-{target_tag}/USER-GUIDE.md"
+    text, error = read_text(rel)
+    if error:
+        return [error], None
+    assert text is not None
+    errors: list[str] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        for label, pattern in GUIDE_STALE_CLAIMS:
+            if pattern.search(line):
+                errors.append(
+                    f"{rel}:{lineno}: stale lifecycle claim ({label}) in current release "
+                    "guide; keep dated pre-tag snapshot state in PLAN/WORK/"
+                    "ACCEPTANCE-EVIDENCE and link current verification on main"
+                )
+                break
+    if errors:
+        return errors, None
+    return [], f"OK: USER-GUIDE has no stale lifecycle claims for {target_tag}"
+
+
+def _load_release_state(rel: str) -> tuple[dict[str, object] | None, str | None]:
+    text, error = read_text(rel)
+    if error:
+        return None, error
+    assert text is not None
+    matches = RELEASE_STATE_MARKER_RE.findall(text)
+    if not matches:
+        return None, None
+    if len(matches) != 1:
+        return None, (
+            f"{rel}: duplicate release-doc state marker "
+            f"(found {len(matches)}, expected exactly one)"
+        )
+    try:
+        data = json.loads(matches[0])
+    except json.JSONDecodeError as exc:
+        return None, f"{rel}: invalid release-doc state marker JSON ({clip(exc, 120)})"
+    if not isinstance(data, dict):
+        return None, f"{rel}: release-doc state marker must be a JSON object"
+    return data, None
+
+
+def _is_hex40(value: object) -> bool:
+    return isinstance(value, str) and HEX40_RE.fullmatch(value) is not None
+
+
+def _is_date(value: object) -> bool:
+    return isinstance(value, str) and DATE_RE.fullmatch(value) is not None
+
+
+def _is_digits(value: object) -> bool:
+    return isinstance(value, (str, int)) and not isinstance(value, bool) and re.fullmatch(
+        r"\d+", str(value)
+    ) is not None
+
+
+def _validate_release_state(
+    rel: str, data: dict[str, object], target_version: str
+) -> list[str]:
+    errors: list[str] = []
+
+    def fail(message: str) -> None:
+        errors.append(f"{rel}: {message}")
+
+    if data.get("schema") != "sqwidix-release-doc-state.v1":
+        fail("release-doc state schema must be 'sqwidix-release-doc-state.v1'")
+    if data.get("kind") != "pre-tag-snapshot":
+        fail("release-doc state kind must be 'pre-tag-snapshot'")
+    if data.get("version") != target_version:
+        fail(
+            f"release-doc state version {clip(data.get('version'))!r} "
+            f"!= target '{target_version}'"
+        )
+    snapshot = data.get("snapshot")
+    if not isinstance(snapshot, dict):
+        fail("snapshot must be an object")
+    else:
+        if not _is_hex40(snapshot.get("as_of_commit")):
+            fail("snapshot.as_of_commit must be 40 lowercase hex")
+        if not _is_date(snapshot.get("recorded_at")):
+            fail("snapshot.recorded_at must be YYYY-MM-DD")
+        for key in ("tag_at_snapshot", "draft_at_snapshot"):
+            if snapshot.get(key) != "not-created":
+                fail(f"snapshot.{key} must be 'not-created' for kind 'pre-tag-snapshot'")
+    historical = data.get("historical_record")
+    if historical is not None:
+        if not isinstance(historical, dict):
+            fail("historical_record must be an object when present")
+        else:
+            for key in ("tag_oid", "main_commit"):
+                value = historical.get(key)
+                if value is not None and not _is_hex40(value):
+                    fail(f"historical_record.{key} must be null or 40 lowercase hex")
+            draft_id = historical.get("draft_id")
+            if draft_id is not None and not _is_digits(draft_id):
+                fail("historical_record.draft_id must be null or digits")
+            if historical.get("status") not in {
+                "historical-record-only-not-verified",
+                "historical-record-only",
+            }:
+                fail(
+                    "historical_record.status must be 'historical-record-only' or "
+                    "'historical-record-only-not-verified'"
+                )
+    replacement = data.get("replacement")
+    replacement_status = None
+    if not isinstance(replacement, dict):
+        fail("replacement must be an object")
+    else:
+        replacement_status = replacement.get("status")
+        if replacement_status not in {"planned-conditional", "completed"}:
+            fail("replacement.status must be 'planned-conditional' or 'completed'")
+        condition = replacement.get("condition")
+        if not isinstance(condition, str) or not condition.strip():
+            fail("replacement.condition must be a non-empty string")
+    receipt = data.get("post_verification_receipt")
+    if not isinstance(receipt, dict):
+        fail("post_verification_receipt must be an object")
+    else:
+        state = receipt.get("state")
+        if state == "not-yet-recorded":
+            extra = sorted(set(receipt) - {"state"})
+            if extra:
+                fail(
+                    "post_verification_receipt with state 'not-yet-recorded' must not "
+                    "contain receipt evidence keys: " + ", ".join(extra)
+                )
+            if replacement_status == "completed":
+                fail(
+                    "replacement.status 'completed' requires "
+                    "post_verification_receipt.state 'recorded'"
+                )
+        elif state == "recorded":
+            if not _is_date(receipt.get("verified_at")):
+                fail("post_verification_receipt.verified_at must be YYYY-MM-DD")
+            if not _is_hex40(receipt.get("tag_oid")):
+                fail("post_verification_receipt.tag_oid must be 40 lowercase hex")
+            if not _is_hex40(receipt.get("target_commit")):
+                fail("post_verification_receipt.target_commit must be 40 lowercase hex")
+            if not _is_digits(receipt.get("draft_id")):
+                fail("post_verification_receipt.draft_id must be digits")
+            if not _is_digits(receipt.get("workflow_run_id")):
+                fail("post_verification_receipt.workflow_run_id must be digits")
+            if receipt.get("is_draft") is not True:
+                fail("post_verification_receipt.is_draft must be true")
+            asset_count = receipt.get("asset_count")
+            if not isinstance(asset_count, int) or isinstance(asset_count, bool) or asset_count < 1:
+                fail("post_verification_receipt.asset_count must be a positive integer")
+            for key in ("sha256sum", "cosign_verify_blob"):
+                value = receipt.get(key)
+                if not isinstance(value, str) or not value.strip():
+                    fail(f"post_verification_receipt.{key} must be a non-empty string")
+            if receipt.get("docs_cmp_tag") is not True:
+                fail("post_verification_receipt.docs_cmp_tag must be true")
+        else:
+            fail(
+                "post_verification_receipt.state must be "
+                "'not-yet-recorded' or 'recorded'"
+            )
+    return errors
+
+
+def check_release_doc_state(target_tag: str) -> tuple[list[str], str | None]:
+    target_version = target_tag.removeprefix("v")
+    rel_dir = f"docs/sqwidix-{target_tag}"
+    parsed: dict[str, dict[str, object]] = {}
+    missing: list[str] = []
+    errors: list[str] = []
+    for name in RELEASE_STATE_DOCS:
+        rel = f"{rel_dir}/{name}"
+        data, error = _load_release_state(rel)
+        if error:
+            errors.append(error)
+        elif data is None:
+            missing.append(rel)
+        else:
+            parsed[rel] = data
+    if errors:
+        return errors, None
+    if not parsed and len(missing) == len(RELEASE_STATE_DOCS):
+        return [], None
+    if missing:
+        return [
+            f"{rel}: missing release-doc state marker (sqwidix-release-doc-state:v1); "
+            "PLAN.md, WORK.md, ACCEPTANCE-EVIDENCE.md must all declare identical "
+            "snapshot-vs-receipt state"
+            for rel in missing
+        ], None
+    for rel, data in parsed.items():
+        errors.extend(_validate_release_state(rel, data, target_version))
+    if errors:
+        return errors, None
+    first_rel = f"{rel_dir}/{RELEASE_STATE_DOCS[0]}"
+    canonical = json.dumps(parsed[first_rel], sort_keys=True, ensure_ascii=True)
+    for rel, data in parsed.items():
+        if rel == first_rel:
+            continue
+        if json.dumps(data, sort_keys=True, ensure_ascii=True) != canonical:
+            errors.append(f"{rel}: release-doc state marker differs from {first_rel}")
+    if errors:
+        return errors, None
+    assert isinstance(parsed[first_rel].get("snapshot"), dict)
+    snapshot = parsed[first_rel]["snapshot"]
+    assert isinstance(snapshot, dict)
+    assert isinstance(parsed[first_rel].get("post_verification_receipt"), dict)
+    receipt = parsed[first_rel]["post_verification_receipt"]
+    assert isinstance(receipt, dict)
+    commit = str(snapshot.get("as_of_commit", ""))[:12]
+    return [], (
+        f"OK: release-doc state verified for {target_tag}: pre-tag-snapshot as of "
+        f"{commit}, post_verification_receipt {receipt.get('state')}"
+    )
+
+
 def check_queue(
     target_tag: str,
 ) -> tuple[list[str], str | None, dict[str, str]]:
@@ -828,6 +1084,16 @@ def run_check(explicit_tag: str | None) -> int:
     errors.extend(docs_errors)
     if docs_ok and not docs_errors:
         print(docs_ok)
+
+    guide_errors, guide_ok = check_user_guide_claims(target_tag)
+    errors.extend(guide_errors)
+    if guide_ok and not guide_errors:
+        print(guide_ok)
+
+    state_errors, state_ok = check_release_doc_state(target_tag)
+    errors.extend(state_errors)
+    if state_ok and not state_errors:
+        print(state_ok)
 
     queue_errors, queue_ok, queue_statuses = check_queue(target_tag)
     errors.extend(queue_errors)
