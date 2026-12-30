@@ -7,7 +7,6 @@ import argparse
 import hashlib
 import os
 import platform
-import re
 import shutil
 import stat
 import subprocess
@@ -136,10 +135,9 @@ def _validate_generated_alias_body(body: str, engine: Path, interpreter: Path, a
         raise ValueError(f"console script alias has unexpected contents: {alias}")
     if any(token and token in body for token in _build_time_path_tokens(engine, interpreter)):
         raise ValueError(f"console script alias contains a build-time path: {alias}")
-    # Reject absolute path tokens (for example a leftover /tmp build path in a
-    # comment) while accepting the ordinary pip boilerplate, which has no
-    # leading-slash path tokens.
-    if re.search(r"(?:^|[\s'\"=(:,;#])/[^\s'\");,]+", body, re.MULTILINE):
+    # The generated pip body contains no slash at all; any slash indicates a
+    # leftover or injected path (including root-only "/").
+    if "/" in body:
         raise ValueError(f"console script alias contains an absolute path: {alias}")
 
 
