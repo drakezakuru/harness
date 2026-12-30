@@ -20,6 +20,7 @@ import { useI18n, useMessage } from "../i18n";
 import { markQualityShiftLifecycle, qualityShiftLifecycleDiagnosticsEnabled, useQualityShift } from "../quality/useQualityShift";
 import { chatCount } from "./chatCounts";
 import CycleFeed from "./CycleFeed";
+import { useEscapeLayer, useEscapeLayerStack } from "./escapeLayers";
 import AgentFace from "../components/AgentFace";
 import SquidAvatar from "../components/SquidAvatar";
 import TranscriptExport from "../components/transcriptExport";
@@ -344,6 +345,36 @@ export default function ConversationPane({ permission, claims, presetCards, onSa
   const [menuOpen, setMenuOpen] = useState(false);
   const [shareOpen, setShareOpen] = useState(false);
   const taskMenu = useRef<HTMLDetailsElement>(null);
+  const shareAnchor = useRef<HTMLSpanElement>(null), shareButton = useRef<HTMLButtonElement>(null);
+  const closeShare = useCallback(() => {
+    setShareOpen(false);
+    shareButton.current?.focus({ preventScroll: true });
+  }, []);
+  const escapeStack = useEscapeLayerStack();
+  useEscapeLayer("conversation-share", shareOpen, closeShare);
+  useEffect(() => {
+    if (!shareOpen || escapeStack) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.defaultPrevented || e.isComposing || e.keyCode === 229 || e.key.toLowerCase() !== "escape") return;
+      if (e.ctrlKey || e.metaKey || e.altKey || e.shiftKey) return;
+      e.preventDefault();
+      closeShare();
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [shareOpen, escapeStack, closeShare]);
+  useEffect(() => {
+    if (!shareOpen) return;
+    const onPointerDown = (e: Event) => {
+      if (!shareAnchor.current?.contains(e.target as Node | null)) closeShare();
+    };
+    document.addEventListener("pointerdown", onPointerDown);
+    document.addEventListener("mousedown", onPointerDown);
+    return () => {
+      document.removeEventListener("pointerdown", onPointerDown);
+      document.removeEventListener("mousedown", onPointerDown);
+    };
+  }, [shareOpen, closeShare]);
   const { requestRollback, rollbackId } = studio;
   const activeRollbackRun = current && (cycle?.engineMode === "fake" ? current.rewindPoints.length > 0 : Boolean(cycle?.client && !live));
   const engineLabel = cycle?.engineMode === "real"
@@ -390,11 +421,10 @@ export default function ConversationPane({ permission, claims, presetCards, onSa
         {visibleClaims && visibleClaims.length > 0 && <Suspense fallback={null}><FileClaimBadge claims={visibleClaims} tabId={thread?.id ?? "default"} /></Suspense>}
         {/* A persistent label, not a live region: announcing it on every render would drown real status messages. */}
         <span className="hc-status-pill" title={engineLabel}><i data-state={cycle?.statusUnavailable ? "bad" : "ok"} /><span>{engineLabel}</span></span>
-        {thread && thread.messages.length > 0 && <span className="hc-popover-anchor">
-          <button type="button" className="sq-icon-btn" aria-label={t("Share", "Поделиться")} title={t("Share transcript", "Поделиться перепиской")} aria-expanded={shareOpen} onClick={() => setShareOpen((v) => !v)}><Icon name="share" /></button>
-          {shareOpen && <div className="sq-popover hc-popover-down hc-menu" role="menu" aria-label={t("Share", "Поделиться")}>
-            <TranscriptExport key={thread.id} thread={thread} native={native} menuAction={(run) => { setShareOpen(false); run(); }} />
-          </div>}
+        {thread && thread.messages.length > 0 && <span className="hc-popover-anchor" ref={shareAnchor}>
+          <button ref={shareButton} type="button" className="sq-icon-btn" aria-label={t("Share", "Поделиться")} title={t("Share transcript", "Поделиться перепиской")} aria-expanded={shareOpen}
+            onClick={() => { if (shareOpen) closeShare(); else { setShareOpen(true); shareButton.current?.focus({ preventScroll: true }); } }}><Icon name="share" /></button>
+          <TranscriptExport key={thread.id} thread={thread} native={native} open={shareOpen} menuAction={(run) => { closeShare(); run(); }} />
         </span>}
         <button type="button" className="sq-icon-btn" aria-label={t("Open terminal", "Открыть терминал")} title={t("Terminal", "Терминал")} onClick={() => openTab("review")}><Icon name="term" /></button>
         <button type="button" className="sq-icon-btn" aria-label={tab !== null ? t("Close right pane", "Закрыть правую панель") : t("Open right pane", "Открыть правую панель")} aria-expanded={tab !== null}

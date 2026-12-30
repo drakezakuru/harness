@@ -52,16 +52,20 @@ function CopyTranscript({ text, native, close }: { text: string; native: boolean
   </dialog>, document.body);
 }
 
-export default function TranscriptExport({ thread, native, menuAction }: { thread: StudioThread; native: boolean; menuAction: (run: () => void) => void }) {
+export default function TranscriptExport({ thread, native, menuAction, open }: { thread: StudioThread; native: boolean; menuAction: (run: () => void) => void; open?: boolean }) {
   const { t, language } = useI18n();
   const [snapshot, setSnapshot] = useState<string | null>(null);
   const hint = native ? t("Copy the current conversation as plain text", "Скопировать текущую переписку как текст")
     : t("Download the current conversation as plain text", "Скачать текущую переписку как текст");
+  const trigger = <button type="button" title={hint} aria-description={hint} onClick={() => menuAction(() => {
+    const text = transcriptText(thread, language);
+    if (native || !downloadTranscript(text, thread.title)) setSnapshot(text);
+  })}><FileText size={15} aria-hidden="true" />{t("Save transcript (.txt)", "Сохранить переписку (.txt)")}</button>;
+  // With `open`, the header keeps this component mounted while its Share popover is closed,
+  // so the CopyTranscript dialog opened from it survives the popover dismissal.
   return <>
-    <button type="button" title={hint} aria-description={hint} onClick={() => menuAction(() => {
-      const text = transcriptText(thread, language);
-      if (native || !downloadTranscript(text, thread.title)) setSnapshot(text);
-    })}><FileText size={15} aria-hidden="true" />{t("Save transcript (.txt)", "Сохранить переписку (.txt)")}</button>
+    {open === undefined ? trigger
+      : open && <div className="sq-popover hc-popover-down hc-menu" role="menu" aria-label={t("Share", "Поделиться")}>{trigger}</div>}
     {snapshot !== null && <CopyTranscript text={snapshot} native={native} close={() => setSnapshot(null)} />}
   </>;
 }
