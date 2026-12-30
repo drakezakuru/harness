@@ -53,6 +53,7 @@ function findCli(): string | undefined {
 let mainWindow: BrowserWindow | null = null;
 let bridge: LocalFolderBridge | null = null;
 let quitting = false;
+let quitRequested = false;
 let shutdownComplete = false;
 
 const rendererHtmlPath = resolve(__dirname, "../renderer/index.html");
@@ -74,6 +75,26 @@ function isAllowedSenderUrl(rawUrl: string): boolean {
 function liveWindow(): BrowserWindow | null {
   const win = mainWindow;
   return win && !win.isDestroyed() && !win.webContents.isDestroyed() ? win : null;
+}
+
+function leaveWithUnsentDraft(win: BrowserWindow): boolean {
+  if (win.isDestroyed() || win.webContents.isDestroyed()) return false;
+  const buttons = ["Stay", "Leave"];
+  try {
+    const choice = dialog.showMessageBoxSync(win, {
+      type: "question",
+      buttons,
+      defaultId: 0,
+      cancelId: 0,
+      title: "Unsaved draft",
+      message: "Leave with an unsent draft?",
+      detail: "Your unsent draft will be lost if you leave. Choose Stay to keep this window and your draft.",
+    });
+    return buttons[choice] === "Leave";
+  } catch {
+    // Fail safe: if the native prompt cannot be shown, keep the window and draft.
+    return false;
+  }
 }
 
 async function pickPath(options: OpenDialogOptions): Promise<string | null> {
@@ -180,6 +201,10 @@ function createWindow(): void {
     if (!isAllowedSenderUrl(url)) event.preventDefault();
   });
   win.webContents.on("will-attach-webview", (event) => event.preventDefault());
+  win.webContents.on("will-prevent-unload", (event) => {
+    if (leaveWithUnsentDraft(win)) event.preventDefault();
+    else quitRequested = false;
+  });
 
   const load = devRendererUrl ? win.loadURL(devRendererUrl) : win.loadFile(rendererHtmlPath);
   void load.catch(() => {});
@@ -189,6 +214,30 @@ function createWindow(): void {
       bridge?.clearPassword();
       bridge?.clearModelKeySelection();
     }
+    if (quitRequested) {
+      quitRequested = false;
+      beginBridgeShutdown();
+    }
+  });
+}
+
+function shutdownBridge(bridge: LocalFolderBridge): Promise<void> {
+  return bridge.shutdown({ timeoutMs: 7000 });
+}
+
+function beginBridgeShutdown(): void {
+  if (quitting || shutdownComplete) return;
+  const activeBridge = bridge;
+  if (!activeBridge) return;
+  quitting = true;
+  quitRequested = false;
+  if (unlockWindow && !unlockWindow.isDestroyed()) unlockWindow.destroy();
+  void shutdownBridge(activeBridge).then(() => {
+    shutdownComplete = true;
+    app.quit();
+  }, () => {
+    // Do not report a failed cleanup as a clean exit.
+    app.exit(1);
   });
 }
 
@@ -284,15 +333,16 @@ app.on("before-quit", (event) => {
   if (shutdownComplete || !bridge) return;
   event.preventDefault();
   if (quitting) return; // Repeated quit requests must also wait for child close.
-  quitting = true;
   if (unlockWindow && !unlockWindow.isDestroyed()) unlockWindow.destroy();
-  void bridge.shutdown({ timeoutMs: 7000 }).then(() => {
-    shutdownComplete = true;
-    app.quit();
-  }, () => {
-    // Do not report a failed cleanup as a clean exit.
-    app.exit(1);
-  });
+  const win = liveWindow();
+  if (!win) {
+    beginBridgeShutdown();
+    return;
+  }
+  // Close the window first so beforeunload / will-prevent-unload can ask Leave or Stay before
+  // any bridge teardown. Only a closed window starts shutdown; Stay leaves the bridge alive.
+  quitRequested = true;
+  win.close();
 });
 
 app.on("window-all-closed", () => {
