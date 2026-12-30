@@ -112,6 +112,7 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
     });
   }, []);
   const [fullAccessOpen, setFullAccessOpen] = useState(false);
+  const fullAccessReturnFocus = useRef<HTMLElement | null>(null);
   const [openPopover, setOpenPopover] = useState<OpenPopover>(null);
   const [slashIndex, setSlashIndex] = useState(0);
   const [modelQuery, setModelQuery] = useState("");
@@ -139,6 +140,11 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
   const requestAccessMode = useCallback((next: AccessMode) => {
     if (next === accessMode) { setOpenPopover(null); return; }
     if (needsFullAccessConfirm(accessMode, next)) {
+      // The menu entry is unmounted with the popover, so remember the invoking mode chip for focus restore.
+      const active = document.activeElement;
+      const anchor = active instanceof HTMLElement ? active.closest(".hc-popover-anchor") : null;
+      fullAccessReturnFocus.current = anchor?.querySelector<HTMLElement>(".hc-chip-mode")
+        ?? (active instanceof HTMLElement && active !== document.body ? active : null);
       setOpenPopover(null);
       setFullAccessOpen(true);
       return;
@@ -749,11 +755,16 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
 
       <FullAccessModal
         open={fullAccessOpen}
+        returnFocus={fullAccessReturnFocus.current}
         onConfirm={() => {
+          fullAccessReturnFocus.current = null;
           setAccessMode("ultra");
           setFullAccessOpen(false);
         }}
-        onCancel={() => setFullAccessOpen(false)}
+        onCancel={() => {
+          fullAccessReturnFocus.current = null;
+          setFullAccessOpen(false);
+        }}
       />
     </div>
   );
