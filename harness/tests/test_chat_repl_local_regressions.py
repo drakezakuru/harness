@@ -2,14 +2,18 @@
 
 from __future__ import annotations
 
+import fcntl
+import json
+import sys
 from pathlib import Path
 
 import pytest
 
 from conftest import FakeBridge, FakeModel, act, make_config, make_deps
-from sqwidix.loop import Report
+from sqwidix.loop import Report, run_task
 from sqwidix.model import ModelError
 from sqwidix.session import SessionError
+from sqwidix.simple_cycle import SimpleCycleHistory
 from sqwidix.tui import LocalOfflineSwarmdeckClient
 from sqwidix.tui import chat_repl
 
@@ -30,6 +34,17 @@ def statuses(output):
 
 def report(sid, steps, usd, partial=False):
     return Report("synthetic result", partial, "model_error" if partial else "finish", steps, usd, sid)
+
+
+def _partial_chat_session(tmp_path, sid):
+    cfg = make_config(tmp_path, cycle={"profile": "simple"})
+    deps, _ = make_deps(FakeModel([act("write", path="once.txt", content="v1\n"), ModelError("обрыв")]),
+                        FakeBridge())
+    result = run_task(cfg, deps, "t", sid)
+    assert result.stop_reason == "model_error"
+    sdir = Path(cfg.session.dir) / sid
+    assert (sdir / "checkpoint.json").is_file()
+    return cfg, sdir
 
 
 def test_real_partial_run_and_resume_count_only_new_usage(tmp_path, monkeypatch):
@@ -287,6 +302,71 @@ def test_resume_uses_the_current_approval_mode_and_asks_for_confirmation(cfg, mo
     assert any("требуется подтверждение: write run.sh" in line for line in output)
     # the mode travels with the deps, not with the mutable state only
     assert deps.approval_mode == "ultra" and deps.confirm is None
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="проверка блокировки через fcntl")
+@pytest.mark.parametrize("existing_history", [False, True])
+def test_simple_resume_busy_does_not_create_snapshots_under_handoff_busy(tmp_path, existing_history):
+    sid = f"busy-simple-{int(existing_history)}"
+    cfg, sdir = _partial_chat_session(tmp_path, sid)
+    prior_entries = ()
+    snap_index = sdir / "snapshots" / "index.json"
+    if existing_history:
+        history = SimpleCycleHistory(sdir / "snapshots", Path(cfg.workspace.root))
+        history.capture(0)
+        history.capture(1)
+        prior_entries = tuple((entry.snapshot_id, entry.step) for entry in history.entries)
+        index_before = snap_index.read_bytes()
+    else:
+        assert not (sdir / "snapshots").exists()
+        index_before = None
+    journal_before = (sdir / "session.jsonl").read_bytes()
+    deps, _ = make_deps(FakeModel([act("finish", summary="ok")]), FakeBridge())
+    state = chat_repl.ChatReplState(cfg=cfg, deps=deps, client=LocalOfflineSwarmdeckClient(cfg),
+                                    active_session_id="prior")
+    out: list[str] = []
+    lock_path = sdir / ".handoff-run.lock"
+    with lock_path.open("a+b") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        chat_repl._handle_slash(state, f"/resume {sid}", out.append)
+
+    assert any("ошибка сессии:" in line and "другим запуском" in line for line in out)
+    assert (sdir / "session.jsonl").read_bytes() == journal_before
+    assert state.active_session_id == "prior" and state.cycle_history is None
+    if existing_history:
+        assert snap_index.read_bytes() == index_before
+        assert tuple((entry.snapshot_id, entry.step)
+                     for entry in SimpleCycleHistory(sdir / "snapshots", Path(cfg.workspace.root)).entries) == prior_entries
+    else:
+        assert not (sdir / "snapshots").exists()
+
+
+@pytest.mark.parametrize("existing_history", [False, True])
+def test_simple_resume_claimed_success_creates_or_recovers_snapshot_history(tmp_path, existing_history):
+    sid = f"resume-ok-{int(existing_history)}"
+    cfg, sdir = _partial_chat_session(tmp_path, sid)
+    prior_entries: tuple[tuple[str, int], ...] = ()
+    if existing_history:
+        history = SimpleCycleHistory(sdir / "snapshots", Path(cfg.workspace.root))
+        history.capture(0)
+        history.capture(1)
+        prior_entries = tuple((entry.snapshot_id, entry.step) for entry in history.entries)
+    deps, _ = make_deps(FakeModel([act("finish", summary="готово")]), FakeBridge())
+    state = chat_repl.ChatReplState(cfg=cfg, deps=deps, client=LocalOfflineSwarmdeckClient(cfg))
+    out: list[str] = []
+
+    chat_repl._handle_slash(state, f"/resume {sid}", out.append)
+
+    assert any(line.startswith("возобновлено") for line in out)
+    assert state.active_session_id == sid and state.cycle_history is not None
+    entries = state.cycle_history.entries
+    if existing_history:
+        assert tuple((entry.snapshot_id, entry.step) for entry in entries[:len(prior_entries)]) == prior_entries
+    else:
+        assert entries and entries[0].step == 0
+    assert any(entry.step > 0 for entry in entries)
+    assert (sdir / "snapshots" / "index.json").is_file()
+    assert json.loads((sdir / "checkpoint.json").read_text(encoding="utf-8"))["finished"] is True
 
 
 def test_server_chat_detach_right_after_attach_does_not_join_an_unstarted_thread(cfg):
