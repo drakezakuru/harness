@@ -237,6 +237,10 @@ export class CycleSupervisor {
             ? Math.max(1, Date.parse(envelope["expires_at"]) - Date.now()) : undefined,
         })
         .then(async (res) => {
+          // Only an explicit owner answer may be sent as a permission command. Host-side timeout and
+          // disconnect are fail-closed bookkeeping; forwarding their deny here would make the sidecar
+          // record an automatic host outcome as `by:"owner"` instead of its own timeout/stop/disconnect.
+          if (res.by !== "owner") return;
           try {
             await s.sidecar.sendCommand({
               cmd: "permission",

@@ -145,6 +145,156 @@ describe("CycleSupervisor, atomic GrantLedger & PermissionBroker", () => {
     expect(received).toEqual([...Array.from({ length: 96 }, (_, n) => n + 1), ...Array.from({ length: 96 }, (_, n) => n + 1)]);
   });
 
+  it("forwards only owner permission answers and never host timeout/disconnect to the sidecar", async () => {
+    const root = tempRoot();
+    const workspace = join(root, "permissions-ws");
+    mkdirSync(workspace);
+    const store = new ShellStore(join(root, "shell.json"));
+    const folderId = store.addFolder(workspace, "permissions-ws").id;
+    const commands: Array<Record<string, unknown>> = [];
+    let callbacks: SidecarCallbacks | null = null;
+    const sidecar: SidecarLike = {
+      pid: 5555,
+      async sendCommand(cmd) {
+        commands.push({ ...cmd });
+        return { v: 1, id: String(cmd["id"] ?? "reply"), cmd: String(cmd["cmd"]), ok: true, result: { session: "s-perm" } };
+      },
+      async stop() {},
+      async forceKill() {},
+    };
+    const bridge = new LocalFolderBridge({
+      cli: "harness",
+      sessionDir: join(root, "sessions"),
+      ownerApiBase: "https://owner.invalid",
+      picker: { selectDirectory: async () => workspace },
+      store,
+      sidecarFactory: (_cli, _argv, _cwd, cb) => {
+        callbacks = cb;
+        return sidecar;
+      },
+    });
+    const draft = { text: "Check permission ownership", approval: "careful", phase: "build" };
+    expect((await bridge.rpc({ type: "invoke", op: "cycle.grant", folderId, params: draft })).ok).toBe(true);
+    const started = await bridge.rpc({
+      type: "stream.start",
+      op: "cycle.start",
+      folderId,
+      params: { ...draft, cycle: "c-perm" },
+    });
+    expect(started.ok).toBe(true);
+    await expect.poll(() => callbacks !== null).toBe(true);
+    const feed = callbacks!;
+    let seq = 0;
+    const event = (name: string, fields: Record<string, unknown>) => {
+      seq += 1;
+      feed.onEvent({ v: 1, event: name, event_id: `ev-perm-${seq}`, seq, cycle: "c-perm", ...fields });
+    };
+    const permissionCommands = () => commands.filter((cmd) => cmd["cmd"] === "permission");
+
+    // Host timer expires in the existing broker: non-owner timeout must never become an owner answer.
+    event("permission.request", {
+      permission_id: "p-timeout",
+      action: "write",
+      reason: "already expired",
+      risk: "medium",
+      files: ["a.ts"],
+      expires_at: new Date(Date.now() - 1000).toISOString(),
+    });
+    await expect.poll(() => bridge.supervisor.permissions.listPending("c-perm")).toEqual([]);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(permissionCommands().filter((cmd) => cmd["permission_id"] === "p-timeout")).toEqual([]);
+
+    // Client disconnect clears the same broker: it must also not be forwarded as owner deny.
+    event("permission.request", {
+      permission_id: "p-disconnect",
+      action: "write",
+      reason: "waiting",
+      risk: "medium",
+      files: ["a.ts"],
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    event("stopped", { reason: "user", partial: true, aborted: false, effect: "none" });
+    await expect.poll(() => bridge.supervisor.permissions.listPending("c-perm")).toEqual([]);
+    await new Promise<void>((resolve) => setTimeout(resolve, 0));
+    expect(permissionCommands().filter((cmd) => cmd["permission_id"] === "p-disconnect")).toEqual([]);
+
+    // Fresh cycle for owner allow/deny: explicit owner answers still reach the sidecar unchanged.
+    const ownerWorkspace = join(root, "owner-ws");
+    mkdirSync(ownerWorkspace);
+    const ownerFolderId = store.addFolder(ownerWorkspace, "owner-ws").id;
+    let ownerCallbacks: SidecarCallbacks | null = null;
+    const ownerCommands: Array<Record<string, unknown>> = [];
+    const ownerSidecar: SidecarLike = {
+      pid: 5556,
+      async sendCommand(cmd) {
+        ownerCommands.push({ ...cmd });
+        return { v: 1, id: String(cmd["id"] ?? "reply"), cmd: String(cmd["cmd"]), ok: true, result: { session: "s-owner" } };
+      },
+      async stop() {},
+      async forceKill() {},
+    };
+    const ownerBridge = new LocalFolderBridge({
+      cli: "harness",
+      sessionDir: join(root, "owner-sessions"),
+      ownerApiBase: "https://owner.invalid",
+      picker: { selectDirectory: async () => ownerWorkspace },
+      store,
+      sidecarFactory: (_cli, _argv, _cwd, cb) => {
+        ownerCallbacks = cb;
+        return ownerSidecar;
+      },
+    });
+    expect((await ownerBridge.rpc({ type: "invoke", op: "cycle.grant", folderId: ownerFolderId, params: draft })).ok).toBe(true);
+    expect((await ownerBridge.rpc({
+      type: "stream.start",
+      op: "cycle.start",
+      folderId: ownerFolderId,
+      params: { ...draft, cycle: "c-owner" },
+    })).ok).toBe(true);
+    await expect.poll(() => ownerCallbacks !== null).toBe(true);
+    const ownerFeed = ownerCallbacks!;
+    let ownerSeq = 0;
+    const ownerEvent = (fields: Record<string, unknown>) => {
+      ownerSeq += 1;
+      ownerFeed.onEvent({ v: 1, event: "permission.request", event_id: `ev-owner-${ownerSeq}`, seq: ownerSeq, cycle: "c-owner", ...fields });
+    };
+    ownerEvent({
+      permission_id: "p-owner-allow",
+      action: "write",
+      reason: "owner allows",
+      risk: "medium",
+      files: ["b.ts"],
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    expect((await ownerBridge.rpc({
+      type: "invoke",
+      op: "cycle.permission",
+      folderId: ownerFolderId,
+      params: { cycle: "c-owner", permissionId: "p-owner-allow", decision: "allow_once" },
+    })).ok).toBe(true);
+    await expect.poll(() => ownerCommands.find((cmd) => cmd["cmd"] === "permission" && cmd["permission_id"] === "p-owner-allow"))
+      .toMatchObject({ decision: "allow_once" });
+
+    ownerEvent({
+      permission_id: "p-owner-deny",
+      action: "write",
+      reason: "owner denies",
+      risk: "medium",
+      files: ["b.ts"],
+      expires_at: new Date(Date.now() + 60_000).toISOString(),
+    });
+    expect((await ownerBridge.rpc({
+      type: "invoke",
+      op: "cycle.permission",
+      folderId: ownerFolderId,
+      params: { cycle: "c-owner", permissionId: "p-owner-deny", decision: "deny", note: "Keep it safe" },
+    })).ok).toBe(true);
+    await expect.poll(() => ownerCommands.find((cmd) => cmd["cmd"] === "permission" && cmd["permission_id"] === "p-owner-deny"))
+      .toMatchObject({ decision: "deny", note: "Keep it safe" });
+    expect(ownerCommands.filter((cmd) => cmd["cmd"] === "permission").map((cmd) => cmd["permission_id"]))
+      .toEqual(["p-owner-allow", "p-owner-deny"]);
+  });
+
   it("PermissionBroker enforces 4 scopes, hides persistent scopes for high-risk, and fails closed on timeout/disconnect", async () => {
     const root = tempRoot();
     const broker = new PermissionBroker(join(root, "perms.json"));
