@@ -20,12 +20,14 @@ from sqwidix.rewind import (
 )
 from sqwidix.session import (
     BOOKMARKS_FILE,
+    CHECKPOINT_HISTORY,
     Session,
     SessionError,
     StateBookmark,
     fork_session_at_turn,
     list_bookmarks,
     list_user_turns,
+    read_rewind_history,
     resolve_bookmark,
     save_bookmark,
     validate_bookmark_tag,
@@ -486,3 +488,145 @@ def test_dead_end_note_format_record_and_read(tmp_path: Path) -> None:
     assert format_dead_end_note("simple dead end") == "<dead-end-note>\nsimple dead end\n</dead-end-note>"
     with pytest.raises(ValueError):
         record_dead_end_note(tmp_path, "   ")
+
+
+# ---- 4. Rewind safety: edit_and_resend unknown write_seq mapping refusal ----
+
+
+def _session_tree_snapshot(root: Path) -> dict[str, bytes]:
+    snap: dict[str, bytes] = {}
+    for path in sorted(root.rglob("*")):
+        rel = path.relative_to(root).as_posix()
+        if path.is_symlink():
+            snap[rel] = ("symlink:" + os.readlink(path)).encode("utf-8")
+        elif path.is_dir():
+            snap[rel] = b"<dir>"
+        else:
+            snap[rel] = path.read_bytes()
+    return snap
+
+
+def _workspace_snapshot(root: Path) -> dict[str, bytes]:
+    return {
+        path.relative_to(root).as_posix(): path.read_bytes()
+        for path in sorted(root.rglob("*"))
+        if path.is_file() and not path.is_symlink()
+    }
+
+
+@pytest.mark.parametrize("history_state", ["missing", "empty"])
+@pytest.mark.parametrize("mode", [RewindMode.CONVERSATION_AND_FILES, RewindMode.FILES_ONLY])
+def test_edit_and_resend_refuses_unknown_write_seq_before_any_mutation(
+    tmp_path: Path, history_state: str, mode: RewindMode
+) -> None:
+    ws, base, sid = _seed_multiturn_session(tmp_path)
+    sdir = base / sid
+    history = sdir / CHECKPOINT_HISTORY
+    if history_state == "missing":
+        history.unlink()
+    else:
+        history.write_bytes(b"")
+        os.chmod(history, 0o600)
+    assert read_rewind_history(sdir) == []
+    turns = list_user_turns(sdir)
+    assert len(turns) == 3
+    assert all(turn.write_seq is None for turn in turns)
+
+    ws_before = _workspace_snapshot(ws)
+    session_before = _session_tree_snapshot(sdir)
+    assert ws_before == {"a.txt": b"v2\n", "b.txt": b"b1\n"}
+
+    with pytest.raises(ToolError, match="no reliable write_seq mapping"):
+        edit_and_resend(sdir, ws, 1, "revised second prompt", mode=mode)
+
+    assert _workspace_snapshot(ws) == ws_before
+    assert _session_tree_snapshot(sdir) == session_before
+    assert (ws / "a.txt").read_text(encoding="utf-8") == "v2\n"
+    assert (ws / "b.txt").read_text(encoding="utf-8") == "b1\n"
+
+
+def test_edit_and_resend_unknown_write_seq_refuses_before_note_or_snapshot(tmp_path: Path) -> None:
+    ws, base, sid = _seed_multiturn_session(tmp_path)
+    sdir = base / sid
+    (sdir / CHECKPOINT_HISTORY).unlink()
+    assert all(turn.write_seq is None for turn in list_user_turns(sdir))
+    ws_before = _workspace_snapshot(ws)
+    session_before = _session_tree_snapshot(sdir)
+    called: list[str] = []
+
+    with pytest.raises(ToolError, match="no reliable write_seq mapping"):
+        edit_and_resend(
+            sdir,
+            ws,
+            1,
+            "revised second prompt",
+            dead_end_note=DeadEndNote("hypothesis", "reason"),
+            snapshot_restore_fn=lambda: called.append("snapshot"),
+        )
+
+    assert called == []
+    assert _workspace_snapshot(ws) == ws_before
+    assert _session_tree_snapshot(sdir) == session_before
+    assert not (sdir / DEAD_END_NOTES_FILE).exists()
+
+
+def test_edit_and_resend_conversation_only_without_history_mapping_still_works(tmp_path: Path) -> None:
+    ws, base, sid = _seed_multiturn_session(tmp_path)
+    sdir = base / sid
+    (sdir / CHECKPOINT_HISTORY).unlink()
+    assert all(turn.write_seq is None for turn in list_user_turns(sdir))
+    ws_before = _workspace_snapshot(ws)
+
+    result = edit_and_resend(sdir, ws, 1, "revised second prompt", mode=RewindMode.CONVERSATION_ONLY)
+
+    assert result.previous_content == "second user prompt"
+    assert result.new_content == "revised second prompt"
+    assert result.rewind_mode is RewindMode.CONVERSATION_ONLY
+    assert _workspace_snapshot(ws) == ws_before
+    updated_cp = json.loads((sdir / "checkpoint.json").read_text(encoding="utf-8"))
+    assert updated_cp["messages"][-1] == {"role": "user", "content": "revised second prompt"}
+
+
+def test_edit_and_resend_explicit_initial_write_seq_zero_still_rolls_back(tmp_path: Path) -> None:
+    ws = tmp_path / "work"
+    ws.mkdir()
+    base = tmp_path / "sessions"
+    session = Session(base, SID).create()
+    session.append_step({"agent": "root", "step": 0, "kind": "start", "goal": "seed"})
+    messages = [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "first user prompt"},
+        {"role": "assistant", "content": "reply"},
+        {"role": "user", "content": "second user prompt"},
+    ]
+
+    def checkpoint(phase: str, seq: int) -> None:
+        session.write_checkpoint({
+            "role": "root",
+            "goal": "seed",
+            "step": seq,
+            "protocol_errors": 0,
+            "messages": list(messages),
+            "write_seq": seq,
+            "last_checkpoint_reason": "write" if phase == "after_write" else phase,
+        })
+
+    hook = WriteHook(WriteJournal(base / SID), ws, checkpoint_cb=checkpoint)
+    hook.execute_write("a.txt", b"v1\n", step=1)
+    sdir = base / SID
+    assert [turn.write_seq for turn in list_user_turns(sdir)] == [0, 1]
+
+    result = edit_and_resend(
+        sdir, ws, 0, "rewritten first prompt", mode=RewindMode.CONVERSATION_AND_FILES
+    )
+
+    assert result.write_seq == 0
+    assert result.deleted == ("a.txt",)
+    assert result.previous_content == "first user prompt"
+    assert not (ws / "a.txt").exists()
+    updated_cp = json.loads((sdir / "checkpoint.json").read_text(encoding="utf-8"))
+    assert updated_cp["write_seq"] == 0
+    assert updated_cp["messages"] == [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "rewritten first prompt"},
+    ]
