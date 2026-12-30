@@ -7,6 +7,8 @@ import os
 import stat
 from pathlib import Path
 
+import pytest
+
 from sqwidix.children import ChildManager
 from sqwidix.cli_extras import _add_cycle_profile_option
 from sqwidix.config import Limits
@@ -36,6 +38,10 @@ def test_runtime_context_scrubs_secrets_and_permissions(tmp_path: Path) -> None:
     rt.record_delivery(delivery_id="d1", payload_digest="abc", source=f"src {fake_secret}")
     assert rt.delivery_ledger is not None
     assert stat.S_IMODE(os.stat(rt.delivery_ledger.path).st_mode) == 0o600
+    before_unknown = rt.delivery_ledger.path.read_bytes()
+    with pytest.raises(ValueError):
+        rt.ack_delivery("unknown-delivery")
+    assert rt.delivery_ledger.path.read_bytes() == before_unknown
     rt.ack_delivery("d1", recovered=True)
 
     # Metadata-only trace capture 0600 without prompt/secret

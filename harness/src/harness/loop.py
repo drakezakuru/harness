@@ -4666,6 +4666,20 @@ def _budget_prior(cp: dict[str, Any], key: str, session_id: str, *, integer: boo
         raise SessionError(f"чекпоинт сессии {session_id}: значение бюджета {key!r} слишком велико") from None
 
 
+def _harden_resumed_session(session: Session) -> None:
+    """W045-03: сузить права существующей старой сессии при resume без Session.create()."""
+    if getattr(session, "ephemeral", False):
+        return
+    try:
+        fixed = harden_session_dir(session.dir)
+    except OSError:
+        return
+    if not fixed:
+        return
+    session.append_step({"kind": "permissions_fixed", "count": fixed,
+                         "file_mode": "0600", "dir_mode": "0700"})
+
+
 def resume_task(cfg: Config, deps: Deps, session_id: str) -> Report:
     base = Path(cfg.session.dir)
     purge_artifacts(base, cfg.artifacts.ttl_days)
@@ -4674,9 +4688,20 @@ def resume_task(cfg: Config, deps: Deps, session_id: str) -> Report:
         raise SessionError(f"у сессии {session_id} нет чекпоинта: возобновлять нечего")
     hm = _handoff_support()
     store = hm.HandoffStore(session.dir)
+    # W045-03: права старых сессий и запись permissions_fixed — только после
+    # успешного claim(); HandoffBusy не должен менять ни режимы, ни журнал.
     with store.claim():
-        store.recover(session_id=session_id)
-        return _resume_claimed(cfg, deps, session, store, hm)
+        try:
+            _harden_resumed_session(session)
+            store.recover(session_id=session_id)
+            return _resume_claimed(cfg, deps, session, store, hm)
+        finally:
+            # Как и run_task, сузить файлы, созданные handoff/хуками во время resume.
+            if not getattr(session, "ephemeral", False):
+                try:
+                    harden_session_dir(session.dir)
+                except OSError:
+                    pass
 
 
 def _resume_profile_selection(cfg: Config, deps: Deps,

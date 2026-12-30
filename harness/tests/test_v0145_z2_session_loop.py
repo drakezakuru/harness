@@ -3,23 +3,78 @@
 
 from __future__ import annotations
 
+import fcntl
+import io
 import json
 import os
 import stat
+import sys
 from dataclasses import replace
 from pathlib import Path
 
 import pytest
 from conftest import FakeBridge, FakeModel, act, make_config, make_deps
+from sqwidix.cli import main
 from sqwidix.config import Config, ConfigError, SkillsConfig
+from sqwidix.handoff import HandoffBusy
 from sqwidix.jev import JevLog
 from sqwidix.limits import Limits, child_limits
-from sqwidix.loop import run_task
+from sqwidix.loop import Deps, resume_task, run_task
+from sqwidix.model import ModelError
 from sqwidix.session import Session, harden_session_dir
 
 
 def _mode(path: Path) -> int:
     return stat.S_IMODE(os.lstat(path).st_mode)
+
+
+def _tree_entries(root: Path) -> list[Path]:
+    found = {root}
+    for base, dirs, files in os.walk(root, followlinks=False):
+        current = Path(base)
+        found.add(current)
+        for name in dirs + files:
+            found.add(current / name)
+    return sorted(found)
+
+
+def _set_legacy_modes(root: Path) -> None:
+    for path in _tree_entries(root):
+        st = os.lstat(path)
+        if stat.S_ISDIR(st.st_mode):
+            os.chmod(path, 0o755)
+        elif stat.S_ISREG(st.st_mode):
+            os.chmod(path, 0o644)
+
+
+def _nonprivate_count(root: Path) -> int:
+    count = 0
+    for path in _tree_entries(root):
+        st = os.lstat(path)
+        if (stat.S_ISDIR(st.st_mode) or stat.S_ISREG(st.st_mode)) and stat.S_IMODE(st.st_mode) & 0o077:
+            count += 1
+    return count
+
+
+def _assert_private_tree(root: Path) -> None:
+    for path in _tree_entries(root):
+        st = os.lstat(path)
+        if stat.S_ISLNK(st.st_mode):
+            continue
+        if stat.S_ISDIR(st.st_mode):
+            assert _mode(path) == 0o700, path
+        elif stat.S_ISREG(st.st_mode):
+            assert _mode(path) == 0o600, path
+
+
+def _partial_session(tmp_path: Path, sid: str):
+    cfg = make_config(tmp_path)
+    _workspace(cfg)
+    deps, _ = make_deps(FakeModel([act("write", path="once.txt", content="v1\n"), ModelError("обрыв")]),
+                        FakeBridge())
+    report = run_task(cfg, deps, "t", sid)
+    assert report.stop_reason == "model_error"
+    return cfg, Path(cfg.session.dir) / sid
 
 
 def _rows(cfg, sid: str, kind: str | None = None) -> list[dict]:
@@ -179,38 +234,125 @@ def test_session_journal_append_does_not_prepend_lf_when_missing_empty_or_termin
 
 
 def test_resume_hardens_old_session_and_journals_one_event(tmp_path):
-    base = tmp_path / "sessions"
-    sdir = base / "old"
-    (sdir / "artifacts").mkdir(parents=True)
-    (sdir / "versions").mkdir()
-    for d in (sdir, sdir / "artifacts", sdir / "versions"):
-        os.chmod(d, 0o755)
-    (sdir / "session.jsonl").write_text(json.dumps({"kind": "start", "task": "t"}) + "\n", encoding="utf-8")
-    (sdir / "transcript.jsonl").write_text("{}\n", encoding="utf-8")
-    (sdir / "jev.log").write_text("{}\n", encoding="utf-8")
-    (sdir / "artifacts" / "a.txt").write_text("a", encoding="utf-8")
-    for f in ("session.jsonl", "transcript.jsonl", "jev.log", "artifacts/a.txt"):
-        os.chmod(sdir / f, 0o644)
+    cfg, sdir = _partial_session(tmp_path, "old")
+    (sdir / "legacy.txt").write_text("old\n", encoding="utf-8")
+    (sdir / "artifacts").mkdir(exist_ok=True)
+    (sdir / "artifacts" / "legacy.txt").write_text("old\n", encoding="utf-8")
     outside = tmp_path / "outside.txt"
     outside.write_text("x", encoding="utf-8")
     os.chmod(outside, 0o644)
     (sdir / "link.txt").symlink_to(outside)
+    _set_legacy_modes(sdir)
+    expected = _nonprivate_count(sdir)
+    assert expected > 0
 
-    Session(base, "old").create()
+    # Реальный путь resume_task, а не прямой Session.create() из старого теста.
+    deps1, _ = make_deps(FakeModel([ModelError("обрыв-2")]), FakeBridge())
+    r1 = resume_task(cfg, deps1, "old")
+    assert r1.stop_reason == "model_error"
 
-    for d in (sdir, sdir / "artifacts", sdir / "versions"):
-        assert _mode(d) == 0o700
-    for f in ("session.jsonl", "transcript.jsonl", "jev.log", "artifacts/a.txt"):
-        assert _mode(sdir / f) == 0o600, f
+    _assert_private_tree(sdir)
     assert _mode(outside) == 0o644  # симлинк не разыменовывается
-    rows = [json.loads(line) for line in (sdir / "session.jsonl").read_text(encoding="utf-8").splitlines()]
-    fixed = [row for row in rows if row.get("kind") == "permissions_fixed"]
-    assert len(fixed) == 1 and fixed[0]["count"] == 7
+    fixed = _rows(cfg, "old", "permissions_fixed")
+    assert len(fixed) == 1 and fixed[0]["count"] == expected
+    assert fixed[0]["file_mode"] == "0600" and fixed[0]["dir_mode"] == "0700"
 
-    Session(base, "old").create()  # второй resume: исправлять нечего, событие не дублируется
-    rows = [json.loads(line) for line in (sdir / "session.jsonl").read_text(encoding="utf-8").splitlines()]
-    assert len([row for row in rows if row.get("kind") == "permissions_fixed"]) == 1
+    # Второй resume уже приватной сессии: исправлять нечего, событие не дублируется.
+    deps2, _ = make_deps(FakeModel([act("finish", summary="готово")]), FakeBridge())
+    r2 = resume_task(cfg, deps2, "old")
+    assert r2.stop_reason == "finish"
+    assert len(_rows(cfg, "old", "permissions_fixed")) == 1
     assert harden_session_dir(sdir) == 0
+    assert _mode(outside) == 0o644
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="проверка блокировки через fcntl")
+def test_resume_busy_session_does_not_harden_or_journal_under_handoff_busy(tmp_path):
+    cfg, sdir = _partial_session(tmp_path, "busy-old")
+    (sdir / "legacy.txt").write_text("old\n", encoding="utf-8")
+    outside = tmp_path / "outside.txt"
+    outside.write_text("x", encoding="utf-8")
+    os.chmod(outside, 0o644)
+    (sdir / "link.txt").symlink_to(outside)
+    _set_legacy_modes(sdir)
+    expected = _nonprivate_count(sdir)
+    journal_before = (sdir / "session.jsonl").read_bytes()
+    lock_path = sdir / ".handoff-run.lock"
+    with lock_path.open("a+b") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(HandoffBusy, match="другим запуском"):
+            resume_task(cfg, make_deps(FakeModel([act("finish", summary="ok")]), FakeBridge())[0],
+                        "busy-old")
+
+    # Не получивший claim resume не меняет права и журнал вообще.
+    assert (sdir / "session.jsonl").read_bytes() == journal_before
+    assert _rows(cfg, "busy-old", "permissions_fixed") == []
+    assert _nonprivate_count(sdir) == expected
+    assert _mode(sdir) == 0o755 and _mode(sdir / "legacy.txt") == 0o644
+    assert _mode(outside) == 0o644
+
+    # После освобождения сессии обычный resume чинит права ровно один раз.
+    deps, _ = make_deps(FakeModel([act("finish", summary="готово")]), FakeBridge())
+    report = resume_task(cfg, deps, "busy-old")
+    assert report.stop_reason == "finish"
+    fixed = _rows(cfg, "busy-old", "permissions_fixed")
+    assert len(fixed) == 1 and fixed[0]["count"] == expected
+    _assert_private_tree(sdir)
+    assert _mode(outside) == 0o644
+
+
+def test_resume_task_does_not_journal_when_session_is_already_private(tmp_path):
+    cfg, sdir = _partial_session(tmp_path, "already-private")
+    deps, _ = make_deps(FakeModel([act("finish", summary="готово")]), FakeBridge())
+    report = resume_task(cfg, deps, "already-private")
+    assert report.stop_reason == "finish"
+    assert _rows(cfg, "already-private", "permissions_fixed") == []
+    _assert_private_tree(sdir)
+
+
+def test_resume_task_keeps_custom_session_factory_without_create_and_hardens(tmp_path):
+    cfg, sdir = _partial_session(tmp_path, "factory")
+    (sdir / "legacy.txt").write_text("old\n", encoding="utf-8")
+    _set_legacy_modes(sdir)
+    expected = _nonprivate_count(sdir)
+    calls: list[tuple[Path, str]] = []
+
+    class NoCreateSession(Session):
+        def create(self):
+            raise AssertionError("resume_task must not call Session.create")
+
+    def factory(base, session_id):
+        calls.append((Path(base), session_id))
+        return NoCreateSession(Path(base), session_id)
+
+    deps, _ = make_deps(FakeModel([act("finish", summary="ok")]), FakeBridge(), session_factory=factory)
+    report = resume_task(cfg, deps, "factory")
+    assert report.stop_reason == "finish"
+    assert calls == [(Path(cfg.session.dir), "factory")]
+    fixed = _rows(cfg, "factory", "permissions_fixed")
+    assert len(fixed) == 1 and fixed[0]["count"] == expected
+    _assert_private_tree(sdir)
+
+
+def test_cli_sessions_resume_offline_hardens_old_session(tmp_path):
+    cfg, sdir = _partial_session(tmp_path, "cli-old")
+    _set_legacy_modes(sdir)
+    expected = _nonprivate_count(sdir)
+    config = tmp_path / "profile.toml"
+    config.write_text(
+        f'[workspace]\nroot = "{tmp_path / "work"}"\n[session]\ndir = "{tmp_path / "sessions"}"\n',
+        encoding="utf-8",
+    )
+    out, err = io.StringIO(), io.StringIO()
+    code = main(
+        ["sessions", "resume", "--offline", "--json", "--config", str(config), "cli-old"],
+        deps=Deps(FakeModel([act("finish", summary="ok")]), FakeBridge()),
+        stdin=io.StringIO(), stdout=out, stderr=err, input_fn=lambda _prompt: "x",
+    )
+    assert code == 0, err.getvalue()
+    fixed = _rows(cfg, "cli-old", "permissions_fixed")
+    assert len(fixed) == 1 and fixed[0]["count"] == expected
+    _assert_private_tree(sdir)
 
 
 def test_init_local_creates_private_sessions_dir(tmp_path):
