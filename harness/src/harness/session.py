@@ -56,7 +56,7 @@ PRIVATE_FILE_MODE = 0o600
 PRIVATE_DIR_MODE = 0o700
 _APPEND_FLAGS = (os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
                  | getattr(os, "O_CLOEXEC", 0))
-_HARDEN_DEPTH = 2  # <sid>/, его подкаталоги (artifacts/, versions/, …) и их содержимое
+_HARDEN_DEPTH = 5  # <sid>/0 → snapshots/1 → entries/2 → snap-*/3 → blobs/4 → *.blob/5
 
 
 def open_private_append(path: Path | str) -> IO[str]:
@@ -211,8 +211,10 @@ class Session:
         try:  # после resume нумерация событий продолжает уже записанный журнал шагов
             with open(self.dir / "session.jsonl", "rb") as fh:
                 self._observed_seq = sum(1 for _ in fh)
-        except OSError:
+        except FileNotFoundError:
             self._observed_seq = 0
+        except OSError as exc:
+            raise SessionError(f"не прочитать журнал сессии: session.jsonl ({type(exc).__name__})") from exc
         self._rewind_seqs = read_rewind_seqs(self.dir)
         # S136-03: нумерация строк queries.jsonl считается лениво, при первой записи (resume продолжает её).
         self._query_seq: int | None = None
@@ -317,8 +319,8 @@ class Session:
         atomic_write_bytes(self.checkpoint_path, payload, mode=0o600, create_parents=True)
         try:
             self._remember_rewind_point(data)
-        except (OSError, TypeError, ValueError):
-            # Rewind history is additive evidence; a full disk or a bad state must not cost the checkpoint itself.
+        except (OSError, TypeError, ValueError, ToolError):
+            # Rewind history is additive evidence; a full disk, an unsafe history file or a bad state must not cost the checkpoint itself.
             pass
 
     def _remember_rewind_point(self, data: dict[str, Any]) -> None:
@@ -345,23 +347,8 @@ class Session:
             }
             line = json.dumps(_clean(record), ensure_ascii=False, default=str) + "\n"
             # The history mirrors checkpoint.json (messages may contain session state), so keep it 0600.
-            path = self.dir / CHECKPOINT_HISTORY
-            separator = "\n" if _journal_needs_separator(path) else ""
-            fd = os.open(path, _APPEND_FLAGS, PRIVATE_FILE_MODE)
-            try:
-                os.fchmod(fd, 0o600)
-                with os.fdopen(fd, "a", encoding="utf-8") as fh:
-                    if separator:
-                        fh.write(separator)
-                    fh.write(line)
-                    fh.flush()
-                    os.fsync(fh.fileno())
-            except BaseException:
-                try:
-                    os.close(fd)
-                except OSError:
-                    pass
-                raise
+            separator = "\n" if _journal_needs_separator(self.dir / CHECKPOINT_HISTORY) else ""
+            safe_append_private_line(self.dir, CHECKPOINT_HISTORY, separator + line)
             self._rewind_seqs.add(write_seq)
 
     def read_checkpoint(self) -> dict[str, Any]:

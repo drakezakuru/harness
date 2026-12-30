@@ -21,7 +21,7 @@ from sqwidix.jev import JevLog
 from sqwidix.limits import Limits, child_limits
 from sqwidix.loop import Deps, resume_task, run_task
 from sqwidix.model import ModelError
-from sqwidix.session import Session, harden_session_dir
+from sqwidix.session import Session, SessionError, harden_session_dir
 
 
 def _mode(path: Path) -> int:
@@ -230,6 +230,145 @@ def test_session_journal_append_does_not_prepend_lf_when_missing_empty_or_termin
     assert lines[-1] == b"" and len(lines) - 1 == old_lines + 1 and b"" not in lines[:-1]
     assert json.loads(lines[-2].decode("utf-8"))["kind"] == "step"
     assert seen == [old_lines + 1]
+    assert _mode(journal) == 0o600 and _mode(sdir) == 0o700
+
+
+def test_missing_session_journal_is_allowed_and_starts_at_seq_one(tmp_path):
+    base, _sdir, journal = _private_journal_fixture(tmp_path, "missing-journal", None)
+    assert not journal.exists()
+    session = Session(base, "missing-journal")
+    assert session._observed_seq == 0
+    seen: list[int] = []
+    session.observer = lambda seq, kind, text: seen.append(seq)
+    session.append_step({"kind": "step", "agent": "root", "step": 1, "action": "read"})
+    assert seen == [1]
+    assert len(journal.read_text(encoding="utf-8").splitlines()) == 1
+    assert _mode(journal) == 0o600
+
+
+def test_session_construction_fails_closed_on_unreadable_journal(tmp_path):
+    prior = (b'{"kind":"start","task":"legacy"}\n'
+             b'{"kind":"step","agent":"root","step":1,"action":"read"}\n'
+             b'{"kind":"step","agent":"root","step":2,"action":"read"}\n')
+    base, _sdir, journal = _private_journal_fixture(tmp_path, "unreadable", prior)
+    before = journal.read_bytes()
+    original_mode = _mode(journal)
+    os.chmod(journal, 0o200)
+    result: Session | None = None
+    failure: BaseException | None = None
+    try:
+        try:
+            result = Session(base, "unreadable")
+        except BaseException as exc:  # noqa: BLE001 — фиксируем фактическое поведение для red-before
+            failure = exc
+    finally:
+        os.chmod(journal, original_mode)
+    if failure is None:
+        # Baseline молча трактует нечитаемый журнал как пустой и сбрасывает seq в 0.
+        assert result is not None and result._observed_seq == 0
+        assert journal.read_bytes() == before
+        pytest.fail("Session() silently reset _observed_seq to 0 on an unreadable session.jsonl")
+    assert isinstance(failure, SessionError), f"unexpected exception: {failure!r}"
+    assert isinstance(failure.__cause__, OSError)
+    assert journal.read_bytes() == before
+    # После восстановления доступа обычная сессия продолжает физическую нумерацию.
+    session = Session(base, "unreadable")
+    assert session._observed_seq == 3
+    seen: list[int] = []
+    session.observer = lambda seq, kind, text: seen.append(seq)
+    session.append_step({"kind": "step", "agent": "root", "step": 1, "action": "read"})
+    assert seen == [4]
+    assert len(journal.read_bytes().splitlines()) == 4
+
+
+def test_session_construction_fails_closed_on_mid_read_oserror(tmp_path, monkeypatch):
+    prior = (b'{"kind":"start","task":"legacy"}\n'
+             b'{"kind":"step","agent":"root","step":1,"action":"read"}\n')
+    base, _sdir, journal = _private_journal_fixture(tmp_path, "mid-read", prior)
+    before = journal.read_bytes()
+    journal_path = os.path.abspath(os.fspath(journal))
+    real_open = open
+
+    class FailingReader:
+        def __init__(self, fh):
+            self._fh = fh
+            self._yielded = 0
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, exc_type, exc, tb):
+            self._fh.close()
+            return False
+
+        def __iter__(self):
+            return self
+
+        def __next__(self):
+            if self._yielded >= 1:
+                raise OSError("simulated mid-read I/O error")
+            self._yielded += 1
+            return next(self._fh)
+
+        def readline(self, *args, **kwargs):
+            if self._yielded >= 1:
+                raise OSError("simulated mid-read I/O error")
+            self._yielded += 1
+            return self._fh.readline(*args, **kwargs)
+
+        def read(self, *args, **kwargs):
+            raise OSError("simulated mid-read I/O error")
+
+        def __getattr__(self, name):
+            return getattr(self._fh, name)
+
+    def flaky_open(file, mode="r", *args, **kwargs):
+        fh = real_open(file, mode, *args, **kwargs)
+        try:
+            same = os.path.abspath(os.fspath(file)) == journal_path
+        except (TypeError, ValueError):
+            same = False
+        if same and "r" in mode and "b" in mode:
+            return FailingReader(fh)
+        return fh
+
+    result: Session | None = None
+    failure: BaseException | None = None
+    with monkeypatch.context() as patch:
+        patch.setattr("builtins.open", flaky_open)
+        try:
+            result = Session(base, "mid-read")
+        except BaseException as exc:  # noqa: BLE001 — фиксируем фактическое поведение для red-before
+            failure = exc
+    if failure is None:
+        assert result is not None and result._observed_seq == 0
+        assert journal.read_bytes() == before
+        pytest.fail("Session() silently reset _observed_seq to 0 on a mid-read OSError")
+    assert isinstance(failure, SessionError), f"unexpected exception: {failure!r}"
+    assert isinstance(failure.__cause__, OSError)
+    assert journal.read_bytes() == before
+
+
+def test_readable_journal_counts_physical_lines_including_torn_rows(tmp_path):
+    first = b'{"kind":"start","task":"legacy"}'
+    torn = b'{"kind":"step","task":"TORN'
+    third = b'{"kind":"step","agent":"root","step":1,"action":"read"}'
+    initial = first + b"\n" + torn + b"\n" + third + b"\n"
+    base, sdir, journal = _private_journal_fixture(tmp_path, "physical", initial)
+    session = Session(base, "physical")
+    assert session._observed_seq == 3
+    seen: list[int] = []
+    session.observer = lambda seq, kind, text: seen.append(seq)
+    session.append_step({"kind": "step", "agent": "root", "step": 1, "action": "read"})
+    raw = journal.read_bytes()
+    assert seen == [4]
+    assert raw.startswith(initial)
+    assert len(raw.split(b"\n")) - 1 == 4 and raw.endswith(b"\n")
+    lines = raw.split(b"\n")
+    assert lines[1] == torn
+    with pytest.raises(ValueError):
+        json.loads(lines[1].decode("utf-8"))
+    assert json.loads(lines[3].decode("utf-8"))["kind"] == "step"
     assert _mode(journal) == 0o600 and _mode(sdir) == 0o700
 
 
@@ -452,6 +591,95 @@ def test_init_local_creates_private_sessions_dir(tmp_path):
     init_local(config_path=tmp_path / "proj" / "harness.toml", workspace=str(tmp_path / "proj" / "work"),
                sessions=str(sessions))
     assert _mode(sessions) == 0o700
+
+
+def test_harden_session_dir_repairs_legacy_snapshot_tree_to_depth_five(tmp_path):
+    from sqwidix.simple_cycle import SimpleCycleHistory
+
+    base = tmp_path / "sessions"
+    base.mkdir(mode=0o700)
+    os.chmod(base, 0o700)
+    sdir = base / "legacy-deep"
+    sdir.mkdir(mode=0o700)
+    os.chmod(sdir, 0o700)
+    legacy_files = {
+        "session.jsonl": '{"kind":"start","task":"legacy"}\n',
+        "transcript.jsonl": '{"role":"user","content":"legacy"}\n',
+        "writes.jsonl": '{"rel":"old.txt","ts":1}\n',
+        "summary-card.json": '{"version":1,"changes":[],"evidence":[]}\n',
+        "checkpoint.json": '{"version":3,"messages":[]}\n',
+        "checkpoints.jsonl": '{"kind":"write","write_seq":1}\n',
+        "queries.jsonl": '{"messages":[]}\n',
+    }
+    for name, content in legacy_files.items():
+        path = sdir / name
+        path.write_text(content, encoding="utf-8")
+        os.chmod(path, 0o600)
+    (sdir / "artifacts").mkdir(mode=0o700)
+    os.chmod(sdir / "artifacts", 0o700)
+    (sdir / "versions").mkdir(mode=0o700)
+    os.chmod(sdir / "versions", 0o700)
+    legacy_blob = sdir / "versions" / "legacy.blob"
+    legacy_blob.write_bytes(b"legacy version blob\n")
+    os.chmod(legacy_blob, 0o600)
+    (sdir / "traces").mkdir(mode=0o700)
+    os.chmod(sdir / "traces", 0o700)
+    trace = sdir / "traces" / "trace.jsonl"
+    trace.write_text('{"event":"legacy"}\n', encoding="utf-8")
+    os.chmod(trace, 0o600)
+
+    workspace = tmp_path / "work"
+    workspace.mkdir()
+    (workspace / "payload.txt").write_text("snapshot payload\n", encoding="utf-8")
+    history = SimpleCycleHistory(sdir / "snapshots", workspace)
+    entry = history.capture(0)
+    assert entry is not None and entry.snapshot_id == "snap-000001"
+    snap_dir = sdir / "snapshots" / "entries" / "snap-000001"
+    manifest = snap_dir / "manifest.json"
+    blobs_dir = snap_dir / "blobs"
+    blob_files = sorted(blobs_dir.glob("*.blob"))
+    assert manifest.is_file() and len(blob_files) == 1
+    blob = blob_files[0]
+    blob_before = blob.read_bytes()
+    assert blob_before == b"snapshot payload\n"
+
+    outside = tmp_path / "outside.txt"
+    outside.write_text("outside", encoding="utf-8")
+    os.chmod(outside, 0o644)
+    link = sdir / "link.txt"
+    link.symlink_to(outside)
+    fifo = sdir / "fifo.pipe"
+    fifo_created = False
+    if hasattr(os, "mkfifo"):
+        try:
+            os.mkfifo(fifo, 0o600)
+            os.chmod(fifo, 0o644)
+            fifo_created = True
+        except OSError:
+            pass
+
+    _set_legacy_modes(sdir)
+    expected = _nonprivate_count(sdir)
+    assert expected == 20
+    assert _mode(sdir) == 0o755 and _mode(snap_dir) == 0o755
+    assert _mode(blobs_dir) == 0o755 and _mode(manifest) == 0o644
+    assert _mode(blob) == 0o644
+    fifo_mode = _mode(fifo) if fifo_created else None
+
+    fixed = harden_session_dir(sdir)
+    assert fixed == expected
+    _assert_private_tree(sdir)
+    assert _mode(sdir) == 0o700 and _mode(snap_dir) == 0o700
+    assert _mode(blobs_dir) == 0o700 and _mode(manifest) == 0o600
+    assert _mode(blob) == 0o600 and blob.read_bytes() == blob_before
+    assert _nonprivate_count(sdir) == 0
+    assert harden_session_dir(sdir) == 0
+    assert stat.S_ISLNK(os.lstat(link).st_mode)
+    assert outside.read_text(encoding="utf-8") == "outside"
+    assert _mode(outside) == 0o644
+    if fifo_created:
+        assert stat.S_ISFIFO(os.lstat(fifo).st_mode)
+        assert _mode(fifo) == fifo_mode == 0o644
 
 
 # --- W045-05: отказ пола в --non-interactive -------------------------------------------------
