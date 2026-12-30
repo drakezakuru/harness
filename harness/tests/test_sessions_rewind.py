@@ -6,6 +6,8 @@ import io
 import json
 import os
 import stat
+import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -22,6 +24,7 @@ from sqwidix.session import (
     Session,
     SessionError,
     list_bookmarks,
+    list_user_turns,
     read_rewind_history,
     resolve_bookmark,
     save_bookmark,
@@ -968,3 +971,191 @@ def test_write_checkpoint_tolerates_rewind_history_tool_error_and_keeps_primary_
     session.write_checkpoint(state)  # type: ignore[arg-type]
     assert [row["write_seq"] for row in read_rewind_history(session_dir)] == [1]
     assert stat.S_IMODE(os.lstat(history).st_mode) == 0o600
+
+
+# ---- 4. Rewind-history read safety regressions ----
+
+
+def _make_history_unreadable(history: Path) -> None:
+    """Make `checkpoints.jsonl` mode 0200 and prove reads fail for this uid; skip if not."""
+    os.chmod(history, 0o200)
+    try:
+        with history.open("rb"):
+            pass
+    except PermissionError:
+        return
+    pytest.skip("0200 file remains readable for this uid/filesystem; cannot exercise EACCES")
+
+
+def test_read_rewind_history_controls_missing_empty_and_malformed(tmp_path: Path) -> None:
+    base = tmp_path / "sessions"
+    assert read_rewind_history(base / "missing-session") == []
+
+    session = Session(base, SID).create()
+    sdir = base / SID
+    history = sdir / CHECKPOINT_HISTORY
+    assert read_rewind_history(sdir) == []
+
+    history.write_bytes(b"")
+    os.chmod(history, 0o600)
+    assert read_rewind_history(sdir) == []
+
+    _write_before_write(session, 1)
+    malformed = b'{"kind":"rewind_point","write_seq":\n'
+    valid = json.dumps({
+        "kind": "rewind_point",
+        "write_seq": 2,
+        "step": 2,
+        "session_seq": 1,
+        "checkpoint": {"version": 3, "messages": []},
+    }).encode("utf-8") + b"\n"
+    torn = b'{"kind":"rewind_point","write_seq":3'
+    with history.open("ab") as fh:
+        fh.write(malformed + valid + torn)
+
+    rows = read_rewind_history(sdir)
+    assert [row["write_seq"] for row in rows] == [1, 2]
+    assert all(row["kind"] == "rewind_point" for row in rows)
+
+
+def test_read_rewind_history_unreadable_raises_explicit_error(tmp_path: Path) -> None:
+    ws, base, sid = _seed(tmp_path)
+    sdir = base / sid
+    history = sdir / CHECKPOINT_HISTORY
+    original = history.read_bytes()
+    assert [row["write_seq"] for row in read_rewind_history(sdir)] == [1, 2, 3]
+    _make_history_unreadable(history)
+    try:
+        with pytest.raises(ToolError) as history_exc:
+            read_rewind_history(sdir)
+        assert isinstance(history_exc.value.__cause__, OSError)
+
+        with pytest.raises(ToolError):
+            list_user_turns(sdir)
+        with pytest.raises(ToolError):
+            SessionRewind(sdir, ws)
+
+        with pytest.raises(SessionError) as session_exc:
+            Session(base, sid)
+        assert isinstance(session_exc.value.__cause__, OSError)
+    finally:
+        os.chmod(history, 0o600)
+    assert history.read_bytes() == original
+
+
+@pytest.mark.parametrize("unsafe_kind", ["symlink", "hardlink", "directory"])
+def test_read_rewind_history_rejects_unsafe_metadata_without_outside_read(
+    tmp_path: Path, unsafe_kind: str
+) -> None:
+    ws, base, sid = _seed(tmp_path)
+    sdir = base / sid
+    history = sdir / CHECKPOINT_HISTORY
+    history.unlink()
+    outside = tmp_path / "outside-checkpoints.jsonl"
+    marker = {
+        "kind": "rewind_point",
+        "write_seq": 7,
+        "step": 1,
+        "session_seq": 1,
+        "checkpoint": {"version": 3, "messages": [{"role": "system", "content": "OUTSIDE_MARKER"}]},
+    }
+    outside.write_text(json.dumps(marker) + "\n", encoding="utf-8")
+    outside_before = outside.read_bytes()
+    if unsafe_kind == "symlink":
+        history.symlink_to(outside)
+    elif unsafe_kind == "hardlink":
+        os.link(outside, history)
+    else:
+        history.mkdir(mode=0o700)
+
+    with pytest.raises(ToolError) as excinfo:
+        read_rewind_history(sdir)
+    assert not isinstance(excinfo.value.__cause__, OSError)
+    assert "OUTSIDE_MARKER" not in str(excinfo.value)
+    assert outside.read_bytes() == outside_before
+    if unsafe_kind == "directory":
+        assert history.is_dir() and list(history.iterdir()) == []
+
+    with pytest.raises(SessionError):
+        Session(base, sid)
+    assert outside.read_bytes() == outside_before
+
+
+def test_read_rewind_history_fifo_fails_closed_without_blocking(tmp_path: Path) -> None:
+    ws, base, sid = _seed(tmp_path)
+    sdir = base / sid
+    history = sdir / CHECKPOINT_HISTORY
+    history.unlink()
+    os.mkfifo(history, 0o600)
+    probe = (
+        "import sys\n"
+        "from pathlib import Path\n"
+        "from sqwidix.port import ToolError\n"
+        "from sqwidix.session import read_rewind_history\n"
+        "try:\n"
+        "    rows = read_rewind_history(Path(sys.argv[1]))\n"
+        "except ToolError:\n"
+        "    print('TOOLERROR')\n"
+        "    raise SystemExit(0)\n"
+        "except BaseException as exc:\n"
+        "    print('OTHER:' + type(exc).__name__)\n"
+        "    raise SystemExit(2)\n"
+        "print('RETURNED:' + repr(rows))\n"
+        "raise SystemExit(3)\n"
+    )
+    try:
+        proc = subprocess.run(
+            [sys.executable, "-c", probe, str(sdir)],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+    except subprocess.TimeoutExpired:
+        pytest.fail("read_rewind_history blocked on FIFO checkpoints.jsonl")
+    assert proc.returncode == 0, (proc.returncode, proc.stdout, proc.stderr)
+    assert proc.stdout.strip() == "TOOLERROR"
+    assert stat.S_ISFIFO(os.lstat(history).st_mode)
+
+
+def test_unreadable_rewind_history_restored_keeps_dedup_without_erasure(tmp_path: Path) -> None:
+    ws, base, sid = _seed(tmp_path)
+    sdir = base / sid
+    history = sdir / CHECKPOINT_HISTORY
+    original = history.read_bytes()
+    _make_history_unreadable(history)
+    try:
+        with pytest.raises(ToolError):
+            read_rewind_history(sdir)
+        with pytest.raises(SessionError):
+            Session(base, sid)
+    finally:
+        os.chmod(history, 0o600)
+    assert history.read_bytes() == original
+
+    reopened = Session(base, sid)
+    _write_before_write(reopened, 3)
+    assert history.read_bytes() == original
+    _write_before_write(reopened, 4)
+    raw = history.read_bytes()
+    assert raw.startswith(original)
+    assert [row["write_seq"] for row in read_rewind_history(sdir)] == [1, 2, 3, 4]
+    assert stat.S_IMODE(os.lstat(history).st_mode) == 0o600
+
+
+def test_read_rewind_history_invalid_utf8_remains_decode_error(tmp_path: Path) -> None:
+    base = tmp_path / "sessions"
+    Session(base, SID).create()
+    history = base / SID / CHECKPOINT_HISTORY
+    history.write_bytes(b'{"kind":"rewind_point","write_seq":1,"bad":"\xff\xfe"}\n')
+    os.chmod(history, 0o600)
+    with pytest.raises(UnicodeDecodeError):
+        read_rewind_history(base / SID)
+
+
+def test_cli_rewind_to_zero_control_still_deletes_to_initial_state(tmp_path: Path, capsys) -> None:
+    ws, base, sid = _seed(tmp_path)
+    cfg = _config(tmp_path)
+    assert main(["sessions", "rewind", sid, "--to", "0", "--files", "--yes", "--config", cfg]) == 0
+    assert not (ws / "a.txt").exists()
+    assert not (ws / "b.txt").exists()
+    assert "rewind выполнен: seq=0" in capsys.readouterr().out

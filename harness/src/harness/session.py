@@ -17,8 +17,11 @@ from pathlib import Path
 from typing import IO, Any
 
 from .atomic_write import (
+    _check_regular_stat,
+    _open_dir_chain,
     atomic_write_bytes,
     safe_append_private_line,
+    safe_open_read_bytes,
     safe_read_optional_metadata_bytes,
 )
 from .port import ToolError
@@ -56,6 +59,11 @@ PRIVATE_FILE_MODE = 0o600
 PRIVATE_DIR_MODE = 0o700
 _APPEND_FLAGS = (os.O_WRONLY | os.O_APPEND | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
                  | getattr(os, "O_CLOEXEC", 0))
+_READ_FLAGS = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
+               | getattr(os, "O_NONBLOCK", 0))
+# Preserve the formerly unbounded streaming/read behavior of session.jsonl and rewind history;
+# do not impose the metadata helper's default 16 MiB cap on existing session logs.
+_UNBOUNDED_READ_BYTES = (1 << 63) - 1
 _HARDEN_DEPTH = 5  # <sid>/0 → snapshots/1 → entries/2 → snap-*/3 → blobs/4 → *.blob/5
 
 
@@ -110,6 +118,8 @@ def _harden_entry(dir_path: Path, name: str, *, depth: int, dir_fd: int | None =
         cur = os.fstat(fd)
         if (cur.st_dev, cur.st_ino) != (st.st_dev, st.st_ino) or cur.st_uid != os.geteuid():
             return 0
+        if stat.S_ISREG(cur.st_mode) and cur.st_nlink != 1:
+            return 0  # hardlinked regular files are skipped fail-closed
         if stat.S_IMODE(cur.st_mode) & 0o077:
             os.fchmod(fd, stat.S_IMODE(cur.st_mode) & want)
             fixed = 1
@@ -194,6 +204,57 @@ def _metadata_read_text(session_dir: Path | str, name: str) -> str | None:
     return None if raw is None else raw.decode("utf-8")
 
 
+def _count_regular_file_lines(session_dir: Path | str, name: str) -> int:
+    """Count physical lines of one regular journal file via a pinned dir_fd without decoding.
+
+    Missing session directory or file means 0. Unsafe kinds and OSError are ToolError, with the
+    underlying OSError kept in ``__cause__`` when one was raised by the OS.
+    """
+    file_fd = -1
+    dir_fd = -1
+    try:
+        try:
+            dir_fd, root_dev = _open_dir_chain(Path(session_dir), ())
+        except ToolError as exc:
+            if isinstance(exc.__cause__, FileNotFoundError):
+                return 0
+            raise
+        try:
+            before = os.stat(name, dir_fd=dir_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            return 0
+        except OSError as exc:
+            raise ToolError(f"не прочитать {name}: {type(exc).__name__}") from exc
+        _check_regular_stat(before, root_dev)
+        try:
+            file_fd = os.open(name, _READ_FLAGS, dir_fd=dir_fd)
+        except FileNotFoundError:
+            return 0
+        except OSError as exc:
+            raise ToolError(f"не прочитать {name}: {type(exc).__name__}") from exc
+        opened = os.fstat(file_fd)
+        _check_regular_stat(opened, root_dev)
+        if (before.st_dev, before.st_ino) != (opened.st_dev, opened.st_ino):
+            raise ToolError(f"файл изменился при открытии: {name}")
+        count = 0
+        tail_nl = True
+        while True:
+            try:
+                chunk = os.read(file_fd, 65536)
+            except OSError as exc:
+                raise ToolError(f"не прочитать {name}: {type(exc).__name__}") from exc
+            if not chunk:
+                break
+            count += chunk.count(b"\n")
+            tail_nl = chunk.endswith(b"\n")
+        return count + (0 if tail_nl else 1)
+    finally:
+        if file_fd >= 0:
+            os.close(file_fd)
+        if dir_fd >= 0:
+            os.close(dir_fd)
+
+
 def new_session_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
 
@@ -209,13 +270,26 @@ class Session:
         # Наблюдатель шагов (серверный режим): observer(seq, kind, summary). Сбой наблюдателя запись шага не ломает.
         self.observer: Callable[[int, str, str], None] | None = None
         try:  # после resume нумерация событий продолжает уже записанный журнал шагов
-            with open(self.dir / "session.jsonl", "rb") as fh:
-                self._observed_seq = sum(1 for _ in fh)
-        except FileNotFoundError:
-            self._observed_seq = 0
-        except OSError as exc:
-            raise SessionError(f"не прочитать журнал сессии: session.jsonl ({type(exc).__name__})") from exc
-        self._rewind_seqs = read_rewind_seqs(self.dir)
+            self._observed_seq = _count_regular_file_lines(self.dir, "session.jsonl")
+        except ToolError as exc:
+            cause = exc.__cause__
+            if isinstance(cause, FileNotFoundError):
+                self._observed_seq = 0
+            elif isinstance(cause, OSError):
+                raise SessionError(
+                    f"не прочитать журнал сессии: session.jsonl ({type(cause).__name__})"
+                ) from cause
+            else:
+                raise SessionError("небезопасный файл сессии: session.jsonl") from exc
+        try:  # повреждённая/недоступная история rewind не должна молча обнуляться или дублироваться
+            self._rewind_seqs = read_rewind_seqs(self.dir)
+        except ToolError as exc:
+            cause = exc.__cause__
+            if isinstance(cause, OSError):
+                raise SessionError(
+                    f"не прочитать журнал rewind сессии: {CHECKPOINT_HISTORY} ({type(cause).__name__})"
+                ) from cause
+            raise SessionError(f"небезопасный файл сессии: {CHECKPOINT_HISTORY}") from exc
         # S136-03: нумерация строк queries.jsonl считается лениво, при первой записи (resume продолжает её).
         self._query_seq: int | None = None
 
@@ -353,10 +427,23 @@ class Session:
 
     def read_checkpoint(self) -> dict[str, Any]:
         try:
-            data = json.loads(self.checkpoint_path.read_text(encoding="utf-8"))
-        except FileNotFoundError as exc:
-            raise SessionError(f"у сессии {self.id} нет чекпоинта: возобновлять нечего") from exc
-        except (ValueError, OSError) as exc:
+            raw, _, _ = safe_open_read_bytes(
+                self.dir, "checkpoint.json", max_bytes=_UNBOUNDED_READ_BYTES
+            )
+        except ToolError as exc:
+            cause = exc.__cause__
+            if isinstance(cause, FileNotFoundError):
+                raise SessionError(
+                    f"у сессии {self.id} нет чекпоинта: возобновлять нечего"
+                ) from cause
+            if isinstance(cause, OSError):
+                raise SessionError(
+                    f"чекпоинт сессии {self.id} повреждён: {type(cause).__name__}"
+                ) from cause
+            raise SessionError(f"чекпоинт сессии {self.id} повреждён: небезопасный файл") from exc
+        try:
+            data = json.loads(raw.decode("utf-8"))
+        except ValueError as exc:
             raise SessionError(f"чекпоинт сессии {self.id} повреждён: {exc}") from exc
         if not isinstance(data, dict) or data.get("version") not in READABLE_VERSIONS:
             raise SessionError(f"чекпоинт сессии {self.id} неизвестной версии")
@@ -689,11 +776,12 @@ def read_rewind_history(session_dir: Path) -> list[dict[str, Any]]:
 
     The file is append-only: a rewind never deletes or rewrites earlier points.
     """
-    path = Path(session_dir) / CHECKPOINT_HISTORY
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except OSError:
+    raw_bytes = safe_read_optional_metadata_bytes(
+        session_dir, CHECKPOINT_HISTORY, max_bytes=_UNBOUNDED_READ_BYTES
+    )
+    if raw_bytes is None:
         return []
+    raw = raw_bytes.decode("utf-8")
     seen: set[int] = set()
     rows: list[dict[str, Any]] = []
     for line in raw.splitlines():
