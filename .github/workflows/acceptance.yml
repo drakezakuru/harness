@@ -23,6 +23,7 @@ jobs:
         run: |
           ./scripts/check-docs
           python3 -I scripts/gen_secret_paths.py --check
+          ./scripts/check-release
       - name: Verify local-only core and frozen roles
         run: |
           test -z "$(git ls-files --cached --others --exclude-standard -- ':(glob)harness/**/server_mode.py')"
