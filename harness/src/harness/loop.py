@@ -103,6 +103,7 @@ from harness.session import (
     query_ref,
     truncation_marker,
     truncate_for_journal,
+    validate_session_path,
 )
 from harness.stop import CancelToken
 from .summary_cards import SUMMARY_CARD_FILENAME, card_from_finish, card_to_json, changes_from_write_journal
@@ -4682,6 +4683,7 @@ def _harden_resumed_session(session: Session) -> None:
 
 def resume_task(cfg: Config, deps: Deps, session_id: str) -> Report:
     base = Path(cfg.session.dir)
+    validate_session_path(base, session_id)
     purge_artifacts(base, cfg.artifacts.ttl_days)
     session = (deps.session_factory or Session)(base, session_id)
     if not session.dir.is_dir():

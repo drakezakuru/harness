@@ -12,7 +12,6 @@ from __future__ import annotations
 import copy
 import hmac
 import json
-import os
 import stat
 import tempfile
 import time
@@ -27,8 +26,8 @@ from .port import ToolError
 from .rollback import RollbackItem, RollbackResult
 from .session import (
     READABLE_VERSIONS,
-    SESSION_ID,
     Session,
+    SessionError,
     StateBookmark,
     UserTurn,
     fork_session_at_turn,
@@ -38,6 +37,7 @@ from .session import (
     resolve_bookmark,
     save_bookmark,
     validate_bookmark_tag,
+    validate_session_path,
 )
 from .snapshot import (
     SAFE_GIT_FLAGS,
@@ -257,31 +257,12 @@ class EditAndResendResult:
 
 
 def _validated_session_dir(session_dir: Path | str, *, message: str = "invalid session id for rewind") -> Path:
-    """Require one direct, non-symlinked session directory component and plain session files."""
+    """Require one direct, non-symlinked session directory component and plain metadata files."""
     path = Path(session_dir)
-    if not SESSION_ID.fullmatch(path.name):
-        raise ToolError(message)
-    if os.path.normpath(os.fspath(path)) != os.fspath(path):
-        raise ToolError(message)
     try:
-        absolute = Path(os.path.abspath(os.fspath(path)))
-        if path.is_symlink() or path.resolve(strict=False) != absolute:
-            raise ToolError(message)
-    except ToolError:
-        raise
-    except (OSError, RuntimeError) as exc:
+        return validate_session_path(path.parent, path.name)
+    except SessionError as exc:
         raise ToolError(message) from exc
-    for name in ("checkpoint.json", "checkpoints.jsonl", "session.jsonl", "transcript.jsonl"):
-        candidate = path / name
-        try:
-            st = os.lstat(candidate)
-        except FileNotFoundError:
-            continue
-        except OSError as exc:
-            raise ToolError(message) from exc
-        if stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode):
-            raise ToolError(message)
-    return path
 
 
 class SessionRewind:

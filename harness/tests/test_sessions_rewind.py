@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import io
 import json
+import os
+import stat
 from pathlib import Path
 
 import pytest
@@ -11,11 +13,21 @@ import pytest
 from conftest import FakeModel, act, make_config, make_deps
 from sqwidix.cli import main
 from sqwidix.config import Config, CycleConfig, SessionConfig, WorkspaceConfig
-from sqwidix.loop import Deps, run_task
+from sqwidix.loop import Deps, resume_task, run_task
 from sqwidix.port import ToolError
-from sqwidix.rewind import SessionRewind
-from sqwidix.session import CHECKPOINT_HISTORY, Session, read_rewind_history
-from sqwidix.tui import LocalOfflineSwarmdeckClient
+from sqwidix.rewind import SessionRewind, edit_and_resend
+from sqwidix.session import (
+    BOOKMARKS_FILE,
+    CHECKPOINT_HISTORY,
+    Session,
+    SessionError,
+    list_bookmarks,
+    read_rewind_history,
+    resolve_bookmark,
+    save_bookmark,
+)
+from sqwidix.snapshot import DEAD_END_NOTES_FILE, read_dead_end_notes, record_dead_end_note
+from sqwidix.tui import LocalOfflineSwarmdeckClient, chat_repl
 from sqwidix.tui.chat_repl import ChatReplState, _handle_slash
 from sqwidix.write_journal import WriteHook, WriteJournal
 
@@ -355,20 +367,18 @@ def test_chat_rewind_rejects_untrusted_active_session_without_external_read(tmp_
     assert (ws / "a.txt").read_text(encoding="utf-8") == "v2\n"
 
 
-def test_session_rewind_rejects_traversal_and_symlinked_session_dir(tmp_path: Path) -> None:
+def test_session_rewind_rejects_symlinked_session_dir_and_invalid_name(tmp_path: Path) -> None:
     ws, outside_root, outside_sid = _seed_outside(tmp_path)
     base = tmp_path / "sessions"
 
-    with pytest.raises(ToolError):
-        SessionRewind(base / ".." / outside_sid, ws)
-    with pytest.raises(ToolError):
-        SessionRewind(base / f"../{outside_sid}", ws)
     link = base / "link01"
     link.symlink_to(outside_root / outside_sid, target_is_directory=True)
     with pytest.raises(ToolError):
         SessionRewind(link, ws)
     with pytest.raises(ToolError):
         SessionRewind(base / "link01" / "..", ws)
+    with pytest.raises(ToolError):
+        SessionRewind(base / "bad\nid", ws)
 
 
 def test_session_rewind_rejects_symlinked_session_metadata(tmp_path: Path) -> None:
@@ -412,3 +422,247 @@ def test_local_chat_valid_session_lists_and_restores_rewind(tmp_path: Path) -> N
     assert "событие restore" in text
     assert (ws / "a.txt").read_text(encoding="utf-8") == "v1\n"
     assert not (ws / "b.txt").exists()
+
+
+@pytest.mark.parametrize("base_style", ["dotdot", "symlink_base", "symlink_parent"])
+def test_configured_session_base_with_dotdot_or_symlink_allowed(tmp_path: Path, base_style: str) -> None:
+    ws, real_base, sid = _seed(tmp_path)
+    if base_style == "dotdot":
+        configured = real_base / ".." / real_base.name
+    elif base_style == "symlink_base":
+        configured = tmp_path / "configured-sessions"
+        configured.symlink_to(real_base, target_is_directory=True)
+    else:
+        linked_parent = tmp_path / "linked-root"
+        linked_parent.symlink_to(tmp_path, target_is_directory=True)
+        configured = linked_parent / real_base.name
+    cfg = _advanced_chat_config(tmp_path, configured)
+    out, err = io.StringIO(), io.StringIO()
+    commands = iter(["/rewind list", "/rewind 1 files", "y", "/exit"])
+    deps, _ = make_deps(FakeModel([]))
+
+    rc = main(["chat", "--offline", "--blocking-turn", "--config", cfg, "--session", sid],
+              deps=deps, input_fn=lambda _prompt: next(commands), stdout=out, stderr=err)
+
+    assert rc == 0, err.getvalue()
+    text = out.getvalue()
+    assert f"точки rewind сессии {sid}" in text and "seq=3" in text
+    assert "событие restore" in text
+    assert (ws / "a.txt").read_text(encoding="utf-8") == "v1\n"
+    assert not (ws / "b.txt").exists()
+
+    # Direct SessionRewind under the same configured base is accepted and canonical.
+    sr = SessionRewind(configured / sid, ws)
+    assert [point["write_seq"] for point in sr.points()] == [0, 1, 2, 3]
+
+
+def test_session_rewind_and_metadata_writers_reject_symlinked_dead_end_notes(tmp_path: Path) -> None:
+    ws, base, sid = _seed(tmp_path)
+    sdir = base / sid
+    outside = tmp_path / "outside-dead-ends.jsonl"
+    marker = {"kind": "dead_end_note", "hypothesis": "EXTERNAL_DEAD_END_MARKER", "failure_reason": "",
+              "target_ref": "", "created_at": "2026-01-01T00:00:00Z", "note_id": "den-external"}
+    outside.write_text(json.dumps(marker) + "\n", encoding="utf-8")
+    before = outside.read_bytes()
+    (sdir / DEAD_END_NOTES_FILE).symlink_to(outside)
+
+    with pytest.raises(ToolError):
+        SessionRewind(sdir, ws)
+    with pytest.raises(ToolError):
+        record_dead_end_note(sdir, "hypothesis", "reason")
+    with pytest.raises(ToolError):
+        read_dead_end_notes(sdir)
+    with pytest.raises(ToolError):
+        edit_and_resend(sdir, ws, 0, "edited")
+
+    assert outside.read_bytes() == before
+    assert (sdir / "session.jsonl").read_text(encoding="utf-8").count("restore") == 0
+    assert not (ws / "a.txt").exists() or (ws / "a.txt").read_text(encoding="utf-8") == "v2\n"
+
+
+def test_restore_with_dead_end_note_rejects_symlinked_metadata_without_writes(tmp_path: Path) -> None:
+    ws, base, sid = _seed(tmp_path)
+    sdir = base / sid
+    rewind = SessionRewind(sdir, ws)
+    journal_before = (sdir / "session.jsonl").read_bytes()
+    outside = tmp_path / "outside-dead-ends.jsonl"
+    outside.write_text("KEEP\n", encoding="utf-8")
+    before = outside.read_bytes()
+    (sdir / DEAD_END_NOTES_FILE).symlink_to(outside)
+
+    with pytest.raises(ToolError):
+        rewind.restore(1, "files", dead_end_note="stop here")
+
+    assert outside.read_bytes() == before
+    assert (sdir / "session.jsonl").read_bytes() == journal_before
+    assert (ws / "a.txt").read_text(encoding="utf-8") == "v2\n"
+
+
+def test_bookmarks_reject_symlinked_file_and_missing_is_empty(tmp_path: Path) -> None:
+    ws, base, sid = _seed(tmp_path)
+    sdir = base / sid
+    assert list_bookmarks(sdir) == [] and resolve_bookmark(sdir, "missing") is None
+    rewind = SessionRewind(sdir, ws)
+
+    outside = tmp_path / "outside-bookmarks.jsonl"
+    marker = {"kind": "bookmark", "tag": "leak", "session_id": sid, "session_seq": 1, "write_seq": 1,
+              "step": 1, "turn_index": None, "snapshot_ref": "OUTSIDE_BOOKMARK_MARKER",
+              "created_at": "2026-01-01T00:00:00Z", "note": ""}
+    outside.write_text(json.dumps(marker) + "\n", encoding="utf-8")
+    before = outside.read_bytes()
+    (sdir / BOOKMARKS_FILE).symlink_to(outside)
+
+    with pytest.raises(ToolError):
+        SessionRewind(sdir, ws)
+    with pytest.raises(SessionError):
+        list_bookmarks(sdir)
+    with pytest.raises(SessionError):
+        resolve_bookmark(sdir, "leak")
+    with pytest.raises(SessionError):
+        save_bookmark(sdir, "new-tag", write_seq=1)
+    with pytest.raises(SessionError):
+        rewind.list_bookmarks()
+    with pytest.raises(SessionError):
+        rewind.resolve_bookmark("leak")
+
+    assert outside.read_bytes() == before
+
+
+def test_metadata_special_files_denied_without_blocking(tmp_path: Path) -> None:
+    ws, base, sid = _seed(tmp_path)
+    sdir = base / sid
+    for name in (DEAD_END_NOTES_FILE, BOOKMARKS_FILE, CHECKPOINT_HISTORY, "session.jsonl"):
+        target = sdir / name
+        if target.exists() or target.is_symlink():
+            target.unlink()
+        os.mkfifo(target, 0o600)
+        with pytest.raises(ToolError):
+            SessionRewind(sdir, ws)
+        assert stat.S_ISFIFO(os.lstat(target).st_mode)
+        target.unlink()
+    os.mkfifo(sdir / DEAD_END_NOTES_FILE, 0o600)
+    with pytest.raises(ToolError):
+        record_dead_end_note(sdir, "hypothesis")
+    with pytest.raises(ToolError):
+        read_dead_end_notes(sdir)
+    (sdir / DEAD_END_NOTES_FILE).unlink()
+    os.mkfifo(sdir / BOOKMARKS_FILE, 0o600)
+    with pytest.raises(SessionError):
+        list_bookmarks(sdir)
+    with pytest.raises(SessionError):
+        save_bookmark(sdir, "tag", write_seq=1)
+    (sdir / BOOKMARKS_FILE).unlink()
+
+
+def test_dead_end_note_append_preserves_eof_mode_and_fsync(tmp_path: Path, monkeypatch) -> None:
+    target_dir = tmp_path / "notes"
+    target_dir.mkdir()
+    path = target_dir / DEAD_END_NOTES_FILE
+    path.write_text("{\"existing\": 1}\n", encoding="utf-8")
+    os.chmod(path, 0o644)
+    fsync_calls: list[int] = []
+    real_fsync = os.fsync
+
+    def spy_fsync(fd: int) -> None:
+        fsync_calls.append(fd)
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", spy_fsync)
+    note = record_dead_end_note(target_dir, "append hypothesis", "reason", target_ref="seq:1")
+
+    raw = path.read_bytes()
+    assert raw.startswith(b'{"existing": 1}\n')
+    assert raw.endswith(b"\n")
+    assert json.loads(raw.splitlines()[-1])["note_id"] == note.note_id
+    assert stat.S_IMODE(os.lstat(path).st_mode) == 0o600
+    assert fsync_calls
+
+
+def test_session_and_resume_reject_symlinked_session_dir_before_external_writes(tmp_path: Path) -> None:
+    ws, outside_root, outside_sid = _seed_outside(tmp_path)
+    base = tmp_path / "sessions"
+    outside_dir = outside_root / outside_sid
+    link = base / "link01"
+    link.symlink_to(outside_dir, target_is_directory=True)
+    before_entries = sorted(p.name for p in outside_dir.iterdir())
+    before_journal = (outside_dir / "session.jsonl").read_bytes()
+    before_writes = (outside_dir / "writes.jsonl").read_bytes()
+
+    with pytest.raises(SessionError, match="небезопасный путь сессии"):
+        Session(base, "link01")
+    with pytest.raises(SessionError, match="небезопасный путь сессии"):
+        Session(base, "link01").create()
+    assert sorted(p.name for p in outside_dir.iterdir()) == before_entries
+
+    deps, _ = make_deps(FakeModel([]))
+    cfg = make_config(tmp_path)
+    with pytest.raises(SessionError, match="небезопасный путь сессии"):
+        resume_task(cfg, deps, "link01")
+    assert not deps.model.calls
+    assert sorted(p.name for p in outside_dir.iterdir()) == before_entries
+    assert not (outside_dir / ".handoff-run.lock").exists()
+    assert (outside_dir / "session.jsonl").read_bytes() == before_journal
+    assert (outside_dir / "writes.jsonl").read_bytes() == before_writes
+
+    cfg_path = tmp_path / "run-link.toml"
+    cfg_path.write_text(f'[workspace]\nroot = "{ws}"\n[session]\ndir = "{base}"\n', encoding="utf-8")
+    err = io.StringIO()
+    rc = main(["run", "--offline", "--resume", "link01", "--config", str(cfg_path)],
+              deps=deps, stdin=io.StringIO(), stdout=io.StringIO(), stderr=err)
+    assert rc == 2 and "небезопасный путь сессии" in err.getvalue()
+    err2 = io.StringIO()
+    rc2 = main(["sessions", "resume", "link01", "--offline", "--config", str(cfg_path)],
+               deps=deps, stdin=io.StringIO(), stdout=io.StringIO(), stderr=err2)
+    assert rc2 == 2 and "небезопасный путь сессии" in err2.getvalue()
+    assert not deps.model.calls
+    assert sorted(p.name for p in outside_dir.iterdir()) == before_entries
+    assert not (outside_dir / ".handoff-run.lock").exists()
+    assert (outside_dir / "session.jsonl").read_bytes() == before_journal
+
+
+def test_chat_resume_rejects_symlinked_session_before_simple_history(tmp_path: Path, monkeypatch) -> None:
+    ws, outside_root, outside_sid = _seed_outside(tmp_path)
+    base = tmp_path / "sessions"
+    outside_dir = outside_root / outside_sid
+    (base / "link01").symlink_to(outside_dir, target_is_directory=True)
+    cfg = Config(workspace=WorkspaceConfig(root=str(ws)), session=SessionConfig(dir=str(base)),
+                 cycle=CycleConfig(profile="simple"))
+    state = ChatReplState(cfg=cfg, deps=Deps(model=None), client=LocalOfflineSwarmdeckClient(cfg))  # type: ignore[arg-type]
+    before_entries = sorted(p.name for p in outside_dir.iterdir())
+    monkeypatch.setattr(chat_repl, "resume_task", lambda *a, **k: pytest.fail("resume_task must not run"))
+    out: list[str] = []
+
+    _handle_slash(state, "/resume link01", out.append)
+
+    text = "\n".join(out)
+    assert "небезопасный путь сессии" in text
+    assert sorted(p.name for p in outside_dir.iterdir()) == before_entries
+    assert not (outside_dir / "snapshots").exists()
+    assert not (outside_dir / ".handoff-run.lock").exists()
+    assert state.active_session_id is None
+
+
+def test_plan_session_rejects_symlinked_session_dir(tmp_path: Path) -> None:
+    ws, outside_root, outside_sid = _seed_outside(tmp_path)
+    base = tmp_path / "sessions"
+    outside_dir = outside_root / outside_sid
+    (base / "link01").symlink_to(outside_dir, target_is_directory=True)
+    plan_dir = outside_dir / "plan"
+    plan_dir.mkdir()
+    (plan_dir / "plan-1.md").write_text("# plan\nEXTERNAL_PLAN_MARKER\n", encoding="utf-8")
+    cfg_path = tmp_path / "plan-link.toml"
+    cfg_path.write_text(
+        f'[workspace]\nroot = "{ws}"\n[session]\ndir = "{base}"\n[plan_split]\nenabled = true\n',
+        encoding="utf-8",
+    )
+    before_entries = sorted(p.name for p in outside_dir.iterdir())
+    out, err = io.StringIO(), io.StringIO()
+
+    rc = main(["plan", "split", "--session", "link01", "--config", str(cfg_path)],
+              stdin=io.StringIO(), stdout=out, stderr=err)
+
+    assert rc == 2
+    assert "небезопасный путь сессии" in err.getvalue()
+    assert "EXTERNAL_PLAN_MARKER" not in out.getvalue() and "EXTERNAL_PLAN_MARKER" not in err.getvalue()
+    assert sorted(p.name for p in outside_dir.iterdir()) == before_entries
+    assert not (outside_dir / "zones").exists()

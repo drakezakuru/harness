@@ -105,7 +105,14 @@ from .session_summary import (
     read_session_snapshot,
 )
 from . import session as session_module
-from .session import SESSION_ID, VALID_WORKSPACE_STATUSES, Session, SessionError, new_session_id
+from .session import (
+    SESSION_ID,
+    VALID_WORKSPACE_STATUSES,
+    Session,
+    SessionError,
+    new_session_id,
+    validate_session_path,
+)
 from .stdout_guard import take_over_stdout, takeOverStdout
 from .summary_cards import (
     CARD_VERSION,
@@ -891,6 +898,10 @@ def _cmd_run_impl(env: _Env) -> int:
     if args.resume:
         if not SESSION_ID.fullmatch(sid):
             return _project_error(env, "invalid_session", "недопустимое имя сессии")
+        try:
+            session_dir = validate_session_path(Path(cfg.session.dir), args.resume)
+        except SessionError as exc:
+            return _project_error(env, "invalid_session", str(exc))
         if read_cancel_marker(session_dir) is not None:
             return _project_error(env, "session_cancelled", f"сессия {sid} отменена")
     prior_stop = deps.should_stop
@@ -1256,13 +1267,9 @@ def _cmd_chat(env: _Env) -> int:
         if not isinstance(args.session, str) or not SESSION_ID.fullmatch(args.session):
             env.err("ошибка: недопустимое имя сессии (invalid_session_id)")
             return EXIT_USAGE
-        base = Path(cfg.session.dir)
-        session_dir = base / args.session
         try:
-            contained = not session_dir.is_symlink() and session_dir.resolve().is_relative_to(base.resolve())
-        except (OSError, RuntimeError):
-            contained = False
-        if not contained:
+            validate_session_path(Path(cfg.session.dir), args.session)
+        except SessionError:
             env.err("ошибка: небезопасный путь сессии (unsafe_session_source)")
             return EXIT_USAGE
     try:
@@ -1604,7 +1611,11 @@ def _cmd_sessions_rewind(env: _Env, base: Path) -> int:
     if not SESSION_ID.fullmatch(str(sid)):
         env.err("ошибка: недопустимый id сессии (invalid_session_id)")
         return EXIT_USAGE
-    session_dir = base / str(sid)
+    try:
+        session_dir = validate_session_path(base, str(sid))
+    except SessionError:
+        env.err("ошибка: небезопасный путь сессии (unsafe_session_source)")
+        return EXIT_USAGE
     if not session_dir.is_dir():
         env.err("ошибка: сессия не найдена (session_not_found)")
         return EXIT_USAGE
@@ -2049,15 +2060,25 @@ def _plan_session(env: _Env) -> tuple[str, Path] | None:
         if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
             env.err(f"недопустимое имя сессии: {sid!r}")
             return None
-        if not (base / sid).is_dir():
+        try:
+            session_dir = validate_session_path(base, sid)
+        except SessionError:
+            env.err("небезопасный путь сессии")
+            return None
+        if not session_dir.is_dir():
             env.err(f"нет локальной сессии {sid}")
             return None
-        return sid, base / sid
+        return sid, session_dir
     newest = _newest_local(base)
     if newest is None:
         env.err("нет локальных сессий: создайте сессию или укажите --session")
         return None
-    return newest, base / newest
+    try:
+        session_dir = validate_session_path(base, newest)
+    except SessionError:
+        env.err("небезопасный путь сессии")
+        return None
+    return newest, session_dir
 
 
 def _latest_plan_file(session_dir: Path) -> Path | None:

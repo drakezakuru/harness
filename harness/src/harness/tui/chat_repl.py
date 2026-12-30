@@ -39,12 +39,14 @@ from ..observability import ProgressPhase, render_progress_line
 from ..project_intake import ProjectIntake
 from ..safety import redact
 from ..saved_approvals import CONFIRM_PROMPT, owner_answer
+from ..port import ToolError
 from ..session import (
     SESSION_ID,
     SessionError,
     filter_non_empty_sessions,
     is_empty_session,
     new_session_id,
+    validate_session_path,
 )
 from . import (
     ALLOWED_PRESETS,
@@ -608,14 +610,10 @@ def run_chat_repl(
     if initial_session_id is not None:
         if not isinstance(initial_session_id, str) or not SESSION_ID.fullmatch(initial_session_id):
             raise ValueError("недопустимое имя сессии")
-        base = Path(cfg.session.dir)
-        session_dir = base / initial_session_id
         try:
-            contained = not session_dir.is_symlink() and session_dir.resolve().is_relative_to(base.resolve())
-        except (OSError, RuntimeError):
-            contained = False
-        if not contained:
-            raise ValueError("небезопасный путь сессии")
+            validate_session_path(Path(cfg.session.dir), initial_session_id)
+        except SessionError as exc:
+            raise ValueError(str(exc)) from exc
     # W045-08: the queue offer asks only on a real terminal; piped input queues without asking.
     ask_queue = (_stdin_is_tty() and input_fn is input) if interactive is None else bool(interactive)
     api = client or LocalOfflineSwarmdeckClient(cfg)
@@ -1219,16 +1217,10 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
         if not sid:
             out_fn("нет сессий: сначала выполните задачу.")
             return False, 0
-        if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
-            out_fn("rewind недоступен: недопустимое имя сессии")
-            return False, 0
-        session_dir = base / sid
         try:
-            contained = not session_dir.is_symlink() and session_dir.resolve().is_relative_to(base.resolve())
-        except (OSError, RuntimeError):
-            contained = False
-        if not contained:
-            out_fn("rewind недоступен: небезопасный путь сессии")
+            session_dir = validate_session_path(base, sid)
+        except SessionError as exc:
+            out_fn(f"rewind недоступен: {exc}")
             return False, 0
 
         def show_points(selectable: bool) -> None:
@@ -1240,7 +1232,7 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
                        f"файл={point.get('path') or '-'}  разговор={conv}")
 
         try:
-            rewind = SessionRewind(base / sid, Path(state.cfg.workspace.root))
+            rewind = SessionRewind(session_dir, Path(state.cfg.workspace.root))
             points = rewind.points()
             if not points:
                 out_fn(f"в сессии {sid} нет точек rewind (журнал записей пуст).")
@@ -1671,7 +1663,7 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
                     SessionRewind(Path(state.cfg.session.dir) / sid,
                                   Path(state.cfg.workspace.root)).save_bookmark(args[1])
                     out_fn(sanitize_terminal_output(f"Закладка сохранена: {args[1]}"))
-                except (OSError, ValueError) as exc:
+                except (OSError, ValueError, SessionError, ToolError) as exc:
                     out_fn(sanitize_terminal_output(f"Ошибка закладки: {exc}"))
             return False, 0
         if state.worker is not None and state.worker.state != "idle":
@@ -1682,8 +1674,12 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             return False, 0
         sid = args[0]
         history = None
-        if state.cfg.cycle.profile == "simple" and SESSION_ID.fullmatch(sid):
-            session_dir = Path(state.cfg.session.dir) / sid
+        try:
+            session_dir = validate_session_path(Path(state.cfg.session.dir), sid)
+        except SessionError as exc:
+            out_fn(f"ошибка сессии: {exc}")
+            return False, 0
+        if state.cfg.cycle.profile == "simple":
             if (session_dir / "checkpoint.json").is_file():
                 try:
                     history = SimpleCycleHistory(session_dir / "snapshots", Path(state.cfg.workspace.root))
