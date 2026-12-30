@@ -666,3 +666,104 @@ def test_plan_session_rejects_symlinked_session_dir(tmp_path: Path) -> None:
     assert "EXTERNAL_PLAN_MARKER" not in out.getvalue() and "EXTERNAL_PLAN_MARKER" not in err.getvalue()
     assert sorted(p.name for p in outside_dir.iterdir()) == before_entries
     assert not (outside_dir / "zones").exists()
+
+
+def _write_before_write(session: Session, seq: int) -> None:
+    session.write_checkpoint({"role": "root", "goal": "torn tail", "step": seq, "protocol_errors": 0,
+                              "messages": [{"role": "system", "content": "system"},
+                                           {"role": "user", "content": f"goal {seq}"}],
+                              "write_seq": seq, "last_checkpoint_reason": "before_write"})
+
+
+def test_rewind_history_recovers_new_point_after_torn_no_lf_tail(tmp_path: Path) -> None:
+    base = tmp_path / "sessions"
+    session = Session(base, SID).create()
+    _write_before_write(session, 1)
+    history = base / SID / CHECKPOINT_HISTORY
+    first_row = history.read_bytes()
+    assert first_row.endswith(b"\n")
+    torn = b'{"kind":"rewind_point","write_seq":2'
+    with history.open("ab") as fh:
+        fh.write(torn)
+    prior = first_row + torn
+    assert history.read_bytes() == prior
+
+    reopened = Session(base, SID)
+    _write_before_write(reopened, 2)
+    raw = history.read_bytes()
+    assert raw.startswith(prior + b"\n")
+    assert raw[:len(prior)] == prior
+    lines = raw.split(b"\n")
+    assert lines[-1] == b"" and len(lines) == 4
+    assert json.loads(lines[0].decode("utf-8"))["write_seq"] == 1
+    assert lines[1] == torn
+    with pytest.raises(ValueError):
+        json.loads(lines[1].decode("utf-8"))
+    appended = json.loads(lines[2].decode("utf-8"))
+    assert appended["kind"] == "rewind_point" and appended["write_seq"] == 2
+    history_rows = read_rewind_history(base / SID)
+    assert [row["write_seq"] for row in history_rows] == [1, 2]
+    assert all(row["kind"] == "rewind_point" for row in history_rows)
+    assert stat.S_IMODE(os.lstat(history).st_mode) == 0o600
+
+    # Dedup remains keyed on write_seq: repeating the same point appends nothing.
+    _write_before_write(reopened, 2)
+    assert history.read_bytes() == raw
+
+
+def test_rewind_history_tolerates_malformed_lf_terminated_line(tmp_path: Path) -> None:
+    base = tmp_path / "sessions"
+    session = Session(base, SID).create()
+    _write_before_write(session, 1)
+    history = base / SID / CHECKPOINT_HISTORY
+    malformed = b'{"kind":"rewind_point","write_seq":\n'
+    with history.open("ab") as fh:
+        fh.write(malformed)
+    prefix = history.read_bytes()
+    assert prefix.endswith(b"\n")
+
+    reopened = Session(base, SID)
+    _write_before_write(reopened, 2)
+    raw = history.read_bytes()
+    assert raw.startswith(prefix)
+    lines = raw.split(b"\n")
+    assert lines[-1] == b"" and b"" not in lines[:-1] and len(lines) == 4
+    assert lines[1] == malformed.rstrip(b"\n")
+    with pytest.raises(ValueError):
+        json.loads(lines[1].decode("utf-8"))
+    assert json.loads(lines[2].decode("utf-8"))["write_seq"] == 2
+    assert [row["write_seq"] for row in read_rewind_history(base / SID)] == [1, 2]
+    assert stat.S_IMODE(os.lstat(history).st_mode) == 0o600
+
+
+@pytest.mark.parametrize("initial", ["missing", "empty", "lf_terminated"])
+def test_rewind_history_append_preserves_missing_empty_and_lf_terminated(
+    tmp_path: Path, initial: str
+) -> None:
+    base = tmp_path / "sessions"
+    session = Session(base, SID).create()
+    history = base / SID / CHECKPOINT_HISTORY
+    if initial == "lf_terminated":
+        _write_before_write(session, 1)
+        prefix = history.read_bytes()
+        assert prefix.endswith(b"\n")
+        expected_existing = [1]
+        next_seq = 2
+    else:
+        if initial == "empty":
+            history.write_bytes(b"")
+            os.chmod(history, 0o600)
+        prefix = b""
+        expected_existing = []
+        next_seq = 1
+
+    reopened = Session(base, SID)
+    _write_before_write(reopened, next_seq)
+    raw = history.read_bytes()
+    assert raw.startswith(prefix)
+    assert not raw.startswith(b"\n")
+    lines = raw.split(b"\n")
+    assert lines[-1] == b"" and b"" not in lines[:-1]
+    assert json.loads(lines[-2].decode("utf-8"))["write_seq"] == next_seq
+    assert [row["write_seq"] for row in read_rewind_history(base / SID)] == expected_existing + [next_seq]
+    assert stat.S_IMODE(os.lstat(history).st_mode) == 0o600

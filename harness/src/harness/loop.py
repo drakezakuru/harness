@@ -96,6 +96,8 @@ from harness.safety import (
 from harness.child_transport import ChildTransport, WaitSuspended
 from harness.session import (
     NOT_SAVED_REF,
+    PRIVATE_DIR_MODE,
+    PRIVATE_FILE_MODE,
     Session,
     SessionError,
     harden_session_dir,
@@ -4602,6 +4604,31 @@ def _build(cfg: Config, deps: Deps, session: Session, *, elapsed: float = 0.0, u
                      transport=deps.children, preserve_root_model=preserve_root_model)
 
 
+def _prepare_claim_session_dir(session_dir: Path, lock_name: str | None) -> None:
+    """W045-03: подготовить каталог и lock для claim, не вызывая Session.create().
+
+    Существующие каталоги и lock-файл не трогаем (режимы чужих/старых сессий сохраняются):
+    mkdir(exist_ok=True) не меняет права, а O_EXCL создаёт только отсутствующий lock 0600.
+    """
+    session_dir.parent.mkdir(parents=True, exist_ok=True, mode=PRIVATE_DIR_MODE)
+    session_dir.mkdir(exist_ok=True, mode=PRIVATE_DIR_MODE)
+    if lock_name is None:
+        return
+    try:
+        fd = os.open(session_dir / lock_name,
+                     os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0),
+                     PRIVATE_FILE_MODE)
+    except OSError:
+        return
+    try:
+        os.fchmod(fd, PRIVATE_FILE_MODE)
+    except OSError:
+        pass
+    finally:
+        os.close(fd)
+
+
 def run_task(cfg: Config, deps: Deps, task: str, session_id: str, *, role: str = "lead") -> Report:
     registry = deps.registry or default_registry(Path(cfg.workspace.root))
     try:
@@ -4611,23 +4638,30 @@ def run_task(cfg: Config, deps: Deps, task: str, session_id: str, *, role: str =
     base = Path(cfg.session.dir)
     if not deps.ephemeral:
         purge_artifacts(base, cfg.artifacts.ttl_days)
-    session = (deps.session_factory or Session)(base, session_id).create()
+    session = (deps.session_factory or Session)(base, session_id)
     if deps.ephemeral or getattr(session, "ephemeral", False):
         # S132-10: no claim/recovery files and no handoff receipt for a run
         # that must leave no session artefacts on disk.
-        return _run_claimed(cfg, deps, task, session, role)
-    store = _handoff_support().HandoffStore(session.dir)
-    try:
-        with store.claim():
+        return _run_claimed(cfg, deps, task, session.create(), role)
+    session_dir = validate_session_path(session.dir.parent, session.id)
+    hm = _handoff_support()
+    _prepare_claim_session_dir(session_dir, getattr(hm, "RUN_LOCK_FILE", None))
+    store = hm.HandoffStore(session_dir)
+    with store.claim():
+        # W045-03: Session.create() (создание каталогов, сужение прав старой сессии и
+        # запись permissions_fixed) — только после успешного claim(); HandoffBusy
+        # не меняет ни режимы, ни журнал, ни снимки.
+        session = session.create()
+        try:
             store.recover(session_id=session_id)
             return _run_claimed(cfg, deps, task, session, role)
-    finally:
-        # W045-03: файлы, созданные в каталоге сессии другими модулями (handoff, хуки, вопросы…)
-        # с правами по umask, сужаются до 0600/0700; сам каталог уже 0700.
-        try:
-            harden_session_dir(session.dir)
-        except OSError:
-            pass
+        finally:
+            # W045-03: файлы, созданные в каталоге сессии другими модулями (handoff, хуки, вопросы…)
+            # с правами по umask, сужаются до 0600/0700; сам каталог уже 0700.
+            try:
+                harden_session_dir(session.dir)
+            except OSError:
+                pass
 
 
 def _run_claimed(cfg: Config, deps: Deps, task: str, session: Session, role: str) -> Report:

@@ -345,10 +345,14 @@ class Session:
             }
             line = json.dumps(_clean(record), ensure_ascii=False, default=str) + "\n"
             # The history mirrors checkpoint.json (messages may contain session state), so keep it 0600.
-            fd = os.open(self.dir / CHECKPOINT_HISTORY, _APPEND_FLAGS, PRIVATE_FILE_MODE)
+            path = self.dir / CHECKPOINT_HISTORY
+            separator = "\n" if _journal_needs_separator(path) else ""
+            fd = os.open(path, _APPEND_FLAGS, PRIVATE_FILE_MODE)
             try:
                 os.fchmod(fd, 0o600)
                 with os.fdopen(fd, "a", encoding="utf-8") as fh:
+                    if separator:
+                        fh.write(separator)
                     fh.write(line)
                     fh.flush()
                     os.fsync(fh.fileno())
