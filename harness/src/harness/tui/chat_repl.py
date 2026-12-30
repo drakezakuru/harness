@@ -605,6 +605,17 @@ def run_chat_repl(
     validated_limit = validate_queue_limit(queue_limit)
     if intake_mode not in INTAKE_CHOICES:
         raise ValueError(f"неизвестный режим intake: {intake_mode}")
+    if initial_session_id is not None:
+        if not isinstance(initial_session_id, str) or not SESSION_ID.fullmatch(initial_session_id):
+            raise ValueError("недопустимое имя сессии")
+        base = Path(cfg.session.dir)
+        session_dir = base / initial_session_id
+        try:
+            contained = not session_dir.is_symlink() and session_dir.resolve().is_relative_to(base.resolve())
+        except (OSError, RuntimeError):
+            contained = False
+        if not contained:
+            raise ValueError("небезопасный путь сессии")
     # W045-08: the queue offer asks only on a real terminal; piped input queues without asking.
     ask_queue = (_stdin_is_tty() and input_fn is input) if interactive is None else bool(interactive)
     api = client or LocalOfflineSwarmdeckClient(cfg)
@@ -1207,6 +1218,17 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             sid = items[-1]["session_id"] if items else None
         if not sid:
             out_fn("нет сессий: сначала выполните задачу.")
+            return False, 0
+        if not isinstance(sid, str) or not SESSION_ID.fullmatch(sid):
+            out_fn("rewind недоступен: недопустимое имя сессии")
+            return False, 0
+        session_dir = base / sid
+        try:
+            contained = not session_dir.is_symlink() and session_dir.resolve().is_relative_to(base.resolve())
+        except (OSError, RuntimeError):
+            contained = False
+        if not contained:
+            out_fn("rewind недоступен: небезопасный путь сессии")
             return False, 0
 
         def show_points(selectable: bool) -> None:
