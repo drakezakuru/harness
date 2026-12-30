@@ -31,6 +31,7 @@ Draft Release собран и независимо проверены вложе
 | 17 | 0.1.4.9 | `docs/sqwidix-v0.1.4.9/PLAN.md` + `WORK.md` | done | 16 закрыта | W1–W4 и D1 выполнены (`05943a9`, `44fbf2e`, `ecdc606`, `a3fe33f`), внутр. `0.1.20`: мемоизация `CycleFeed`/`StudioDiffViewer`, split `Composer.tsx`, `TODO(merge)`, `reconnectBackoffMs`/`CycleSeqDeduper`, JSONL-диагностика, слоты `children.py`, IPC 5 `presets.import` (`confirm.request`), ревизия allowlist/backlog, фиксы CI/e2e (`cf6667b`). CI `50609731537` 5/5 success; `main` ff до `844145f` (`USER-GUIDE.md` + `ACCEPTANCE-EVIDENCE.md`); тег `v0.1.4.9` (`b179192`); Draft run `50614242481` 4/4 success: `isDraft=true`, 8/8 вложений, sha256 4/4 OK, cosign `Verified OK`, docs `cmp -s` OK. Публикация не выполнялась. |
 | 18 | 0.1.5.0 | `docs/sqwidix-v0.1.5.0/PLAN.md` | done | 17 закрыта | Консолидация `0.1.5` (внутр. `0.1.50`, ветка `v0.1.5.0-work`, тег `v0.1.5.0` на `e2f8550`): W1–W5 выполнены, гейт `c516989` run `50627739278` 5/5. |
 | 19 | 0.1.5.1 | `docs/sqwidix-v0.1.5.1/PLAN.md` | done | 18 закрыта | Закрытие хвоста `0.1.5.0` + clean-room рой `0.1.5.1` (внутр. `0.1.51`, ветка `v0.1.5.1-work`): W1–W6 выполнены (`runtime_context`, Desktop UX, 0 `.ss-*`, `mission_contract`, `wave_scheduler`, `peer_mailbox`, `arena_race`, `stacked_diffs`, `tiered_memory`, `session_transfer`, `architect_editor`, `lsp_adapter`, `key_rotation`, `mcp_elicitation`, `otel_waterfall`, `ui_selftest`, `host_takeover`, `adversary_idle`, `telegram_steering`); гейт `e6f3361` run `50647869763` **5/5 success**; тег `v0.1.5.1` (Draft Release проверка). |
+| 20 | 0.1.5.2 | `docs/sqwidix-v0.1.5.2/PLAN.md` | in_progress | 19 закрыта; база — фактический `main` `3ced760` (ветка `v0.1.5.1` + 91 коммит / 244 файла); release-candidate docs/data, финальный гейт/CI/тег/Draft — pending | Release-candidate `0.1.52` (тег `v0.1.5.2` ↔ `0.1.52`, тег не выставлен): CHANGELOG `v0.1.5.2` и `docs/sqwidix-v0.1.5.2/{PLAN,WORK,ACCEPTANCE-EVIDENCE,USER-GUIDE}.md`; экспериментальный NextGen offline/fixture CLI (`sqwidix nextgen`, `python -m sqwidix.nextgen_provider_cli`, `python -m sqwidix.nextgen_curated_memory_cli`), nextgensqx offline-валидаторы; `sessions export --summary` и privacy/export guard; A20-отказ `max_output_tokens`/`provider_max_output_tokens` в конфиге; durability/rewind/journal/children/approval/delivery/CLI/TUI/web/server/MCP/desktop фиксы (включая PR #80 `3ced760`). Финальный гейт, CI `acceptance.yml`/`nightly.yml`, аннотированный тег `v0.1.5.2` и проверка Draft не подтверждены; публикация не выполнялась. |
 
 ## Протокол продвижения (одно и то же для каждой версии)
 
@@ -188,3 +189,15 @@ Draft Release собран и независимо проверены вложе
   DEB Tauri/Electron `0.1.7` amd64+arm64, AppStream `0.1.7`, AppImage x86-64/AArch64, документы
   побайтово = тег. Публикация не выполнялась. Следующая — **0.1.4.0.4** (`in_progress`,
   внутренняя версия `0.1.8`, тег `v0.1.4.0.4`).
+
+- Проверка очереди 2026-12-30: **0.1.5.2 — docs/data release-candidate (`in_progress`)**. База —
+  фактический `main` `3ced760266c303d13b6b1a01fd475c02ead1d984` (tree `d0895eb8`, parent `a060533`,
+  PR #80 влит 2026-12-30 11:42:19Z); относительно `v0.1.5.1` — 91 коммит / 244 файла. В ветке
+  `impl/release-docs-0152-r21` подготовлены owned docs/data: `CHANGELOG.md` (`v0.1.5.2`, внутр.
+  `0.1.52`), `docs/sqwidix-v0.1.5.2/{PLAN,WORK,ACCEPTANCE-EVIDENCE,USER-GUIDE}.md`, актуализированы
+  `docs/README.md`, `docs/harness/РАСШИРЕНИЯ.md` и `docs/NEXTGEN-PROVIDER-COMPOSITION.md`; локальные
+  docs-проверки и guards — в `docs/sqwidix-v0.1.5.2/ACCEPTANCE-EVIDENCE.md`. Литералы версии в
+  version-файлах поднимает отдельная зона Writer A; финальный гейт/CI, аннотированный тег `v0.1.5.2`,
+  Draft Release и независимая проверка вложений — pending (не выполнялись и не подтверждены);
+  публикация не выполнялась. Записи журнала между 2026-12-13 и 2026-12-30 задним числом не
+  переписывались; актуальные статусы версий — в таблице выше.
