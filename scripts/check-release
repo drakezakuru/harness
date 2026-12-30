@@ -9,6 +9,7 @@ Exit codes:
 
 from __future__ import annotations
 
+import errno
 import json
 import os
 import re
@@ -19,6 +20,12 @@ from pathlib import Path
 
 REPO_ROOT = Path(__file__).absolute().parent.parent
 MAX_METADATA_BYTES = 1024 * 1024
+O_CLOEXEC = getattr(os, "O_CLOEXEC", 0)
+O_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+O_DIRECTORY = getattr(os, "O_DIRECTORY", 0)
+O_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+DIR_OPEN_FLAGS = os.O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
+FILE_OPEN_FLAGS = os.O_RDONLY | O_NOFOLLOW | O_CLOEXEC | O_NONBLOCK
 
 MANIFESTS = (
     ("harness/pyproject.toml", "toml"),
@@ -57,12 +64,17 @@ there is no --root option. Copy this file to <fixture>/scripts/check-release to 
 temporary fixture checkout. No files are written, no subprocess or network is used,
 and no live tag, GitHub Draft Release or publication state is queried or claimed.
 
-All checked paths are inspected with lstat/no-follow semantics: every directory
-component must be a real (non-symlink) directory and every checked file must be a
-regular (non-symlink) file. Symlinks anywhere in a checked path fail. Metadata
-files (version manifests, CHANGELOG.md, docs/PLAN-QUEUE.md, docs/README.md and
-release-doc files) are bounded to 1 MiB (1048576 bytes); larger files fail
-cleanly instead of being read in full.
+All checked paths are traversed relative to the repository-root directory descriptor,
+one component at a time, using no-follow opens (O_NOFOLLOW/O_DIRECTORY/O_NONBLOCK
+where available; parent directories above the repository root are not restricted and
+may legitimately contain symlinks). Every checked directory component below the root
+must be a real (non-symlink) directory and every checked file must be a regular
+(non-symlink) file; symlinks anywhere below the root in a checked path fail. Final
+file identity, regular-file type and size are re-verified by fstat after open. All
+metadata files (five version manifests, CHANGELOG.md, docs/PLAN-QUEUE.md,
+docs/README.md and release-doc files) are limited to 1 MiB (1048576 bytes): files
+larger than 1048576 bytes fail cleanly with exit 1, reads are capped at 1048577 bytes,
+and invalid paths (absolute or containing '..') fail cleanly as invalid path.
 
 MODES
   (no arguments)       Validate the current checkout. The five version manifests must
@@ -124,83 +136,213 @@ def checked_parts(rel: str) -> tuple[str, ...] | None:
     return parts
 
 
+def _close_quietly(fd: int) -> None:
+    try:
+        os.close(fd)
+    except OSError:
+        pass
+
+
+def _open_root_dir(rel: str) -> tuple[int | None, str | None]:
+    """Open the repository root without restricting legitimate parent symlinks."""
+    try:
+        fd = os.open(
+            REPO_ROOT,
+            os.O_RDONLY | O_DIRECTORY | O_CLOEXEC,
+        )
+    except OSError as exc:
+        return None, f"{rel}: could not inspect ({exc.__class__.__name__})"
+    try:
+        st = os.fstat(fd)
+    except OSError as exc:
+        _close_quietly(fd)
+        return None, f"{rel}: could not inspect ({exc.__class__.__name__})"
+    if not stat.S_ISDIR(st.st_mode):
+        _close_quietly(fd)
+        return None, f"{rel}: could not inspect (NotADirectoryError)"
+    return fd, None
+
+
+def _open_dir_parts(
+    rel: str,
+    parts: tuple[str, ...],
+    *,
+    optional: bool,
+    missing_message: str,
+) -> tuple[int | None, os.stat_result | None, str | None]:
+    """Traverse directory components relative to a root dir fd with O_NOFOLLOW."""
+    current, error = _open_root_dir(rel)
+    if error:
+        return None, None, error
+    last_st = None
+    for part in parts:
+        try:
+            pre = os.stat(part, dir_fd=current, follow_symlinks=False)
+        except FileNotFoundError:
+            _close_quietly(current)
+            if optional:
+                return None, None, None
+            return None, None, missing_message
+        except OSError as exc:
+            _close_quietly(current)
+            return None, None, f"{rel}: could not inspect ({exc.__class__.__name__})"
+        if stat.S_ISLNK(pre.st_mode):
+            _close_quietly(current)
+            return None, None, f"{rel}: symlink not allowed ({part})"
+        if not stat.S_ISDIR(pre.st_mode):
+            _close_quietly(current)
+            return None, None, f"{rel}: not a directory"
+        try:
+            next_fd = os.open(part, DIR_OPEN_FLAGS, dir_fd=current)
+        except FileNotFoundError:
+            _close_quietly(current)
+            if optional:
+                return None, None, None
+            return None, None, missing_message
+        except OSError as exc:
+            _close_quietly(current)
+            if exc.errno == errno.ELOOP:
+                return None, None, f"{rel}: symlink not allowed ({part})"
+            if exc.errno == errno.ENOTDIR:
+                return None, None, f"{rel}: not a directory"
+            if exc.errno == errno.ENOENT:
+                if optional:
+                    return None, None, None
+                return None, None, missing_message
+            return None, None, f"{rel}: could not inspect ({exc.__class__.__name__})"
+        try:
+            opened = os.fstat(next_fd)
+        except OSError as exc:
+            _close_quietly(next_fd)
+            _close_quietly(current)
+            return None, None, f"{rel}: could not inspect ({exc.__class__.__name__})"
+        if not stat.S_ISDIR(opened.st_mode):
+            _close_quietly(next_fd)
+            _close_quietly(current)
+            return None, None, f"{rel}: not a directory"
+        _close_quietly(current)
+        current = next_fd
+        last_st = opened
+    return current, last_st, None
+
+
+def _open_checked_file(
+    rel: str, *, optional: bool, missing_message: str | None = None
+) -> tuple[int | None, os.stat_result | None, str | None]:
+    parts = checked_parts(rel)
+    if parts is None:
+        return None, None, f"{rel}: invalid path"
+    missing = missing_message or f"{rel}: file missing"
+    parent_fd, _parent_st, error = _open_dir_parts(
+        rel,
+        parts[:-1],
+        optional=optional,
+        missing_message=missing,
+    )
+    if error:
+        return None, None, error
+    if parent_fd is None:
+        return None, None, None
+    name = parts[-1]
+    try:
+        try:
+            pre = os.stat(name, dir_fd=parent_fd, follow_symlinks=False)
+        except FileNotFoundError:
+            if optional:
+                return None, None, None
+            return None, None, missing
+        except OSError as exc:
+            return None, None, f"{rel}: could not inspect ({exc.__class__.__name__})"
+        if stat.S_ISLNK(pre.st_mode):
+            return None, None, f"{rel}: symlink not allowed ({name})"
+        if not stat.S_ISREG(pre.st_mode):
+            return None, None, f"{rel}: not a regular file"
+        if pre.st_size > MAX_METADATA_BYTES:
+            return None, None, (
+                f"{rel}: exceeds metadata size limit of {MAX_METADATA_BYTES} bytes"
+            )
+        try:
+            fd = os.open(name, FILE_OPEN_FLAGS, dir_fd=parent_fd)
+        except FileNotFoundError:
+            if optional:
+                return None, None, None
+            return None, None, missing
+        except OSError as exc:
+            if exc.errno == errno.ELOOP:
+                return None, None, f"{rel}: symlink not allowed ({name})"
+            if exc.errno == errno.ENOENT:
+                if optional:
+                    return None, None, None
+                return None, None, missing
+            if exc.errno == errno.ENOTDIR:
+                return None, None, f"{rel}: not a regular file"
+            return None, None, f"{rel}: could not read ({exc.__class__.__name__})"
+        try:
+            opened = os.fstat(fd)
+        except OSError as exc:
+            _close_quietly(fd)
+            return None, None, f"{rel}: could not read ({exc.__class__.__name__})"
+        if not stat.S_ISREG(opened.st_mode):
+            _close_quietly(fd)
+            return None, None, f"{rel}: not a regular file"
+        if opened.st_size > MAX_METADATA_BYTES:
+            _close_quietly(fd)
+            return None, None, (
+                f"{rel}: exceeds metadata size limit of {MAX_METADATA_BYTES} bytes"
+            )
+        if (
+            opened.st_dev != pre.st_dev
+            or opened.st_ino != pre.st_ino
+            or opened.st_nlink < 1
+        ):
+            _close_quietly(fd)
+            return None, None, f"{rel}: path changed during inspection"
+        return fd, opened, None
+    finally:
+        _close_quietly(parent_fd)
+
+
 def stat_checked_file(
     rel: str, *, optional: bool
 ) -> tuple[os.stat_result | None, str | None]:
-    """lstat every path component; accept only a bounded regular file, no symlinks."""
-    parts = checked_parts(rel)
-    if parts is None:
-        return None, f"{rel}: invalid path"
-    cur = REPO_ROOT
-    for index, part in enumerate(parts):
-        cur = cur / part
-        try:
-            st = os.lstat(cur)
-        except FileNotFoundError:
-            if optional:
-                return None, None
-            return None, f"{rel}: file missing"
-        except OSError as exc:
-            return None, f"{rel}: could not inspect ({exc.__class__.__name__})"
-        if stat.S_ISLNK(st.st_mode):
-            return None, f"{rel}: symlink not allowed ({part})"
-        if index < len(parts) - 1:
-            if not stat.S_ISDIR(st.st_mode):
-                return None, f"{rel}: path component is not a directory ({part})"
-        else:
-            if not stat.S_ISREG(st.st_mode):
-                return None, f"{rel}: not a regular file"
-            if st.st_size > MAX_METADATA_BYTES:
-                return (
-                    None,
-                    f"{rel}: exceeds metadata size limit of {MAX_METADATA_BYTES} bytes",
-                )
-            return st, None
-    return None, f"{rel}: invalid path"
+    """Open a checked regular file via dir-fd traversal and return its fstat."""
+    fd, st, error = _open_checked_file(rel, optional=optional)
+    if error:
+        return None, error
+    if fd is None:
+        return None, None
+    _close_quietly(fd)
+    return st, None
 
 
 def stat_checked_dir(rel: str) -> tuple[os.stat_result | None, str | None]:
-    """lstat every path component; accept only a real (non-symlink) directory."""
+    """Open a checked real directory via dir-fd traversal and return its fstat."""
     parts = checked_parts(rel)
     if parts is None:
         return None, f"{rel}: invalid path"
-    cur = REPO_ROOT
-    for part in parts:
-        cur = cur / part
-        try:
-            st = os.lstat(cur)
-        except FileNotFoundError:
-            return None, f"{rel}: directory missing"
-        except OSError as exc:
-            return None, f"{rel}: could not inspect ({exc.__class__.__name__})"
-        if stat.S_ISLNK(st.st_mode):
-            return None, f"{rel}: symlink not allowed ({part})"
-        if not stat.S_ISDIR(st.st_mode):
-            return None, f"{rel}: not a directory"
-        last = st
-    return last, None
+    fd, st, error = _open_dir_parts(
+        rel,
+        parts,
+        optional=False,
+        missing_message=f"{rel}: directory missing",
+    )
+    if error:
+        return None, error
+    if fd is None:
+        return None, f"{rel}: directory missing"
+    _close_quietly(fd)
+    return st, None
 
 
 def read_text(
     rel: str, *, optional: bool = False
 ) -> tuple[str | None, str | None]:
-    st, error = stat_checked_file(rel, optional=optional)
+    fd, _st, error = _open_checked_file(rel, optional=optional)
     if error:
         return None, error
-    if st is None:
+    if fd is None:
         return None, None
-    path = REPO_ROOT / rel
-    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_CLOEXEC", 0)
-    fd = -1
     try:
-        fd = os.open(path, flags)
-        opened = os.fstat(fd)
-        if not stat.S_ISREG(opened.st_mode):
-            return None, f"{rel}: not a regular file"
-        if opened.st_size > MAX_METADATA_BYTES:
-            return None, (
-                f"{rel}: exceeds metadata size limit of {MAX_METADATA_BYTES} bytes"
-            )
         with os.fdopen(fd, "rb") as handle:
             fd = -1
             data = handle.read(MAX_METADATA_BYTES + 1)
@@ -208,10 +350,7 @@ def read_text(
         return None, f"{rel}: could not read ({exc.__class__.__name__})"
     finally:
         if fd != -1:
-            try:
-                os.close(fd)
-            except OSError:
-                pass
+            _close_quietly(fd)
     if len(data) > MAX_METADATA_BYTES:
         return None, f"{rel}: exceeds metadata size limit of {MAX_METADATA_BYTES} bytes"
     try:
