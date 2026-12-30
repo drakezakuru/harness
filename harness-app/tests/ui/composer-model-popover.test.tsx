@@ -117,7 +117,7 @@ function modelChip() {
 }
 
 async function waitForFolder(name: string) {
-  await screen.findByRole("button", { name, exact: true });
+  await screen.findByRole("button", { name });
 }
 
 beforeEach(() => { localStorage.clear(); sessionStorage.clear(); });
