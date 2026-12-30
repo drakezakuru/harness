@@ -96,18 +96,40 @@ def _write_interpreter_shim(bin_dir: Path) -> Path:
     return shim
 
 
-def _console_body() -> bytes:
-    # Actual pip/distlib console-script body generated for both entrypoints.
-    return (
-        "# -*- coding: utf-8 -*-\n"
-        "import re\n"
-        "import sys\n"
-        "from sqwidix.cli import main\n"
-        "\n"
-        "if __name__ == '__main__':\n"
-        "    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n"
-        "    sys.exit(main())\n"
-    ).encode("utf-8")
+def _console_body(generation: str = "legacy") -> bytes:
+    if generation == "legacy":
+        # Older pip/distlib SCRIPT_TEMPLATE generation (unindented import).
+        return (
+            "# -*- coding: utf-8 -*-\n"
+            "import re\n"
+            "import sys\n"
+            "from sqwidix.cli import main\n"
+            "\n"
+            "if __name__ == '__main__':\n"
+            "    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n"
+            "    sys.exit(main())\n"
+        ).encode("utf-8")
+    if generation == "pip26":
+        # Source-documented shape of the real current pip 26.3.1 / distlib 0.4.4
+        # template at host pip/_vendor/distlib/scripts.py:44-50:
+        #   SCRIPT_TEMPLATE = r'''# -*- coding: utf-8 -*-
+        #   import re
+        #   import sys
+        #   if __name__ == '__main__':
+        #       from %(module)s import %(import_name)s
+        #       sys.argv[0] = re.sub(r'(-script\.pyw|\.exe)?$', '', sys.argv[0])
+        #       sys.exit(%(func)s())
+        #   '''
+        return (
+            "# -*- coding: utf-8 -*-\n"
+            "import re\n"
+            "import sys\n"
+            "if __name__ == '__main__':\n"
+            "    from sqwidix.cli import main\n"
+            "    sys.argv[0] = re.sub(r'(-script\\.pyw|\\.exe)?$', '', sys.argv[0])\n"
+            "    sys.exit(main())\n"
+        ).encode("utf-8")
+    raise ValueError(f"unknown console body generation: {generation}")
 
 
 def _pip_script(interpreter: Path, body: bytes) -> bytes:
@@ -158,6 +180,7 @@ def _write_engine(
     build_interpreter: Path | None = None,
     alias_modes: tuple[int, int] = (0o755, 0o750),
     with_pip: bool = True,
+    body: bytes | None = None,
 ) -> dict[str, Path]:
     bin_dir = root / "python" / "bin"
     bin_dir.mkdir(parents=True, exist_ok=True)
@@ -167,10 +190,11 @@ def _write_engine(
     _write_fake_sqwidix_package(site_packages)
     (root / "PYTHON-BUILD.txt").write_text("fake build metadata\n", encoding="utf-8")
     build_interpreter = build_interpreter or bin_dir / "python3"
+    alias_body = _console_body() if body is None else body
     aliases: dict[str, Path] = {}
     for name, mode in zip(ALIAS_NAMES, alias_modes, strict=True):
         path = bin_dir / name
-        path.write_bytes(_pip_script(build_interpreter, _console_body()))
+        path.write_bytes(_pip_script(build_interpreter, alias_body))
         path.chmod(mode)
         aliases[name] = path
     if with_pip:
@@ -273,7 +297,7 @@ def test_portable_aliases_preserve_body_mode_and_survive_relocation(freeze_engin
     shutil.move(str(build), str(final))
     caller = tmp_path / "caller cwd with spaces"
     caller.mkdir()
-    args = ["--help", "two words", "$*", "quote's value", "--exit=7"]
+    args = ["--help", "two words", "$*", "quote's value", "", "--exit=7"]
     env = _private_env(tmp_path)
 
     for name in ALIAS_NAMES:
@@ -302,6 +326,99 @@ def test_portable_aliases_preserve_body_mode_and_survive_relocation(freeze_engin
         assert result.returncode == 0, result.stderr
         assert _stdout_values(result.stdout, "argv0_stem") == [name]
         assert _stdout_values(result.stdout, "cwd") == [str(second_cwd)]
+
+
+@pytest.mark.parametrize("generation", ["legacy", "pip26"])
+def test_accepts_and_relocates_both_pip_console_body_generations(
+    freeze_engine, tmp_path, generation
+):
+    body = _console_body(generation)
+    build = tmp_path / f"build {generation} with spaces" / "engine build dir"
+    _write_engine(build, body=body)
+    build_interpreter = build / "python" / "bin" / "python3"
+    modes = {"sqwidix": 0o755, "harness": 0o750}
+
+    for name in ALIAS_NAMES:
+        before = (build / "python" / "bin" / name).read_bytes()
+        assert before.endswith(body)
+        if generation == "legacy":
+            assert b"\nfrom sqwidix.cli import main\n" in before
+        else:
+            assert b"\nif __name__ == '__main__':\n" in before
+            assert b"\n    from sqwidix.cli import main\n" in before
+
+    freeze_engine.normalize_console_scripts(build)
+
+    for name in ALIAS_NAMES:
+        path = build / "python" / "bin" / name
+        after = path.read_bytes()
+        assert after.startswith(b"#!/bin/sh\n")
+        assert after.endswith(body)
+        assert str(build_interpreter) not in after.decode("utf-8")
+        assert str(build) not in after.decode("utf-8")
+        assert stat.S_IMODE(path.lstat().st_mode) == modes[name]
+        assert path.is_file() and not path.is_symlink()
+
+    final = tmp_path / f"final {generation} with spaces" / "Sqwidix Engine"
+    final.parent.mkdir(parents=True)
+    shutil.move(str(build), str(final))
+    caller = tmp_path / f"caller {generation} with spaces"
+    caller.mkdir()
+    args = ["--help", "two words", "$*", "quote's value", "", "--exit=5"]
+    env = _private_env(tmp_path)
+    for name in ALIAS_NAMES:
+        alias = final / "python" / "bin" / name
+        result = _run([str(alias), *args], cwd=caller, env=env)
+        assert result.returncode == 5, result.stderr
+        assert _stdout_values(result.stdout, "entry") == [name]
+        assert _stdout_values(result.stdout, "marker") == [f"pip-console-body:{name}"]
+        assert _stdout_values(result.stdout, "argv0") == [str(alias)]
+        assert _stdout_values(result.stdout, "argv0_stem") == [name]
+        assert _stdout_values(result.stdout, "cwd") == [str(caller)]
+        assert _stdout_values(result.stdout, "arg") == args
+        if name == "harness":
+            assert "harness-warning=harness alias path is preserved" in result.stderr
+        else:
+            assert result.stderr == ""
+
+
+@pytest.mark.parametrize("generation", ["legacy", "pip26"])
+def test_aliases_run_relative_and_via_path_with_spaces_and_empty_arg(
+    freeze_engine, tmp_path, generation
+):
+    build = tmp_path / f"build {generation} path" / "engine"
+    _write_engine(build, body=_console_body(generation))
+    freeze_engine.normalize_console_scripts(build)
+    final = tmp_path / f"final {generation} path with spaces" / "Sqwidix Engine"
+    final.parent.mkdir(parents=True)
+    shutil.move(str(build), str(final))
+    caller = tmp_path / f"caller {generation} path"
+    caller.mkdir()
+    args = ["--help", "two words", "$*", "quote's value", "", "--exit=6"]
+    env = _private_env(tmp_path)
+
+    for name in ALIAS_NAMES:
+        relative_alias = f"./python/bin/{name}"
+        result = _run([relative_alias, *args], cwd=final, env=env)
+        assert result.returncode == 6, result.stderr
+        assert _stdout_values(result.stdout, "argv0") == [relative_alias]
+        assert _stdout_values(result.stdout, "argv0_stem") == [name]
+        assert _stdout_values(result.stdout, "cwd") == [str(final)]
+        assert _stdout_values(result.stdout, "arg") == args
+
+    path_env = _private_env(
+        tmp_path, PATH=f"{final / 'python' / 'bin'}:/usr/bin:/bin"
+    )
+    for name in ALIAS_NAMES:
+        alias = final / "python" / "bin" / name
+        result = _run([name, *args], cwd=caller, env=path_env)
+        assert result.returncode == 6, result.stderr
+        assert _stdout_values(result.stdout, "argv0") == [str(alias)]
+        assert _stdout_values(result.stdout, "argv0_stem") == [name]
+        assert _stdout_values(result.stdout, "cwd") == [str(caller)]
+        assert _stdout_values(result.stdout, "arg") == args
+
+
 @pytest.mark.parametrize("space_build", [False, True])
 def test_normalizes_plain_and_space_pip_shebangs(freeze_engine, tmp_path, space_build):
     root = tmp_path / ("build with spaces" if space_build else "buildplain")
@@ -492,6 +609,18 @@ def test_rejects_directory_wider_than_bin(freeze_engine, tmp_path, target_kind):
     _assert_rejected_without_mutation(freeze_engine, target, tmp_path)
 
 
+def test_wider_invalid_target_rejected_before_touching_engine(freeze_engine, tmp_path):
+    build_parent = tmp_path / "build parent"
+    build = build_parent / "engine"
+    _write_engine(build)
+    freeze_engine.normalize_console_scripts(build)
+    before = _snapshot_tree(tmp_path)
+    with pytest.raises(ValueError) as excinfo:
+        freeze_engine.normalize_console_scripts(build_parent)
+    assert "directory" in str(excinfo.value).lower()
+    assert _snapshot_tree(tmp_path) == before
+
+
 def test_rejects_relative_engine_path(freeze_engine, tmp_path, monkeypatch):
     build = tmp_path / "engine relative"
     _write_engine(build)
@@ -499,7 +628,7 @@ def test_rejects_relative_engine_path(freeze_engine, tmp_path, monkeypatch):
     _assert_rejected_without_mutation(freeze_engine, Path("engine relative"), tmp_path)
 
 
-@pytest.mark.parametrize("bad_body", ["missing-entry", "missing-exit", "build-path", "nul"])
+@pytest.mark.parametrize("bad_body", ["missing-entry", "missing-exit", "build-path", "engine-path", "nul"])
 def test_rejects_unexpected_alias_body_without_partial_rewrite(
     freeze_engine, tmp_path, bad_body
 ):
@@ -513,10 +642,107 @@ def test_rejects_unexpected_alias_body_without_partial_rewrite(
         body = body.replace(b"sys.exit(main())", b"raise SystemExit(main())")
     elif bad_body == "build-path":
         body = body + f"# {build / 'python' / 'bin' / 'python3'}\n".encode("utf-8")
+    elif bad_body == "engine-path":
+        body = body + f"# built in {build}\n".encode("utf-8")
     else:
         body = body + b"\x00"
     alias.write_bytes(_pip_script(build / "python" / "bin" / "python3", body))
     _assert_rejected_without_mutation(freeze_engine, build, tmp_path)
+
+
+@pytest.mark.parametrize("generation", ["legacy", "pip26"])
+@pytest.mark.parametrize("spoof", ["bad-import", "bad-exit", "bad-import-alias"])
+def test_rejects_bad_import_module_and_spoof_for_both_generations(
+    freeze_engine, tmp_path, generation, spoof
+):
+    build = tmp_path / f"engine {generation} {spoof}"
+    body = _console_body(generation)
+    if spoof == "bad-import":
+        body = body.replace(b"from sqwidix.cli import main", b"from other.cli import main")
+    elif spoof == "bad-exit":
+        body = body.replace(b"sys.exit(main())", b"sys.exit(0)")
+    else:
+        body = body.replace(
+            b"from sqwidix.cli import main", b"from sqwidix.cli import main as spoof"
+        )
+    _write_engine(build, body=body)
+    _assert_rejected_without_mutation(freeze_engine, build, tmp_path)
+
+
+@pytest.mark.parametrize("generation", ["legacy", "pip26"])
+@pytest.mark.parametrize("path_kind", ["engine-comment", "interpreter-comment"])
+def test_rejects_engine_and_interpreter_build_paths_in_body(
+    freeze_engine, tmp_path, generation, path_kind
+):
+    build = tmp_path / f"engine {generation} {path_kind}"
+    body = _console_body(generation)
+    if path_kind == "engine-comment":
+        body += f"# built in {build}\n".encode("utf-8")
+    else:
+        body += f"# {build / 'python' / 'bin' / 'python3'}\n".encode("utf-8")
+    _write_engine(build, body=body)
+    _assert_rejected_without_mutation(freeze_engine, build, tmp_path)
+
+
+@pytest.mark.parametrize("name", ALIAS_NAMES)
+def test_rejects_non_utf8_alias_without_partial_rewrite(freeze_engine, tmp_path, name):
+    build = tmp_path / "engine bad utf8"
+    _write_engine(build)
+    alias = build / "python" / "bin" / name
+    alias.write_bytes(
+        f"#!{build / 'python' / 'bin' / 'python3'}\n".encode("utf-8") + b"\xff\xfe\n"
+    )
+    _assert_rejected_without_mutation(freeze_engine, build, tmp_path)
+
+
+def test_valid_engine_root_with_unrelated_extras_is_accepted_and_preserved(
+    freeze_engine, tmp_path
+):
+    build = tmp_path / "wide valid engine with spaces"
+    _write_engine(build)
+    (build / "downloads").mkdir()
+    (build / "downloads" / "python.tar.gz").write_bytes(b"fake archive")
+    (build / "unpacked").mkdir()
+    (build / "wheels").mkdir()
+    (build / "foreign.txt").write_text("foreign\n", encoding="utf-8")
+    launcher = build / "sqwidix"
+    launcher.write_text(freeze_engine.LAUNCHER, encoding="utf-8")
+    launcher.chmod(0o755)
+    alias_modes = {"sqwidix": 0o755, "harness": 0o750}
+    extra_before = {
+        rel: (kind, mode, content)
+        for rel, (kind, mode, content) in _snapshot_tree(build).items()
+        if rel not in ("python/bin/sqwidix", "python/bin/harness")
+    }
+
+    freeze_engine.normalize_console_scripts(build)
+
+    extra_after = {
+        rel: (kind, mode, content)
+        for rel, (kind, mode, content) in _snapshot_tree(build).items()
+        if rel not in ("python/bin/sqwidix", "python/bin/harness")
+    }
+    assert extra_after == extra_before
+    for name, mode in alias_modes.items():
+        path = build / "python" / "bin" / name
+        data = path.read_bytes()
+        assert data.startswith(b"#!/bin/sh\n")
+        assert data.endswith(_console_body())
+        assert str(build) not in data.decode("utf-8")
+        assert stat.S_IMODE(path.lstat().st_mode) == mode
+
+    caller = tmp_path / "extras caller"
+    caller.mkdir()
+    for name in ALIAS_NAMES:
+        result = _run(
+            [str(build / "python" / "bin" / name), "--help"],
+            cwd=caller,
+            env=_private_env(tmp_path),
+        )
+        assert result.returncode == 0, result.stderr
+        assert _stdout_values(result.stdout, "argv0_stem") == [name]
+
+
 def _make_fake_archive(path: Path) -> Path:
     src = path.parent / "archive-source"
     bin_dir = src / "python" / "bin"
