@@ -705,8 +705,9 @@ class SidecarServer:
                     out=self._log_err,
                 )
             )
+            btw_timeout = None if effective_cfg.model.timeout is None else min(12, effective_cfg.model.timeout)
             self._btw_model = (base_deps.model if self.deps_factory is not None else
-                               HttpModel(replace(effective_cfg.model, timeout=min(12, effective_cfg.model.timeout)), wait_window_s=0.0))
+                               HttpModel(replace(effective_cfg.model, timeout=btw_timeout), wait_window_s=0.0))
             proxied_model = self._model_for_cycle(
                 base_deps.model, effective_cfg.model,
                 effective_cfg.fallback_model if self.deps_factory is None else None,
