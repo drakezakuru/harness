@@ -203,6 +203,14 @@ export interface CycleUserDecision {
   step: number;
 }
 
+/** Non-owner fail-closed permission outcome (timeout/disconnect/stop); never attributed to the owner. */
+export interface CyclePermissionOutcome {
+  kind: "permission_timed_out" | "permission_cancelled";
+  step: number;
+  /** Wire `by` that caused the non-owner outcome; future non-owner values are tolerated verbatim. */
+  by: string;
+}
+
 export interface CycleRunSnapshot {
   checkpointStep?: number;
   idle?: "active" | "warning" | "stalled";
@@ -256,6 +264,8 @@ export interface CycleRunSnapshot {
   limitations?: string[];
   modelWait?: ModelWaitState | null;
   lastUserDecision?: CycleUserDecision | null;
+  /** Last non-owner permission outcome, cleared like the owner rejection notice when the agent moves on. */
+  lastPermissionOutcome?: CyclePermissionOutcome | null;
   modelsUsed: string[];
   /** Task list behind the «Задачи N/M» pill when the engine reports one (fake-core); else derived from subagents. */
   tasks?: CycleTaskItem[];

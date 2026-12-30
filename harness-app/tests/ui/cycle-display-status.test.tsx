@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it } from "vitest";
 import { LanguageProvider } from "../../src/renderer/i18n";
 import { CycleProvider } from "../../src/renderer/cycle/store";
 import StatusCard from "../../src/renderer/cycle/components/StatusCard";
-import { deriveDisplayStatus, displayStatusLabel } from "../../src/renderer/cycle/display-status";
+import { deriveDisplayStatus, displayStatusDetail, displayStatusLabel } from "../../src/renderer/cycle/display-status";
 import { newRealRun, projectCycleEvent } from "../../src/renderer/cycle/reducer";
 import type { CycleRunSnapshot } from "../../src/renderer/cycle/types";
 
@@ -76,6 +76,7 @@ describe("S134-16 extended cycle status map", () => {
     snap = event(snap, 2, "permission.resolved", { step: 2, permission_id: "p-1", decision: "deny", by: "owner" });
     expect(snap.state).toBe("running");
     expect(snap.lastUserDecision).toEqual({ kind: "permission_denied", step: 2 });
+    expect(snap.lastPermissionOutcome ?? null).toBeNull();
     expect(deriveDisplayStatus(snap)).toBe("user_rejected");
 
     snap = event(snap, 3, "permission.request", {
@@ -84,7 +85,63 @@ describe("S134-16 extended cycle status map", () => {
     expect(deriveDisplayStatus(snap)).toBe("awaiting_user_confirmation");
     snap = event(snap, 4, "permission.resolved", { step: 2, permission_id: "p-2", decision: "allow_once", by: "owner" });
     expect(snap.lastUserDecision).toBeNull();
+    expect(snap.lastPermissionOutcome ?? null).toBeNull();
     expect(deriveDisplayStatus(snap)).toBe("running");
+  });
+
+  it.each(["timeout", "disconnect", "stop", "policy"] as const)(
+    "keeps non-owner %s resolution out of owner permission_denied until the next step",
+    (by) => {
+      let snap = newRealRun(`c-non-owner-${by}`, "f-1", "repo");
+      snap = event(snap, 1, "permission.request", {
+        step: 2, permission_id: "p-1", action: "write", reason: "edit file", risk: "high", files: ["src/app.ts"],
+      });
+      snap = event(snap, 2, "permission.resolved", { step: 2, permission_id: "p-1", decision: "deny", by });
+      expect(snap.state).toBe("running");
+      expect(snap.lastUserDecision).toBeNull();
+      const expectedStatus = by === "timeout" ? "permission_timed_out" : "permission_cancelled";
+      expect(snap.lastPermissionOutcome).toEqual({ kind: expectedStatus, step: 2, by });
+      expect(deriveDisplayStatus(snap)).toBe(expectedStatus);
+      expect(displayStatusLabel(expectedStatus, "en")).toBe(
+        by === "timeout" ? "Permission request timed out" : "Permission request cancelled",
+      );
+      expect(displayStatusLabel(expectedStatus, "ru")).toBe(
+        by === "timeout" ? "Запрос разрешения истёк" : "Запрос разрешения отменён",
+      );
+      expect(displayStatusDetail(expectedStatus, "en")).not.toContain("You rejected");
+      expect(displayStatusDetail(expectedStatus, "en")).toContain(
+        by === "timeout" ? "expired and was denied automatically" : "cancelled without an owner decision",
+      );
+
+      snap = event(snap, 3, "step", { step: 3, action: "read", phase: "started" });
+      expect(snap.lastPermissionOutcome).toBeNull();
+      expect(deriveDisplayStatus(snap)).toBe("running");
+    },
+  );
+
+  it("keeps absent-by owner denial compatible and clears a non-owner outcome before owner deny", () => {
+    let legacy = newRealRun("c-legacy-deny", "f-1", "repo");
+    legacy = event(legacy, 1, "permission.request", {
+      step: 2, permission_id: "p-1", action: "write", reason: "edit file", risk: "medium", files: [],
+    });
+    legacy = event(legacy, 2, "permission.resolved", { step: 2, permission_id: "p-1", decision: "deny" });
+    expect(legacy.lastUserDecision).toEqual({ kind: "permission_denied", step: 2 });
+    expect(legacy.lastPermissionOutcome ?? null).toBeNull();
+    expect(deriveDisplayStatus(legacy)).toBe("user_rejected");
+
+    let snap = newRealRun("c-owner-after-timeout", "f-1", "repo");
+    snap = event(snap, 1, "permission.request", {
+      step: 2, permission_id: "p-1", action: "write", reason: "first", risk: "high", files: [],
+    });
+    snap = event(snap, 2, "permission.resolved", { step: 2, permission_id: "p-1", decision: "deny", by: "timeout" });
+    expect(deriveDisplayStatus(snap)).toBe("permission_timed_out");
+    snap = event(snap, 3, "permission.request", {
+      step: 2, permission_id: "p-2", action: "write", reason: "second", risk: "high", files: [],
+    });
+    snap = event(snap, 4, "permission.resolved", { step: 2, permission_id: "p-2", decision: "deny", by: "owner" });
+    expect(snap.lastUserDecision).toEqual({ kind: "permission_denied", step: 2 });
+    expect(snap.lastPermissionOutcome).toBeNull();
+    expect(deriveDisplayStatus(snap)).toBe("user_rejected");
   });
 
   it("treats a revised plan as user_rejected and leaves terminal truth untouched", () => {
@@ -125,4 +182,27 @@ describe("S134-16 extended cycle status map", () => {
     expect((await screen.findByTestId("user-rejected-banner")).textContent).toContain("You rejected the agent's request");
     expect(screen.getByText("Rejected by you").getAttribute("data-status")).toBe("user_rejected");
   });
+
+  it.each([
+    ["timeout", "permission_timed_out", "Permission request timed out", "permission-timeout-banner", "expired and was denied automatically"],
+    ["disconnect", "permission_cancelled", "Permission request cancelled", "permission-cancelled-banner", "cancelled without an owner decision"],
+    ["stop", "permission_cancelled", "Permission request cancelled", "permission-cancelled-banner", "cancelled without an owner decision"],
+    ["policy", "permission_cancelled", "Permission request cancelled", "permission-cancelled-banner", "cancelled without an owner decision"],
+  ] as const)(
+    "renders non-owner %s permission resolution truthfully without Rejected by you",
+    async (by, expectedStatus, expectedLabel, bannerTestId, expectedDetail) => {
+      let snap = newRealRun(`c-render-${by}`, "f-1", "repo");
+      snap = event(snap, 1, "permission.request", {
+        step: 2, permission_id: "p-1", action: "write", reason: "edit file", risk: "medium", files: [],
+      });
+      snap = event(snap, 2, "permission.resolved", { step: 2, permission_id: "p-1", decision: "deny", by });
+      renderStatus(snap);
+      const badge = await screen.findByText(expectedLabel);
+      expect(badge.getAttribute("data-state")).toBe("running");
+      expect(badge.getAttribute("data-status")).toBe(expectedStatus);
+      expect((await screen.findByTestId(bannerTestId)).textContent).toContain(expectedDetail);
+      expect(screen.queryByText("Rejected by you")).toBeNull();
+      expect(screen.queryByTestId("user-rejected-banner")).toBeNull();
+    },
+  );
 });

@@ -30,7 +30,7 @@ const pauseGoal = "Ask the owner to confirm the fixture wording before continuin
 
 type Profile = { baseUrl: string; model: string; keyFile?: string; paste?: string };
 type Frame = Record<string, unknown>;
-type Reply = { action: string; params: Frame; expects?: string };
+type Reply = { action: string; params: Frame; expects?: string; beforeSend?: () => Promise<void> };
 type NativeSession = { app: ElectronApplication; page: Page; userData: string; events: () => Promise<Frame[]> };
 
 declare global {
@@ -48,10 +48,10 @@ const planWrite = (summary: string, files: string[], expects?: string): Reply =>
   ...(expects ? { expects } : {}),
 });
 
-async function localModel() {
+async function localModel(initialReplies?: Reply[]) {
   const fakeKey = `fixture-model-${randomUUID()}`;
   const model = "native-fixture-model";
-  const replies: Reply[] = [
+  const replies: Reply[] = initialReplies ?? [
     planWrite("Fixture initial plan", [file], "PLAN MODE"),
     planWrite("Fixture revised plan", [file], revision),
     { ...question("Which fixture wording should be used?"), expects: "Owner-approved plan" },
@@ -113,6 +113,7 @@ async function localModel() {
       send(res, 400, {});
       return;
     }
+    if (next.beforeSend) await next.beforeSend();
     calls.push(next.action);
     send(res, 200, {
       choices: [{ message: { content: JSON.stringify({ action: next.action, params: next.params }) } }],
@@ -292,6 +293,18 @@ async function observed(session: NativeSession, name: string, match: (e: Frame) 
     throw new Error(`Expected ${name} from native preload; saw ${JSON.stringify(seen)}`, { cause: err });
   }
   return found!;
+}
+
+async function hostPendingPermission(session: NativeSession, cycle: string) {
+  return session.page.evaluate(async (cycleId) => {
+    const bridge = (window as Window & { harnessDesktop?: HarnessDesktopApi }).harnessDesktop;
+    if (!bridge) throw new Error("Missing harnessDesktop bridge");
+    const reply = await bridge.rpc({ type: "invoke", op: "cycle.status", params: { cycle: cycleId } });
+    if (!reply.ok) throw new Error(`cycle.status failed: ${reply.error.code}`);
+    const data = reply.data as { frames?: Array<Record<string, unknown>> } | undefined;
+    const row = data?.frames?.[0];
+    return row && !Array.isArray(row["cycles"]) ? row["pending_permission"] ?? null : null;
+  }, cycle);
 }
 
 async function verifyFallbackAndChildren(native: NativeSession, mock: Awaited<ReturnType<typeof localModel>>, previousCycle: unknown) {
@@ -630,6 +643,84 @@ test("Electron and the real sidecar: provider errors, confirmed quota and cancel
     await native429?.app.close().catch(() => {});
     await mock429.close();
     await rm(root, { recursive: true, force: true });
+  }
+});
+
+test("Electron and the real sidecar: host permission timeout never becomes an owner rejection or answer", async () => {
+  test.setTimeout(60_000);
+  const root = await mkdtemp(join(await realpath(tmpdir()), "sqwidix-native-permission-timeout-"));
+  const workspace = join(root, "native-permission-timeout-fixture");
+  let mock: Awaited<ReturnType<typeof localModel>> | undefined;
+  let native: NativeSession | undefined;
+  try {
+    await mkdir(workspace);
+    const target = join(workspace, file);
+    await writeFile(target, initial);
+    let releaseWrite!: () => void;
+    const writeGate = new Promise<void>(resolve => { releaseWrite = resolve; });
+    let writeRequested!: () => void;
+    const writeReached = new Promise<void>(resolve => { writeRequested = resolve; });
+    mock = await localModel([
+      {
+        action: "write",
+        params: { path: file, content: firstWrite },
+        beforeSend: async () => { writeRequested(); await writeGate; },
+      },
+      finish("Fixture stopped after permission timeout"),
+    ]);
+    native = await launch(root, workspace, mock.profile);
+    const session = native;
+    const page = session.page;
+    await configure(page, workspace, mock.profile);
+    await start(page, `Change only ${file} to contain exactly one line: approved fixture wording.`, false, "ask");
+    await writeReached;
+    // Advance only the Electron main clock to 2 s before the sidecar's existing 120 s expires_at
+    // deadline; the sidecar clock stays real and the existing broker timer expires without a sleep.
+    await session.app.evaluate(() => {
+      const g = globalThis as { __sqwidixPermissionDateNow?: () => number };
+      const realNow = Date.now;
+      g.__sqwidixPermissionDateNow = realNow;
+      Date.now = () => realNow() + 118_000;
+    });
+    releaseWrite();
+    const request = await observed(session, "permission.request", e => typeof e.cycle === "string" && typeof e.permission_id === "string");
+    const cycle = String(request.cycle);
+    const permissionId = String(request.permission_id);
+    expect(typeof request.expires_at).toBe("string");
+    expect(Date.parse(String(request.expires_at))).toBeGreaterThan(Date.now());
+    await expect.poll(() => hostPendingPermission(session, cycle), { timeout: 8_000 }).not.toBeNull();
+    await expect.poll(() => hostPendingPermission(session, cycle), { timeout: 10_000 }).toBeNull();
+    await session.app.evaluate(() => {
+      const g = globalThis as { __sqwidixPermissionDateNow?: () => number };
+      if (g.__sqwidixPermissionDateNow) {
+        Date.now = g.__sqwidixPermissionDateNow;
+        delete g.__sqwidixPermissionDateNow;
+      }
+    });
+    await openCycleDetails(page);
+    await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-status", "awaiting_user_confirmation");
+    await expect(permission(page)).toBeVisible();
+    await expect(page.getByTestId("user-rejected-banner")).toHaveCount(0);
+    await expect(page.getByText("Rejected by you")).toHaveCount(0);
+    await status(page).getByRole("button", { name: "Stop", exact: true }).click();
+    const stopped = await observed(session, "stopped", e => e.cycle === cycle);
+    expect(stopped.partial).toBe(true);
+    const resolved = (await session.events()).filter(e => e.event === "permission.resolved" && e.permission_id === permissionId);
+    expect(resolved).toHaveLength(1);
+    expect(resolved[0]?.decision).toBe("deny");
+    expect(resolved[0]?.by).toBe("stop");
+    expect(resolved.some(e => e.by === "owner")).toBe(false);
+    await expect(status(page).locator(".badge[data-state]")).toHaveAttribute("data-status", "stopped");
+    await expect(page.getByTestId("user-rejected-banner")).toHaveCount(0);
+    await expect(page.getByText("Rejected by you")).toHaveCount(0);
+    expect(await readFile(target, "utf8")).toBe(initial);
+    expect(mock.problems).toEqual([]);
+  } finally {
+    try { await native?.app.close(); }
+    finally {
+      try { await mock?.close(); }
+      finally { await rm(root, { recursive: true, force: true }); }
+    }
   }
 });
 
