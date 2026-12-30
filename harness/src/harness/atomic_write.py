@@ -201,7 +201,10 @@ def safe_read_optional_metadata_bytes(
 
 
 def safe_append_private_line(directory: Path | str, name: str, line: str, *, mode: int = 0o600) -> None:
-    """Append one UTF-8 line via dir_fd + O_APPEND + O_NOFOLLOW; preserve 0600 and fsync."""
+    """Append one UTF-8 line via dir_fd + O_APPEND + O_NOFOLLOW; preserve 0600 and fsync.
+
+    Creating a new file also fsyncs the already-pinned containing directory.
+    """
     root = _canonical_existing_private_dir(directory)
     if root is None:
         raise ToolError("небезопасный каталог: отсутствует")
@@ -231,6 +234,8 @@ def safe_append_private_line(directory: Path | str, name: str, line: str, *, mod
         os.fchmod(file_fd, mode)
         _write_all_fd(file_fd, line.encode("utf-8"))
         os.fsync(file_fd)
+        if before is None:
+            os.fsync(dir_fd)
     finally:
         if file_fd >= 0:
             os.close(file_fd)
