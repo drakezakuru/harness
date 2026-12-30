@@ -1,0 +1,16 @@
+{
+  "version": "0.1.5.2",
+  "internal_version": "0.1.52",
+  "decided_at": "2026-12-30",
+  "owner_decision": "A",
+  "owner_response_id": "97b87135-17f4-4d00-8193-1f04588ceca0",
+  "title": "Пересоздать тег и Draft Release v0.1.5.2 после исправлений и нового полного гейта; main не переписывать",
+  "decision_text": "explicitly selected option A: recreate tag + Draft v0.1.5.2 after repairs and a new full gate; main must not be rewritten",
+  "reason": "Старый тег v0.1.5.2 и Draft Release были собраны до исправлений и содержат ложные безусловные утверждения о фазе релиза; исправления включают отдельный не влитый в main wrapper fix (PR #92) и требуют нового полного гейта. Переписывать main и старые артефакты задним числом нельзя; старые тег и Draft остаются исторической записью, а замена выполняется только после исправленного main, нового полного гейта и действия владельца.",
+  "scope": {
+    "tag": "recreate v0.1.5.2 only after repaired main and a new full gate; old tag object 9cc2936563418e0e6355d4010519aee7fc5ea731 remains historical record until then",
+    "draft": "recreate Draft Release v0.1.5.2 after the new tag and new full gate; old Draft 504125623 remains historical record until then",
+    "main": "must not be rewritten (no force-push or history rewrite)",
+    "publication": "not authorized by this decision; publication requires a separate owner decision"
+  }
+}
