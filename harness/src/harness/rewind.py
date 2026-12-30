@@ -695,6 +695,10 @@ def edit_and_resend(
     if not isinstance(raw_messages, list) or target.message_index < 0 or target.message_index >= len(raw_messages):
         raise ToolError("target turn is missing from checkpoint messages")
 
+    if do_files and target.write_seq is None:
+        raise ToolError(
+            "atomic edit_and_resend refused: target turn has no reliable write_seq mapping for file rollback"
+        )
     target_write_seq = target.write_seq if target.write_seq is not None else 0
     formatted_note = _format_optional_dead_end_note(dead_end_note, target_ref=f"turn:{turn_index}")
 

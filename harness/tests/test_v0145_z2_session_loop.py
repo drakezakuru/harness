@@ -3,12 +3,14 @@
 
 from __future__ import annotations
 
+import builtins
 import fcntl
 import io
 import json
 import os
 import stat
 import sys
+import time
 from dataclasses import replace
 from pathlib import Path
 
@@ -65,6 +67,60 @@ def _assert_private_tree(root: Path) -> None:
             assert _mode(path) == 0o700, path
         elif stat.S_ISREG(st.st_mode):
             assert _mode(path) == 0o600, path
+
+
+def _track_outside_access(monkeypatch, outside_path: Path) -> list[str]:
+    """Record successful open/openat calls whose target resolves to `outside_path`."""
+    outside_real = os.path.realpath(outside_path)
+    real_builtins_open = builtins.open
+    real_io_open = io.open
+    real_os_open = os.open
+    accessed: list[str] = []
+
+    def resolve_candidate(file, dir_fd=None) -> str | None:
+        if isinstance(file, int):
+            return None
+        try:
+            raw = os.fspath(file)
+        except TypeError:
+            return None
+        if isinstance(raw, bytes):
+            raw = os.fsdecode(raw)
+        if not os.path.isabs(raw) and dir_fd is not None and dir_fd >= 0:
+            try:
+                raw = os.path.join(os.readlink(f"/proc/self/fd/{dir_fd}"), raw)
+            except OSError:
+                return None
+        try:
+            return os.path.realpath(raw)
+        except OSError:
+            return None
+
+    def tracking_builtins_open(file, *args, **kwargs):
+        candidate = resolve_candidate(file)
+        fh = real_builtins_open(file, *args, **kwargs)
+        if candidate == outside_real:
+            accessed.append(f"open:{file}")
+        return fh
+
+    def tracking_io_open(file, *args, **kwargs):
+        candidate = resolve_candidate(file)
+        fh = real_io_open(file, *args, **kwargs)
+        if candidate == outside_real:
+            accessed.append(f"io.open:{file}")
+        return fh
+
+    def tracking_os_open(path, flags, mode=0o777, *, dir_fd=None):
+        candidate = resolve_candidate(path, dir_fd)
+        fd = real_os_open(path, flags, mode, dir_fd=dir_fd)
+        if candidate == outside_real:
+            accessed.append(f"os.open:{path}")
+        return fd
+
+    monkeypatch.setattr(builtins, "open", tracking_builtins_open)
+    monkeypatch.setattr(io, "open", tracking_io_open)
+    monkeypatch.setattr(os, "open", tracking_os_open)
+    return accessed
 
 
 def _partial_session(tmp_path: Path, sid: str):
@@ -286,8 +342,30 @@ def test_session_construction_fails_closed_on_mid_read_oserror(tmp_path, monkeyp
              b'{"kind":"step","agent":"root","step":1,"action":"read"}\n')
     base, _sdir, journal = _private_journal_fixture(tmp_path, "mid-read", prior)
     before = journal.read_bytes()
-    journal_path = os.path.abspath(os.fspath(journal))
-    real_open = open
+    journal_real = os.path.realpath(journal)
+    real_open = builtins.open
+    real_os_open = os.open
+    real_os_read = os.read
+    real_os_close = os.close
+    watched_fds: set[int] = set()
+    os_reads: dict[int, int] = {}
+
+    def same_journal(file, dir_fd=None) -> bool:
+        try:
+            raw = os.fspath(file)
+        except TypeError:
+            return False
+        if isinstance(raw, bytes):
+            raw = os.fsdecode(raw)
+        if not os.path.isabs(raw) and dir_fd is not None and dir_fd >= 0:
+            try:
+                raw = os.path.join(os.readlink(f"/proc/self/fd/{dir_fd}"), raw)
+            except OSError:
+                return False
+        try:
+            return os.path.realpath(raw) == journal_real
+        except OSError:
+            return False
 
     class FailingReader:
         def __init__(self, fh):
@@ -324,18 +402,39 @@ def test_session_construction_fails_closed_on_mid_read_oserror(tmp_path, monkeyp
 
     def flaky_open(file, mode="r", *args, **kwargs):
         fh = real_open(file, mode, *args, **kwargs)
-        try:
-            same = os.path.abspath(os.fspath(file)) == journal_path
-        except (TypeError, ValueError):
-            same = False
-        if same and "r" in mode and "b" in mode:
+        if same_journal(file) and "r" in mode and "b" in mode:
             return FailingReader(fh)
         return fh
+
+    def flaky_os_open(path, flags, mode=0o777, *, dir_fd=None):
+        fd = real_os_open(path, flags, mode, dir_fd=dir_fd)
+        if same_journal(path, dir_fd):
+            watched_fds.add(fd)
+            os_reads[fd] = 0
+        return fd
+
+    def flaky_os_read(fd, n):
+        if fd in watched_fds:
+            if os_reads[fd] >= 1:
+                raise OSError("simulated mid-read I/O error")
+            data = real_os_read(fd, n)
+            os_reads[fd] += 1
+            return data
+        return real_os_read(fd, n)
+
+    def flaky_os_close(fd):
+        watched_fds.discard(fd)
+        os_reads.pop(fd, None)
+        return real_os_close(fd)
 
     result: Session | None = None
     failure: BaseException | None = None
     with monkeypatch.context() as patch:
         patch.setattr("builtins.open", flaky_open)
+        patch.setattr("io.open", flaky_open)
+        patch.setattr("os.open", flaky_os_open)
+        patch.setattr("os.read", flaky_os_read)
+        patch.setattr("os.close", flaky_os_close)
         try:
             result = Session(base, "mid-read")
         except BaseException as exc:  # noqa: BLE001 — фиксируем фактическое поведение для red-before
@@ -347,6 +446,9 @@ def test_session_construction_fails_closed_on_mid_read_oserror(tmp_path, monkeyp
     assert isinstance(failure, SessionError), f"unexpected exception: {failure!r}"
     assert isinstance(failure.__cause__, OSError)
     assert journal.read_bytes() == before
+    # Контроль после восстановления: журнал снова читается и продолжает нумерацию.
+    recovered = Session(base, "mid-read")
+    assert recovered._observed_seq == 2
 
 
 def test_readable_journal_counts_physical_lines_including_torn_rows(tmp_path):
@@ -370,6 +472,163 @@ def test_readable_journal_counts_physical_lines_including_torn_rows(tmp_path):
         json.loads(lines[1].decode("utf-8"))
     assert json.loads(lines[3].decode("utf-8"))["kind"] == "step"
     assert _mode(journal) == 0o600 and _mode(sdir) == 0o700
+
+
+def test_session_construction_rejects_final_journal_symlink_swap_after_validate(tmp_path, monkeypatch):
+    from sqwidix import session as session_module
+
+    inside = b'{"kind":"start","task":"inside"}\n'
+    base, sdir, journal = _private_journal_fixture(tmp_path, "swap-journal", inside)
+    outside = tmp_path / "outside-journal.jsonl"
+    outside_bytes = b"".join(f'{{"kind":"outside","n":{n}}}\n'.encode() for n in range(1, 8))
+    outside.write_bytes(outside_bytes)
+    os.chmod(outside, 0o600)
+    real_validate = session_module.validate_session_path
+
+    def swap_after_validation(base_dir, session_id):
+        path = real_validate(base_dir, session_id)
+        current = path / "session.jsonl"
+        current.rename(path / "session.jsonl.orig")
+        current.symlink_to(outside)
+        return path
+
+    result: Session | None = None
+    failure: BaseException | None = None
+    with monkeypatch.context() as patch:
+        patch.setattr(session_module, "validate_session_path", swap_after_validation)
+        accessed = _track_outside_access(patch, outside)
+        try:
+            result = Session(base, "swap-journal")
+        except BaseException as exc:  # noqa: BLE001 — фиксируем фактическое поведение для red-before
+            failure = exc
+    observed = getattr(result, "_observed_seq", None)
+    assert failure is not None, (
+        f"Session() followed session.jsonl symlink created after validate_session_path; observed_seq={observed}"
+    )
+    assert isinstance(failure, SessionError), f"unexpected exception: {failure!r}"
+    assert accessed == [], f"Session() opened outside journal via {accessed!r}"
+    assert outside.read_bytes() == outside_bytes
+    assert _mode(outside) == 0o600
+    assert (sdir / "session.jsonl.orig").read_bytes() == inside
+
+
+def test_session_construction_rejects_session_dir_symlink_swap_after_validate(tmp_path, monkeypatch):
+    from sqwidix import session as session_module
+
+    inside = b'{"kind":"start","task":"inside"}\n'
+    base, sdir, journal = _private_journal_fixture(tmp_path, "swap-dir", inside)
+    outside_dir = tmp_path / "outside-session"
+    outside_dir.mkdir(mode=0o700)
+    os.chmod(outside_dir, 0o700)
+    outside_journal = outside_dir / "session.jsonl"
+    outside_bytes = b"".join(f'{{"kind":"outside","n":{n}}}\n'.encode() for n in range(1, 5))
+    outside_journal.write_bytes(outside_bytes)
+    os.chmod(outside_journal, 0o600)
+    moved_original = tmp_path / "moved-original-session"
+    real_validate = session_module.validate_session_path
+
+    def swap_dir_after_validation(base_dir, session_id):
+        path = real_validate(base_dir, session_id)
+        path.rename(moved_original)
+        (Path(base_dir) / session_id).symlink_to(outside_dir)
+        return path
+
+    result: Session | None = None
+    failure: BaseException | None = None
+    with monkeypatch.context() as patch:
+        patch.setattr(session_module, "validate_session_path", swap_dir_after_validation)
+        accessed = _track_outside_access(patch, outside_journal)
+        try:
+            result = Session(base, "swap-dir")
+        except BaseException as exc:  # noqa: BLE001 — фиксируем фактическое поведение для red-before
+            failure = exc
+    observed = getattr(result, "_observed_seq", None)
+    assert failure is not None, (
+        f"Session() followed symlinked session directory created after validate_session_path; observed_seq={observed}"
+    )
+    assert isinstance(failure, SessionError), f"unexpected exception: {failure!r}"
+    assert accessed == [], f"Session() opened outside session journal via {accessed!r}"
+    assert outside_journal.read_bytes() == outside_bytes
+    assert (moved_original / "session.jsonl").read_bytes() == inside
+    assert os.path.islink(base / "swap-dir")
+
+
+@pytest.mark.parametrize(
+    ("name", "initial", "expected"),
+    [
+        ("torn-no-lf-with-blank", b'{"kind":"start","task":"one"}\n\n{"kind":"torn","task":"half', 3),
+        ("crlf-torn", b'{"kind":"start","task":"one"}\r\n{"kind":"step"}\r\n{"kind":"torn"', 3),
+        ("crlf-blank-no-lf", b'{"kind":"start"}\r\n\r\n{"kind":"torn"', 3),
+        ("three-no-final-lf", b'{"a":1}\n{"b":2}\n{"c":3}', 3),
+        ("blank-ended", b'{"a":1}\n\n{"b":2}\n', 3),
+        ("empty", b"", 0),
+    ],
+)
+def test_session_construction_physical_line_count_matches_binary_line_iteration(tmp_path, name, initial, expected):
+    assert sum(1 for _ in io.BytesIO(initial)) == expected
+    base, sdir, journal = _private_journal_fixture(tmp_path, f"physical-{name}", initial)
+    session = Session(base, f"physical-{name}")
+    assert session._observed_seq == expected
+    seen: list[int] = []
+    session.observer = lambda seq, kind, text: seen.append(seq)
+    session.append_step({"kind": "step", "agent": "root", "step": 1, "action": "read"})
+    raw = journal.read_bytes()
+    assert raw.startswith(initial)
+    assert raw.endswith(b"\n")
+    assert raw.count(b"\n") == expected + 1
+    assert seen == [expected + 1]
+    assert _mode(journal) == 0o600 and _mode(sdir) == 0o700
+
+
+def test_large_readable_journal_counts_physical_lines_beyond_16mib(tmp_path):
+    row = b'{"kind":"step","pad":"' + (b"\xff" * (1024 * 1024)) + b'"}\n'
+    lines = 17
+    initial = row * lines
+    assert len(initial) > 16 * 1024 * 1024
+    assert initial.count(b"\n") == lines
+    base, sdir, journal = _private_journal_fixture(tmp_path, "large-journal", initial)
+    started = time.perf_counter()
+    session = Session(base, "large-journal")
+    elapsed = time.perf_counter() - started
+    print(f"large journal bytes={len(initial)} lines={lines} elapsed={elapsed:.3f}s")
+    assert session._observed_seq == lines
+    assert journal.stat().st_size == len(initial)
+
+
+def test_read_checkpoint_rejects_checkpoint_symlink_swapped_to_outside(tmp_path, monkeypatch):
+    base, sdir, _journal = _private_journal_fixture(
+        tmp_path, "swap-checkpoint", b'{"kind":"start","task":"inside"}\n'
+    )
+    inside = {"version": 3, "messages": [{"role": "user", "content": "inside"}]}
+    checkpoint = sdir / "checkpoint.json"
+    checkpoint.write_text(json.dumps(inside), encoding="utf-8")
+    os.chmod(checkpoint, 0o600)
+    session = Session(base, "swap-checkpoint")
+    assert session.read_checkpoint() == inside
+
+    outside = tmp_path / "outside-checkpoint.json"
+    outside_data = {"version": 3, "messages": [{"role": "user", "content": "OUTSIDE_MARKER"}]}
+    outside.write_text(json.dumps(outside_data), encoding="utf-8")
+    os.chmod(outside, 0o600)
+    outside_before = outside.read_bytes()
+    checkpoint.unlink()
+    checkpoint.symlink_to(outside)
+
+    result: dict | None = None
+    failure: BaseException | None = None
+    with monkeypatch.context() as patch:
+        accessed = _track_outside_access(patch, outside)
+        try:
+            result = session.read_checkpoint()
+        except BaseException as exc:  # noqa: BLE001 — фиксируем фактическое поведение для red-before
+            failure = exc
+    assert failure is not None, (
+        f"read_checkpoint() followed swapped session checkpoint symlink and returned {result!r}"
+    )
+    assert isinstance(failure, SessionError), f"unexpected exception: {failure!r}"
+    assert accessed == [], f"read_checkpoint() opened outside marker via {accessed!r}"
+    assert outside.read_bytes() == outside_before
+    assert _mode(outside) == 0o600
 
 
 def test_resume_hardens_old_session_and_journals_one_event(tmp_path):
