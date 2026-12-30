@@ -17,8 +17,24 @@ REPO_ROOT = HERE.parent.parent
 ITEM = "intent.json"
 SCHEMA = "intent.schema.json"
 PROVENANCE_DOCS = {"THIRD_PARTY_NOTICES.md", "harness/NOTICE"}
-RESTRICTED_LICENSE_MISLABEL = re.compile(
-    r"(?i)(?:(?:AGPL|FSL)[^\n.;]{0,40}(?:Hermes|AGPlan)|(?:Hermes|AGPlan)[^\n.;]{0,40}(?:AGPL|FSL))"
+BOUNDARY_ANNOTATIONS = {"and", "secrets", "rule"}
+BOUNDARY_SECTION = re.compile(r"^A\d+$")
+CLAUSE_SPLIT = re.compile(r"[.;\n]+")
+TARGET_RE = re.compile(r"(?i)\b(?:Hermes|AGPlan)\b")
+_RESTRICTED_UNIT = (
+    r"AGPL(?:-?3(?:\.0)?)?|FSL|GNU\s+Affero\s+General\s+Public\s+License|"
+    r"Affero\s+General\s+Public\s+License|Functional\s+Source\s+License"
+)
+RESTRICTED_LICENSE_RE = re.compile(
+    rf"(?i)\b(?:{_RESTRICTED_UNIT})(?:\s*/\s*(?:{_RESTRICTED_UNIT}))*\b"
+)
+NEGATED_PREFIX_RE = re.compile(
+    r"(?i)\b(?:not|nor|neither|isn't|aren't|wasn't|weren't|rather\s+than|instead\s+of|no\s+longer)\b"
+    r"(?:\s+[\w/.-]+){0,3}\s*$"
+)
+NEGATED_APPLICATION_RE = re.compile(
+    r"(?i)\b(?:(?:does|do|is|are|was|were)\s+not|doesn't|don't|isn't|aren't)\s+"
+    r"(?:apply|applies|applied|cover|covers|covered|govern|governs|governed|refer|refers|relate|relates)\b"
 )
 
 OWNER_DIRECTION = "работай дальше да код харнес все дал что угодно дизайн там что бы харнесс был не хуже хермеса короче или даже лучше"
@@ -36,10 +52,45 @@ def scalar(value: Any) -> bool:
     return value is None or isinstance(value, (str, int, float, bool))
 
 
-def boundary_documents(text: str) -> list[str]:
-    """Extract path-like boundary citation tokens from a constraint text."""
-    tokens = (token.strip("`'\"()[].,;") for token in re.split(r"[\s,]+", text))
-    return [token for token in tokens if token and ("/" in token or token.endswith(".md"))]
+def boundary_documents(constraint: dict[str, Any]) -> list[str]:
+    """Parse and validate document path tokens from sourceOfTechnicalBoundary."""
+    source = constraint.get("sourceOfTechnicalBoundary", "")
+    paths: list[str] = []
+    for raw in re.split(r"[\s,]+", source):
+        token = raw.strip("`'\"()[]{}. ,;:")
+        if not token or token in BOUNDARY_ANNOTATIONS or BOUNDARY_SECTION.fullmatch(token):
+            continue
+        candidate = (REPO_ROOT / token).resolve()
+        if not candidate.is_relative_to(REPO_ROOT) or not candidate.is_file():
+            raise ContractError(
+                f"{constraint['id']}: sourceOfTechnicalBoundary cites missing boundary document {token!r}"
+            )
+        paths.append(token)
+    if not paths:
+        raise ContractError(f"{constraint['id']}: sourceOfTechnicalBoundary cites no boundary document")
+    return paths
+
+
+def restricted_license_mislabel(rule: str) -> bool:
+    """Detect non-negated attribution of AGPL/FSL terms to Hermes or AGPlan."""
+    for clause in CLAUSE_SPLIT.split(rule):
+        targets = list(TARGET_RE.finditer(clause))
+        if not targets:
+            continue
+        for license_match in RESTRICTED_LICENSE_RE.finditer(clause):
+            if NEGATED_PREFIX_RE.search(clause[: license_match.start()]):
+                continue
+            for target in targets:
+                if target.end() <= license_match.start():
+                    between = clause[target.end(): license_match.start()]
+                elif license_match.end() <= target.start():
+                    between = clause[license_match.end(): target.start()]
+                    if NEGATED_APPLICATION_RE.search(between):
+                        continue
+                else:
+                    continue
+                return True
+    return False
 
 
 def validate_shape(value: Any, schema: dict[str, Any], pointer: str = "$") -> None:
@@ -170,20 +221,16 @@ def validate_intent(record: dict[str, Any], schema: dict[str, Any]) -> None:
     constraint_ids = {constraint["id"] for constraint in record["constraints"]}
     if constraint_ids != {"clean_room_restricted_behavior", "electron_only_license_unchanged", "time_and_step_budgets_only", "no_secret_admissions"}:
         raise ContractError("clean room, Electron license, A20 and secret boundaries must all be named")
-    for constraint in record["constraints"]:
-        for token in boundary_documents(constraint.get("sourceOfTechnicalBoundary", "")):
-            candidate = (REPO_ROOT / token).resolve()
-            if not candidate.is_relative_to(REPO_ROOT) or not candidate.is_file():
-                raise ContractError(f"{constraint['id']}: sourceOfTechnicalBoundary cites missing boundary document {token!r}")
+    boundary_paths = {constraint["id"]: boundary_documents(constraint) for constraint in record["constraints"]}
     clean = next(c for c in record["constraints"] if c["id"] == "clean_room_restricted_behavior")
     if clean.get("sourceId") != "owner.expanded.direction" or "Never copy AGPL/FSL" not in clean["rule"]:
         raise ContractError("clean-room behavior boundary was removed")
-    clean_docs = set(boundary_documents(clean.get("sourceOfTechnicalBoundary", "")))
+    clean_docs = set(boundary_paths[clean["id"]])
     if "AGENTS.md" not in clean_docs or not (PROVENANCE_DOCS & clean_docs):
         raise ContractError("clean-room behavior boundary lacks existing policy and Hermes MIT provenance documents")
     if not all(term in clean["rule"] for term in ("Hermes", "MIT", "AGPlan")):
         raise ContractError("clean-room behavior boundary lacks Hermes MIT and AGPlan provenance wording")
-    if RESTRICTED_LICENSE_MISLABEL.search(clean["rule"]):
+    if restricted_license_mislabel(clean["rule"]):
         raise ContractError("clean-room behavior boundary mislabels Hermes or AGPlan as AGPL/FSL")
     comparison = record["comparison"]
     if comparison["claimStatus"] != "not_claimed" or comparison["measuredWorkloadResults"]:
@@ -238,6 +285,79 @@ def negative_checks(record: dict[str, Any], schema: dict[str, Any]) -> None:
     )
     reject("Hermes restricted-license mislabel", mislabel, "mislabels Hermes or AGPlan")
 
+    dead_bare = copy.deepcopy(record)
+    dead_bare["constraints"][clean_index]["sourceOfTechnicalBoundary"] = (
+        "AGENTS.md and THIRD_PARTY_NOTICES.md DEAD_DOC"
+    )
+    reject("dead bare boundary token", dead_bare, "missing boundary document")
+
+    dead_colon = copy.deepcopy(record)
+    dead_colon["constraints"][clean_index]["sourceOfTechnicalBoundary"] = (
+        "AGENTS.md and THIRD_PARTY_NOTICES.md DEAD.md:"
+    )
+    reject("dead colon boundary token", dead_colon, "missing boundary document")
+
+    full_name_mislabel = copy.deepcopy(record)
+    full_name_mislabel["constraints"][clean_index]["rule"] = (
+        "Study permitted behavior only. Never copy AGPL/FSL code into MIT harness or harness-remote. "
+        "Hermes is distributed under the GNU Affero General Public License (AGPL). "
+        "AGPlan's license is not verified in this repository."
+    )
+    reject("Hermes full-name restricted-license mislabel", full_name_mislabel, "mislabels Hermes or AGPlan")
+
+    agplan_mislabel = copy.deepcopy(record)
+    agplan_mislabel["constraints"][clean_index]["rule"] = (
+        "Study permitted behavior only. Never copy AGPL/FSL code into MIT harness or harness-remote. "
+        "Hermes is MIT. AGPlan is licensed under FSL."
+    )
+    reject("AGPlan restricted-license mislabel", agplan_mislabel, "mislabels Hermes or AGPlan")
+
+
+def positive_checks(record: dict[str, Any], schema: dict[str, Any]) -> None:
+    def accept(label: str, rule: str) -> None:
+        changed = copy.deepcopy(record)
+        clean = next(
+            constraint for constraint in changed["constraints"]
+            if constraint["id"] == "clean_room_restricted_behavior"
+        )
+        clean["rule"] = rule
+        try:
+            validate_intent(changed, schema)
+        except ContractError as error:
+            raise ContractError(f"positive {label}: valid wording was rejected: {error}") from error
+
+    prefix = (
+        "Study permitted behavior only. Never copy AGPL/FSL code, restricted patches, "
+        "or derived code into MIT harness or harness-remote. "
+    )
+    suffix = (
+        " Additional tools and skills stay outside the core minimal package and "
+        "require approved wiring before execution."
+    )
+    accept(
+        "MIT Hermes negation",
+        prefix
+        + "Hermes is MIT, not AGPL/FSL. AGPlan's license is not verified in this repository; "
+        "make no license, reuse, or capability claim for it."
+        + suffix,
+    )
+    accept(
+        "AGPL/FSL non-application to Hermes and AGPlan",
+        prefix
+        + "AGPL/FSL does not apply to Hermes or AGPlan. Hermes is MIT; "
+        "AGPlan's license is not verified in this repository."
+        + suffix,
+    )
+    accept(
+        "unverified AGPlan wording",
+        "Study permitted behavior only. Never copy AGPL/FSL or other restricted or unverified-license code, "
+        "restricted source patches, or derived code into MIT harness or harness-remote. "
+        "Hermes is documented in THIRD_PARTY_NOTICES.md as MIT and used only as a behavioral reference; "
+        "no Hermes source was copied here. AGPlan's license is not verified in this repository; "
+        "make no license, reuse, or capability claim for it."
+        + suffix,
+    )
+
 
 def main() -> int:
     import argparse
@@ -250,6 +370,7 @@ def main() -> int:
         schema = json.loads((HERE / SCHEMA).read_text(encoding="utf-8"))
         validate_intent(record, schema)
         if args.self_test:
+            positive_checks(record, schema)
             negative_checks(record, schema)
         print(json.dumps({
             "status": "provisional_intent_only",
@@ -260,7 +381,8 @@ def main() -> int:
             "measuredParityResults": 0,
             "performedProviderCalls": 0,
             "secretFieldsDelivered": False,
-            "negativeControlsChecked": 7 if args.self_test else 0,
+            "positiveControlsChecked": 3 if args.self_test else 0,
+            "negativeControlsChecked": 11 if args.self_test else 0,
         }, ensure_ascii=False, indent=2))
     except (ContractError, json.JSONDecodeError, UnicodeDecodeError, OSError) as error:
         print(f"post-Phase4 INTENT: INVALID: {error}")
