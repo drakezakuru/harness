@@ -1341,7 +1341,7 @@ class ResilientModel:
             return replace(reply, model_cost_usd=computed_cost, used_fallback=fallback)
 
         left()
-        wait_end = self._clock() + self._retry_window_s
+        wait_end = None if self._retry_window_s is None else self._clock() + self._retry_window_s
         circuit_open = self.circuit_breaker.is_open
         if not circuit_open:
             for attempt in range(self.max_retries + 1):
@@ -1359,10 +1359,11 @@ class ResilientModel:
                     if attempt == self.max_retries or self.circuit_breaker.is_open:
                         break
                     rem = left()
-                    wait_remaining = wait_end - self._clock()
+                    wait_remaining = None if wait_end is None else wait_end - self._clock()
                     if rem is not None:
-                        wait_remaining = min(wait_remaining, rem)
-                    delay = _retry_delay(exc, self._rand() * (self.base_delay_s * (2 ** attempt)), wait_remaining)
+                        wait_remaining = rem if wait_remaining is None else min(wait_remaining, rem)
+                    delay_limit = float("inf") if wait_remaining is None else wait_remaining
+                    delay = _retry_delay(exc, self._rand() * (self.base_delay_s * (2 ** attempt)), delay_limit)
                     if delay is None:
                         break
                     self._emit({"event": "provider.retry", "attempt": attempt + 1, "max_attempts": self.max_retries,
@@ -1370,7 +1371,7 @@ class ResilientModel:
                                 "provider": self.primary_cfg.base_url, "model": self.primary_cfg.model})
                     if delay > 0:
                         self._sleep(delay)
-                    if self._clock() >= wait_end:
+                    if wait_end is not None and self._clock() >= wait_end:
                         break
                 else:
                     self.circuit_breaker.record_success()
