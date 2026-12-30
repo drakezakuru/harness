@@ -22,7 +22,7 @@ const appDir = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const modeChip = (page: Page) => page.getByRole("button", { name: /^(Access mode|Режим доступа):/ });
 const menu = (page: Page) => page.getByRole("menu");
 const modalTitle = /^(Enable full access\?|Включить полный доступ\?)$/;
-const fullAccessEntry = /Full access|Полный доступ/;
+const fullAccessEntry = /^(Full access|Полный доступ)/;
 const cancelLabel = /^(Cancel|Отмена)$/;
 const enableLabel = /^(Enable|Включить)$/;
 
@@ -102,7 +102,10 @@ test("Electron full-access modal is a window-level modal with viewport scrim, fo
 
     const openModal = async () => {
       await chip.click();
-      await menu(page).getByRole("menuitemradio").filter({ hasText: fullAccessEntry }).click();
+      // Match by computed menuitemradio accessible name (label prefix), not arbitrary description content.
+      const entry = menu(page).getByRole("menuitemradio", { name: fullAccessEntry });
+      await expect(entry).toHaveAttribute("aria-checked", "false");
+      await entry.click();
       const dialog = page.getByRole("dialog", { name: modalTitle });
       await expect(dialog).toBeVisible();
       return dialog;
