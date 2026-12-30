@@ -1252,6 +1252,19 @@ def _cmd_chat(env: _Env) -> int:
             return EXIT_USAGE
         return run_server_repl(cfg, client, input_fn=env.input_fn, out_fn=env.out, approval_mode=approval,
                                key_resolver=kr, known_hosts_lines=kh, runner=env.runner, attach_task=args.session)
+    if args.session is not None:
+        if not isinstance(args.session, str) or not SESSION_ID.fullmatch(args.session):
+            env.err("ошибка: недопустимое имя сессии (invalid_session_id)")
+            return EXIT_USAGE
+        base = Path(cfg.session.dir)
+        session_dir = base / args.session
+        try:
+            contained = not session_dir.is_symlink() and session_dir.resolve().is_relative_to(base.resolve())
+        except (OSError, RuntimeError):
+            contained = False
+        if not contained:
+            env.err("ошибка: небезопасный путь сессии (unsafe_session_source)")
+            return EXIT_USAGE
     try:
         if env.deps is None:
             env.deps = _local_deps_for_env(env)
