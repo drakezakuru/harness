@@ -65,10 +65,18 @@ export default function ImportPresetDialog({
   const [error, setError] = useState<string | null>(null);
 
   useLayoutEffect(() => {
-    if (!open) return;
+    if (!open) {
+      inFlightRef.current = false;
+      setBusy(false);
+      return;
+    }
     const dialog = dialogRef.current;
     if (!dialog) return;
     sessionRef.current += 1;
+    // A reopened dialog always starts a fresh session: a stale picker/import promise from a previous
+    // open must neither keep controls disabled nor clear this session's busy/inFlight state.
+    inFlightRef.current = false;
+    setBusy(false);
     const opener = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     closingRef.current = false;
     closeRequestedRef.current = false;
@@ -83,6 +91,8 @@ export default function ImportPresetDialog({
       : closeRef.current ?? dialog;
     entry.focus({ preventScroll: true });
     return () => {
+      sessionRef.current += 1;
+      inFlightRef.current = false;
       closingRef.current = true;
       parkedFocusRef.current = null;
       returnFocusRef.current = null;
@@ -178,6 +188,8 @@ export default function ImportPresetDialog({
 
   function resetAndClose() {
     sessionRef.current += 1;
+    inFlightRef.current = false;
+    setBusy(false);
     setArchive(null);
     setTrust(false);
     setError(null);
@@ -221,8 +233,10 @@ export default function ImportPresetDialog({
     } catch (e) {
       if (session === sessionRef.current && dialogRef.current?.open) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      inFlightRef.current = false;
-      setBusy(false);
+      if (session === sessionRef.current) {
+        inFlightRef.current = false;
+        setBusy(false);
+      }
     }
   }
 
@@ -235,15 +249,18 @@ export default function ImportPresetDialog({
     setError(null);
     try {
       const result = await onImport(archive.archiveId, trust);
+      if (session !== sessionRef.current) return;
       if (result) {
         onImported(result);
-        if (session === sessionRef.current) requestClose();
+        requestClose();
       }
     } catch (e) {
       if (session === sessionRef.current && dialogRef.current?.open) setError(e instanceof Error ? e.message : String(e));
     } finally {
-      inFlightRef.current = false;
-      setBusy(false);
+      if (session === sessionRef.current) {
+        inFlightRef.current = false;
+        setBusy(false);
+      }
     }
   }
 
