@@ -3,10 +3,21 @@
 from __future__ import annotations
 
 import threading
+from dataclasses import dataclass
 from typing import Literal
 
 StopMode = Literal["graceful", "interrupt"]
 Effect = Literal["none", "applied", "unknown"]
+
+
+@dataclass(frozen=True)
+class ToolBoundary:
+    """Active tool call visible to cancellation consumers (e.g. sidecar deferral)."""
+
+    boundary_id: int
+    tool: str
+    step: int | None
+    interruptible: bool
 
 
 class CancelToken:
@@ -20,6 +31,8 @@ class CancelToken:
         self._effect: Effect = "none"
         self._deferred: bool = False
         self._deferred_reason: str = ""
+        self._boundaries: dict[int, ToolBoundary] = {}
+        self._next_boundary: int = 0
 
     def request(self, mode: StopMode = "graceful", reason: str = "user") -> None:
         if mode not in ("graceful", "interrupt"):
@@ -52,6 +65,46 @@ class CancelToken:
             self._deferred = False
             self._deferred_reason = ""
 
+    def begin_boundary(self, tool: str, step: int | None = None, *,
+                       interruptible: bool = False) -> int:
+        """Register an in-flight tool call; returns the boundary id for end/update."""
+        with self._lock:
+            self._next_boundary += 1
+            boundary_id = self._next_boundary
+            self._boundaries[boundary_id] = ToolBoundary(boundary_id, str(tool), step, bool(interruptible))
+            return boundary_id
+
+    def set_boundary_interruptible(self, boundary_id: int | None, interruptible: bool) -> None:
+        """Switch a boundary from an interruptible pre-check phase to uninterruptible work."""
+        if boundary_id is None:
+            return
+        with self._lock:
+            current = self._boundaries.get(boundary_id)
+            if current is not None:
+                self._boundaries[boundary_id] = ToolBoundary(
+                    current.boundary_id, current.tool, current.step, bool(interruptible))
+
+    def end_boundary(self, boundary_id: int | None) -> None:
+        if boundary_id is None:
+            return
+        with self._lock:
+            self._boundaries.pop(boundary_id, None)
+
+    def active_boundary(self) -> ToolBoundary | None:
+        """Return the active uninterruptible boundary if any, else the latest active one."""
+        with self._lock:
+            if not self._boundaries:
+                return None
+            active = list(self._boundaries.values())
+            for boundary in reversed(active):
+                if not boundary.interruptible:
+                    return boundary
+            return active[-1]
+
+    def has_uninterruptible_boundary(self) -> bool:
+        with self._lock:
+            return any(not boundary.interruptible for boundary in self._boundaries.values())
+
     @property
     def is_set(self) -> bool:
         return self._event.is_set()
@@ -76,11 +129,16 @@ class CancelToken:
         with self._lock:
             return self._effect
 
-    def set_effect(self, effect: Effect) -> None:
+    def set_effect(self, effect: Effect, *, promote: bool = False) -> None:
         if effect not in ("none", "applied", "unknown"):
             raise ValueError(f"invalid effect: {effect!r}")
         with self._lock:
-            self._effect = effect
+            # Monotonic evidence: none -> applied -> unknown. Manual intent may set
+            # a fresh value or promote, but never overwrites stronger evidence and
+            # never blocks later observed promotion.
+            rank = {"none": 0, "applied": 1, "unknown": 2}
+            if rank[effect] > rank[self._effect]:
+                self._effect = effect
 
     def wait(self, timeout: float | None = None) -> bool:
         return self._event.wait(timeout=timeout)
