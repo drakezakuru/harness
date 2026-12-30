@@ -196,8 +196,14 @@ class _FakeToolPort(ToolPort):
     def web_fetch(self, url: str) -> str:
         return self._unused(url)
 
-    def spawn(self, role: str, goal: str, **kwargs: Any) -> str:
-        return self._unused(role, goal, **kwargs)
+    def spawn(self, role: str, goal: str, *, limits: dict[str, int | float] | None = None,
+              model: str | None = None, worktree: bool = False,
+              background: bool = False, task_id: str | None = None,
+              target: str = "local", isolation: str = "shared",
+              brief: dict[str, Any] | None = None, isolation_note: str | None = None,
+              parent_conversation_id: str | None = None) -> str:
+        return self._unused(role, goal, limits, model, worktree, background, task_id, target,
+                            isolation, brief, isolation_note, parent_conversation_id)
 
     def wait_children(self, child_id: str | None = None) -> str:
         return self._unused(child_id)
