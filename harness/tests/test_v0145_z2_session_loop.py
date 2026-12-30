@@ -301,6 +301,92 @@ def test_resume_busy_session_does_not_harden_or_journal_under_handoff_busy(tmp_p
     assert _mode(outside) == 0o644
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="проверка блокировки через fcntl")
+def test_run_task_busy_session_does_not_harden_journal_or_create_dirs_under_handoff_busy(tmp_path):
+    cfg = make_config(tmp_path)
+    base = Path(cfg.session.dir)
+    base.mkdir(parents=True, mode=0o755)
+    os.chmod(base, 0o755)
+    sdir = base / "busy-run"
+    sdir.mkdir(mode=0o755)
+    os.chmod(sdir, 0o755)
+    journal = sdir / "session.jsonl"
+    journal.write_text('{"kind":"start","task":"old"}\n', encoding="utf-8")
+    os.chmod(journal, 0o644)
+    legacy = sdir / "legacy.txt"
+    legacy.write_text("old\n", encoding="utf-8")
+    os.chmod(legacy, 0o644)
+    snapshots = sdir / "snapshots"
+    snapshots.mkdir(mode=0o755)
+    os.chmod(snapshots, 0o755)
+    snap_index = snapshots / "index.json"
+    snap_index.write_text('{"v":1,"entries":[]}\n', encoding="utf-8")
+    os.chmod(snap_index, 0o644)
+    outside = tmp_path / "outside.txt"
+    outside.write_text("x", encoding="utf-8")
+    os.chmod(outside, 0o644)
+    (sdir / "link.txt").symlink_to(outside)
+    journal_before = journal.read_bytes()
+    snap_before = snap_index.read_bytes()
+    lock_path = sdir / ".handoff-run.lock"
+    with lock_path.open("a+b") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        lock_before = lock_path.read_bytes()
+        expected_nonprivate = _nonprivate_count(sdir)
+        lock_mode = _mode(lock_path)
+        with pytest.raises(HandoffBusy, match="другим запуском"):
+            run_task(cfg, make_deps(FakeModel([act("finish", summary="ok")]), FakeBridge())[0],
+                     "t", "busy-run")
+
+    # Не получивший claim run не меняет права, журнал, снимки и не создаёт каталоги.
+    assert journal.read_bytes() == journal_before
+    assert snap_index.read_bytes() == snap_before
+    assert _rows(cfg, "busy-run", "permissions_fixed") == []
+    assert _nonprivate_count(sdir) == expected_nonprivate
+    assert _mode(sdir) == 0o755 and _mode(journal) == 0o644 and _mode(legacy) == 0o644
+    assert _mode(snapshots) == 0o755 and _mode(snap_index) == 0o644
+    assert _mode(outside) == 0o644
+    assert not (sdir / "artifacts").exists()
+    assert lock_path.read_bytes() == lock_before and _mode(lock_path) == lock_mode
+
+    # После освобождения сессии обычный claimed run создаёт/восстанавливает состояние.
+    expected = _nonprivate_count(sdir)
+    deps, _ = make_deps(FakeModel([act("finish", summary="готово")]), FakeBridge())
+    report = run_task(cfg, deps, "t", "busy-run")
+    assert report.stop_reason == "finish"
+    fixed = _rows(cfg, "busy-run", "permissions_fixed")
+    assert len(fixed) == 1 and fixed[0]["count"] == expected
+    assert [row.get("kind") for row in _rows(cfg, "busy-run")].count("permissions_fixed") == 1
+    assert (sdir / "artifacts").is_dir()
+    _assert_private_tree(sdir)
+    assert _mode(outside) == 0o644
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="проверка блокировки через fcntl")
+def test_run_task_busy_does_not_call_custom_session_create_before_claim(tmp_path):
+    cfg = make_config(tmp_path)
+    sdir = Path(cfg.session.dir) / "busy-factory"
+    sdir.mkdir(parents=True)
+    calls: list[tuple[Path, str] | str] = []
+
+    class NoCreateOnBusy(Session):
+        def create(self):
+            calls.append("create")
+            raise AssertionError("Session.create must run only after a successful claim")
+
+    def factory(base, session_id):
+        calls.append((Path(base), session_id))
+        return NoCreateOnBusy(base, session_id)
+
+    lock_path = sdir / ".handoff-run.lock"
+    with lock_path.open("a+b") as holder:
+        fcntl.flock(holder, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        with pytest.raises(HandoffBusy, match="другим запуском"):
+            run_task(cfg, make_deps(FakeModel([act("finish", summary="ok")]), FakeBridge(),
+                                    session_factory=factory)[0], "t", "busy-factory")
+    assert calls == [(Path(cfg.session.dir), "busy-factory")]
+
+
 def test_resume_task_does_not_journal_when_session_is_already_private(tmp_path):
     cfg, sdir = _partial_session(tmp_path, "already-private")
     deps, _ = make_deps(FakeModel([act("finish", summary="готово")]), FakeBridge())

@@ -862,6 +862,41 @@ def _simple_history_for(state: ChatReplState) -> SimpleCycleHistory | None:
     return state.cycle_history
 
 
+def _simple_resume_deps(state: ChatReplState, session_dir: Path, holder: dict[str, Any],
+                        out_fn: Callable[[str], None]) -> Deps:
+    """Simple-resume: история снимков создаётся и захватывается только после claim.
+
+    Observer попадает в Session лишь внутри _resume_claimed, то есть уже под
+    успешным HandoffStore.claim(); busy resume не создаёт каталог/snapshot.
+    """
+    deps = replace(state, cycle_history=None).turn_deps()
+    previous = deps.observer
+
+    def observe(seq: int, kind: str, summary: str) -> None:
+        if previous is not None:
+            previous(seq, kind, summary)
+        if holder.get("failed"):
+            return
+        history = holder.get("history")
+        if history is None:
+            try:
+                history = SimpleCycleHistory(session_dir / "snapshots", Path(state.cfg.workspace.root))
+                if not history.entries:
+                    history.capture(0)
+                holder["history"] = history
+            except Exception as exc:  # noqa: BLE001 — resume itself must still run
+                holder["failed"] = True
+                out_fn(f"snapshot_failed на шаге 0: {type(exc).__name__}")
+                return
+        try:
+            history.capture(int(seq))
+        except Exception as exc:  # noqa: BLE001 — best effort, the step must not fail
+            if state.cycle_snapshot_failed is not None:
+                state.cycle_snapshot_failed(f"snapshot_failed на шаге {seq}: {type(exc).__name__}")
+
+    return replace(deps, observer=observe)
+
+
 def _confirm_with(input_fn: Callable[[str], str], out_fn: Callable[[str], None]
                   ) -> Callable[[str, str], bool | str]:
     """S133-03/A1-Z2: меню once/always/reject; `y`/`n` старого вида продолжают работать."""
@@ -1679,24 +1714,21 @@ def _handle_slash(state: ChatReplState, line: str, out_fn: Callable[[str], None]
             return False, 0
         sid = args[0]
         history = None
+        deferred_history: dict[str, Any] = {}
         try:
             session_dir = validate_session_path(Path(state.cfg.session.dir), sid)
         except SessionError as exc:
             out_fn(f"ошибка сессии: {exc}")
             return False, 0
-        if state.cfg.cycle.profile == "simple":
-            if (session_dir / "checkpoint.json").is_file():
-                try:
-                    history = SimpleCycleHistory(session_dir / "snapshots", Path(state.cfg.workspace.root))
-                    if not history.entries:
-                        history.capture(0)
-                except Exception as exc:  # noqa: BLE001 — resume itself must still run
-                    history = None
-                    out_fn(f"snapshot_failed на шаге 0: {type(exc).__name__}")
+        simple_resume = state.cfg.cycle.profile == "simple" and (session_dir / "checkpoint.json").is_file()
         try:
             # Keep the current session and its undo stack together until resume succeeds.
-            deps = replace(state, cycle_history=history).turn_deps()
+            if simple_resume:
+                deps = _simple_resume_deps(state, session_dir, deferred_history, out_fn)
+            else:
+                deps = replace(state, cycle_history=None).turn_deps()
             report = resume_task(state.effective_cfg(), deps, sid)
+            history = deferred_history.get("history")
             state.active_session_id, state.cycle_history = sid, history
             state.account_report(report)
             state.last_report = report
