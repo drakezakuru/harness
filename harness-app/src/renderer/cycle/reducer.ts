@@ -63,6 +63,33 @@ function addEvidence(r: CycleRunSnapshot, w: Wire) {
   r.notChecked = [...new Set([...r.notChecked, ...strings(w.not_checked)])];
 }
 
+// Sidecar `step` envelopes mirror every session journal record, not only model/tool turns.
+// Permission policy decisions, preflight/context/summary metadata and the tool-execution
+// record (`step`) are not the next real user-visible action; a real action completes as
+// `step_done` (or arrives as a tool action from another producer).
+const NON_ACTION_STEP_KINDS = new Set([
+  "step",
+  "run_start", "run_resume", "agent_started", "agent_report", "zero_step_preflight",
+  "start", "resume", "cancel", "preset_applied", "permissions_fixed", "report",
+  "summary_card", "summary_card_failed",
+  "permission_ask", "permission_allowed", "permission_denied", "permission_prompt_user",
+  "permission_rule_loaded", "permission_rule_error", "policy_allow_ignored_untrusted",
+  "approval_saved", "approval_save_refused", "approval_epoch_changed",
+  "approval_rejected_all", "approval_store_error", "approval_durability_unknown",
+  "permission_event",
+  "context_error", "context_refs", "instructions_loaded",
+  "compaction", "compaction_summary",
+  "steer_in_context", "steer_applied",
+  "prefix_drift", "output_limit", "empty_reply", "goal.circuit_breaker", "goal.verify",
+  "protocol_error", "tool_timeout", "repeated_action", "repeat_guard", "completion_gate.blocked",
+  "workspace_trust_required",
+  "background_stopped", "background_start", "background_stop", "background_complete", "background_result",
+  "child_worktree_failed", "child_instructions_failed", "child_instructions_injected",
+  "memory", "memory_error", "image_attach_error",
+  "model.switched", "plan.ready", "plan.approved", "todo_write", "sprint", "floor_denied",
+  "edit_failed", "system_reminder", "auto_commit",
+]);
+
 const MAX_CHILD_STEPS = 200;
 const CHILD_KINDS = new Set(["thought", "cmd", "read", "search", "edit", "text"]);
 function childStep(w: Wire): CycleSubagentStep {
@@ -88,6 +115,7 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
     r.pendingPlan = null; r.pendingQuestions = []; r.pendingPermission = null;
     r.lastUserDecision = null;
     r.lastPermissionOutcome = null;
+    r.pendingPermissionBookkeeping = false;
   };
   const unblocked = (): CycleState => r.pendingQuestions.length ? "waiting_user" : r.pendingPermission ? "waiting_permission" : r.pendingPlan ? "waiting_plan" : "running";
   switch (w.event) {
@@ -96,6 +124,7 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       if (str(w.session)) r.session = str(w.session);
       r.lastUserDecision = null;
       r.lastPermissionOutcome = null;
+      r.pendingPermissionBookkeeping = false;
       if (isPermissionMode(w.permission)) r.permission = w.permission;
       if (Array.isArray(w.stages)) r.stages = objects(w.stages).map(stage).filter(s => s.id);
       if (w.event === "cycle.recovered") r.recoveredWarning = str(w.warning) || null;
@@ -107,7 +136,10 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
         r.pendingPlan = null;
         if (w.decision === "revise") r.lastUserDecision = { kind: "plan_revise", step: r.step };
         else if (w.decision === "approve") r.lastUserDecision = null;
-        if (w.decision === "revise" || w.decision === "approve") r.lastPermissionOutcome = null;
+        if (w.decision === "revise" || w.decision === "approve") {
+          r.lastPermissionOutcome = null;
+          r.pendingPermissionBookkeeping = false;
+        }
       }
       r.state = unblocked(); break;
     }
@@ -119,7 +151,7 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       if (q.question_id) r.pendingQuestions = upsert(r.pendingQuestions, q, item => item.question_id === q.question_id);
       r.state = "waiting_user"; break;
     }
-    case "question.answered": r.pendingQuestions = r.pendingQuestions.filter(q => q.question_id !== w.question_id); r.lastUserDecision = null; r.lastPermissionOutcome = null; r.state = unblocked(); break;
+    case "question.answered": r.pendingQuestions = r.pendingQuestions.filter(q => q.question_id !== w.question_id); r.lastUserDecision = null; r.lastPermissionOutcome = null; r.pendingPermissionBookkeeping = false; r.state = unblocked(); break;
     case "permission.request": r.pendingPermission = permission(w); r.state = "waiting_permission"; break;
     case "permission.resolved": {
       if (!r.pendingPermission || r.pendingPermission.permission_id === w.permission_id) {
@@ -139,9 +171,13 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
               by: typeof by === "string" ? by : "unknown",
             };
           }
+          // The denied action's own `_done_step` journal record arrives next as a `step_done`
+          // envelope; it is bookkeeping, not the agent moving on.
+          r.pendingPermissionBookkeeping = true;
         } else if (w.decision !== undefined) {
           r.lastUserDecision = null;
           r.lastPermissionOutcome = null;
+          r.pendingPermissionBookkeeping = false;
         }
       }
       r.state = unblocked(); break;
@@ -153,11 +189,24 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
     }
     case "step": case "step.aborted": {
       if (!r.modelWait?.fallbackTo) r.modelWait = null;
-      if (r.lastUserDecision && r.step > r.lastUserDecision.step) r.lastUserDecision = null;
-      if (r.lastPermissionOutcome && r.step > r.lastPermissionOutcome.step) r.lastPermissionOutcome = null;
       const phase = w.event === "step.aborted" ? "aborted" : w.phase;
+      const action = str(w.action);
+      // Permission rejection notices survive the denied action's own bookkeeping `step_done`
+      // record and later journal metadata; only the next real tool/model action clears them.
+      const metadata = w.event === "step" && NON_ACTION_STEP_KINDS.has(action);
+      const deniedBookkeeping = w.event === "step" && phase === "completed" && action === "step_done"
+        && r.pendingPermissionBookkeeping === true;
+      if (r.pendingPermissionBookkeeping) {
+        if (deniedBookkeeping) r.pendingPermissionBookkeeping = false;
+        else if (!metadata && r.step > (r.lastPermissionOutcome?.step ?? r.lastUserDecision?.step ?? r.step - 1)) {
+          r.pendingPermissionBookkeeping = false;
+        }
+      }
+      if (!metadata && !deniedBookkeeping) {
+        if (r.lastUserDecision && r.step > r.lastUserDecision.step) r.lastUserDecision = null;
+        if (r.lastPermissionOutcome && r.step > r.lastPermissionOutcome.step) r.lastPermissionOutcome = null;
+      }
       if (phase === "started" || phase === "completed" || phase === "failed" || phase === "aborted") {
-        const action = str(w.action);
         r.steps = [...r.steps, { step: r.step, action, phase, note: str(w.note ?? w.reason) || undefined }];
       }
       if (w.event === "step.aborted") r.aborted = true;

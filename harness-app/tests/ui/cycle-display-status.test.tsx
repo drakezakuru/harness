@@ -119,6 +119,90 @@ describe("S134-16 extended cycle status map", () => {
     },
   );
 
+  it.each(["timeout", "disconnect", "stop"] as const)(
+    "retains non-owner %s outcome across denied-action step_done bookkeeping and metadata until the next real action",
+    (by) => {
+      let snap = newRealRun(`c-bookkeeping-${by}`, "f-1", "repo");
+      snap = event(snap, 1, "permission.request", {
+        step: 6, permission_id: "p-1", action: "write", reason: "edit file", risk: "high", files: ["src/app.ts"],
+      });
+      // Sidecar emits permission.resolved without a step field.
+      snap = event(snap, 2, "permission.resolved", { permission_id: "p-1", decision: "deny", by });
+      expect(snap.lastUserDecision).toBeNull();
+      const expectedStatus = by === "timeout" ? "permission_timed_out" : "permission_cancelled";
+      expect(snap.lastPermissionOutcome).toEqual({ kind: expectedStatus, step: 6, by });
+      expect(deriveDisplayStatus(snap)).toBe(expectedStatus);
+
+      // Actual sidecar flow: denied action bookkeeping is a step_done envelope at the next step.
+      snap = event(snap, 3, "step", {
+        step: 7, action: "step_done", phase: "completed", note: "root шаг 1: write отказ владельца (режим careful)",
+      });
+      expect(snap.lastUserDecision).toBeNull();
+      expect(snap.lastPermissionOutcome).toEqual({ kind: expectedStatus, step: 6, by });
+      expect(deriveDisplayStatus(snap)).toBe(expectedStatus);
+
+      // Permission policy/tool metadata records are not real actions and must not clear the notice.
+      snap = event(snap, 4, "step", { step: 8, action: "permission_allowed", phase: "completed", note: "root: permission_allowed" });
+      snap = event(snap, 5, "step", { step: 9, action: "step", phase: "completed", note: "root: step" });
+      expect(snap.lastUserDecision).toBeNull();
+      expect(snap.lastPermissionOutcome).toEqual({ kind: expectedStatus, step: 6, by });
+      expect(deriveDisplayStatus(snap)).toBe(expectedStatus);
+
+      // The next real action completion clears the notice.
+      snap = event(snap, 6, "step", { step: 10, action: "step_done", phase: "completed", note: "root шаг 2: read ok" });
+      expect(snap.lastPermissionOutcome).toBeNull();
+      expect(snap.lastUserDecision).toBeNull();
+      expect(deriveDisplayStatus(snap)).toBe("running");
+    },
+  );
+
+  it.each([["owner"], [undefined]] as const)(
+    "retains owner denial attribution (%s) across denied-action step_done bookkeeping",
+    (by) => {
+      let snap = newRealRun(`c-owner-bookkeeping-${by ?? "absent"}`, "f-1", "repo");
+      snap = event(snap, 1, "permission.request", {
+        step: 6, permission_id: "p-1", action: "write", reason: "edit file", risk: "high", files: ["src/app.ts"],
+      });
+      snap = event(snap, 2, "permission.resolved", {
+        permission_id: "p-1", decision: "deny", ...(by === undefined ? {} : { by }),
+      });
+      expect(snap.lastUserDecision).toEqual({ kind: "permission_denied", step: 6 });
+      expect(snap.lastPermissionOutcome ?? null).toBeNull();
+      expect(deriveDisplayStatus(snap)).toBe("user_rejected");
+
+      snap = event(snap, 3, "step", {
+        step: 7, action: "step_done", phase: "completed", note: "root шаг 1: write отказ владельца (режим careful)",
+      });
+      expect(snap.lastUserDecision).toEqual({ kind: "permission_denied", step: 6 });
+      expect(snap.lastPermissionOutcome ?? null).toBeNull();
+      expect(deriveDisplayStatus(snap)).toBe("user_rejected");
+
+      snap = event(snap, 4, "step", { step: 8, action: "permission_allowed", phase: "completed", note: "root: permission_allowed" });
+      expect(snap.lastUserDecision).toEqual({ kind: "permission_denied", step: 6 });
+      expect(deriveDisplayStatus(snap)).toBe("user_rejected");
+
+      snap = event(snap, 5, "step", { step: 10, action: "step_done", phase: "completed", note: "root шаг 2: read ok" });
+      expect(snap.lastUserDecision).toBeNull();
+      expect(snap.lastPermissionOutcome ?? null).toBeNull();
+      expect(deriveDisplayStatus(snap)).toBe("running");
+    },
+  );
+
+  it("clears a retained permission outcome on terminal transition", () => {
+    let snap = newRealRun("c-bookkeeping-terminal", "f-1", "repo");
+    snap = event(snap, 1, "permission.request", {
+      step: 6, permission_id: "p-1", action: "write", reason: "edit file", risk: "high", files: ["src/app.ts"],
+    });
+    snap = event(snap, 2, "permission.resolved", { permission_id: "p-1", decision: "deny", by: "timeout" });
+    snap = event(snap, 3, "step", { step: 7, action: "step_done", phase: "completed", note: "root шаг 1: write отказ владельца (режим careful)" });
+    expect(snap.lastPermissionOutcome).toEqual({ kind: "permission_timed_out", step: 6, by: "timeout" });
+    snap = event(snap, 4, "stopped", { reason: "disconnect", partial: true, aborted: false, effect: "none" });
+    expect(snap.state).toBe("stopped");
+    expect(snap.lastPermissionOutcome).toBeNull();
+    expect(snap.lastUserDecision).toBeNull();
+    expect(deriveDisplayStatus(snap)).toBe("stopped");
+  });
+
   it("keeps absent-by owner denial compatible and clears a non-owner outcome before owner deny", () => {
     let legacy = newRealRun("c-legacy-deny", "f-1", "repo");
     legacy = event(legacy, 1, "permission.request", {
@@ -182,6 +266,31 @@ describe("S134-16 extended cycle status map", () => {
     expect((await screen.findByTestId("user-rejected-banner")).textContent).toContain("You rejected the agent's request");
     expect(screen.getByText("Rejected by you").getAttribute("data-status")).toBe("user_rejected");
   });
+
+  it.each([
+    ["timeout", "permission_timed_out", "Permission request timed out", "permission-timeout-banner", "expired and was denied automatically"],
+    ["disconnect", "permission_cancelled", "Permission request cancelled", "permission-cancelled-banner", "cancelled without an owner decision"],
+  ] as const)(
+    "renders non-owner %s outcome after the denied-action step_done bookkeeping",
+    async (by, expectedStatus, expectedLabel, bannerTestId, expectedDetail) => {
+      let snap = newRealRun(`c-render-bookkeeping-${by}`, "f-1", "repo");
+      snap = event(snap, 1, "permission.request", {
+        step: 6, permission_id: "p-1", action: "write", reason: "edit file", risk: "medium", files: [],
+      });
+      snap = event(snap, 2, "permission.resolved", { permission_id: "p-1", decision: "deny", by });
+      snap = event(snap, 3, "step", {
+        step: 7, action: "step_done", phase: "completed", note: "root шаг 1: write отказ владельца (режим careful)",
+      });
+      expect(deriveDisplayStatus(snap)).toBe(expectedStatus);
+      renderStatus(snap);
+      const badge = await screen.findByText(expectedLabel);
+      expect(badge.getAttribute("data-state")).toBe("running");
+      expect(badge.getAttribute("data-status")).toBe(expectedStatus);
+      expect((await screen.findByTestId(bannerTestId)).textContent).toContain(expectedDetail);
+      expect(screen.queryByText("Rejected by you")).toBeNull();
+      expect(screen.queryByTestId("user-rejected-banner")).toBeNull();
+    },
+  );
 
   it.each([
     ["timeout", "permission_timed_out", "Permission request timed out", "permission-timeout-banner", "expired and was denied automatically"],

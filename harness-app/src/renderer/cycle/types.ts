@@ -266,6 +266,8 @@ export interface CycleRunSnapshot {
   lastUserDecision?: CycleUserDecision | null;
   /** Last non-owner permission outcome, cleared like the owner rejection notice when the agent moves on. */
   lastPermissionOutcome?: CyclePermissionOutcome | null;
+  /** Reducer guard: the denied action's own bookkeeping `step_done` record still follows `permission.resolved`. */
+  pendingPermissionBookkeeping?: boolean;
   modelsUsed: string[];
   /** Task list behind the «Задачи N/M» pill when the engine reports one (fake-core); else derived from subagents. */
   tasks?: CycleTaskItem[];
