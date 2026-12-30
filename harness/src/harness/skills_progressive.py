@@ -32,7 +32,7 @@ from .instructions import (
     path_mentions,
     rule_frontmatter,
 )
-from .plugin_discovery import allowed, sidecar, skill_manifest, skill_records
+from .plugin_discovery import allowed, check_skill_digest, sidecar, skill_metadata, skill_records
 from .plugins_store import enabled, load_patterns
 from .port import ToolError
 
@@ -119,13 +119,16 @@ class SkillsProgressiveIndex:
                 rel_file = (rel_dir / "SKILL.md").as_posix() if str(rel_dir) != "." else "SKILL.md"
                 if is_secret_path(rel_file) or is_secret_read_denied(rel_file):
                     continue
+                # Validate the declared sidecar and digest shape before a bounded-read refusal can skip it.
+                manifest, expected = skill_metadata(root, skill_file.parent, records)
+                if not allowed(manifest, patterns):
+                    continue
                 try:
                     raw, digest, _ = safe_open_read_bytes(root, rel_file, max_bytes=_HEAD_BYTES)
                 except (OSError, ToolError) as exc:
                     LOGGER.debug("skill %r skipped at %s: %s", name, skill_file, exc)
                     continue
-                if not allowed(skill_manifest(root, skill_file.parent, digest, records), patterns):
-                    continue
+                check_skill_digest(skill_file.parent, digest, expected, records)
                 meta, body, error = _frontmatter(raw.decode("utf-8", errors="replace"), name)
                 paths = meta.get("paths")
                 conditional = isinstance(paths, tuple)
