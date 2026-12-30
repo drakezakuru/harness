@@ -85,6 +85,8 @@ _FAILED_STOP_TEXT = {
     "child_crash": "дочерний агент завершился аварийно",
 }
 _FAILURE_REASON_MAX = 1024
+_SUMMARY_TEXT_MAX = 16000
+_SUMMARY_FALLBACK = "Результат без текста."
 Resolver = object  # .resolve(role: str, important: bool) -> Awaitable[str]
 
 
@@ -170,10 +172,19 @@ def cleanup_published_result(out_dir: Path) -> None:
 
 
 def _bounded_failure_reason(stop_reason: str, summary: object) -> str:
-    """Непустая безопасная причина отказа: сохраняет summary, иначе даёт текст по stop_reason."""
-    if isinstance(summary, str) and summary.strip():
-        return summary if len(summary) <= _FAILURE_REASON_MAX else summary[:_FAILURE_REASON_MAX]
-    return _FAILED_STOP_TEXT.get(stop_reason, "аварийная остановка запуска")
+    """Непустая безопасная причина отказа: сохраняет очищенный summary, иначе даёт текст по stop_reason."""
+    text = summary.strip() if isinstance(summary, str) else ""
+    if not text:
+        return _FAILED_STOP_TEXT.get(stop_reason, "аварийная остановка запуска")
+    return text if len(text) <= _FAILURE_REASON_MAX else text[:_FAILURE_REASON_MAX]
+
+
+def _published_summary(summary: object) -> str:
+    """Непустая безопасная сводка итога: очищенный текст в границе 16000, иначе честный fallback."""
+    text = summary.strip() if isinstance(summary, str) else ""
+    if not text:
+        return _SUMMARY_FALLBACK
+    return text if len(text) <= _SUMMARY_TEXT_MAX else text[:_SUMMARY_TEXT_MAX]
 
 
 def _terminal_outcome(report) -> tuple[str, str | None]:
@@ -606,7 +617,7 @@ class HarnessActuator:
                     usd=usd_val, elapsed_s=elapsed_s, model_profile=model_profile)
                 await tasks.finish_task(
                     session, prepared.task_id, run_id=prepared.run_id, run_token=started.run_token, expected_revision=revision,
-                    outcome=outcome, summary=(report.summary or "Результат без текста.")[:16000], reason=reason,
+                    outcome=outcome, summary=_published_summary(report.summary), reason=reason,
                     limitations=limitations, artifact_ids=[])
         except BaseException:
             # Строки результата нет (транзакция откатилась): байты без записи не остаются и не выглядят опубликованными.

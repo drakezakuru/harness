@@ -224,10 +224,11 @@ def _lifecycle_records(session_file: Path) -> list[dict]:
 
 
 def _failure_summary(stop_reason: str, summary: object) -> str:
-    """Непустая безопасная причина отказа: сохраняет summary, иначе даёт текст по stop_reason."""
-    if isinstance(summary, str) and summary.strip():
-        return summary if len(summary) <= _FAILURE_TEXT_MAX else summary[:_FAILURE_TEXT_MAX]
-    return _FAILED_STOP_TEXT.get(stop_reason, "аварийная остановка запуска")
+    """Непустая безопасная причина отказа: сохраняет очищенный summary, иначе даёт текст по stop_reason."""
+    text = summary.strip() if isinstance(summary, str) else ""
+    if not text:
+        return _FAILED_STOP_TEXT.get(stop_reason, "аварийная остановка запуска")
+    return text if len(text) <= _FAILURE_TEXT_MAX else text[:_FAILURE_TEXT_MAX]
 
 
 def _task_result(report: ServerRunReport, files: tuple[ManifestEntry, ...], deleted: tuple[str, ...],
