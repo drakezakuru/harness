@@ -17,11 +17,11 @@
 (теги `v0.1.4.x` ↔ `0.1.y` по таблице ниже; `v0.1.5.N` ↔ `0.1.(50+N)`, см. CHANGELOG). Статус берётся из PLAN-QUEUE: `waiting` →
 `in_progress` → `done`; публикация в `done` не входит.
 
-Строка `0.1.5.2` остаётся `in_progress` (не `done`): документы в `sqwidix-v0.1.5.2/` — датированный неизменяемый pre-tag snapshot (`as of 2026-12-30`), а не текущий статус тега, Draft или приёмки. Старый тег `v0.1.5.2` (объект `9cc2936563418e0e6355d4010519aee7fc5ea731` на `main` `5d31c67`) и старый Draft `504125623` — историческая запись, не verified/accepted; замена тега/Draft — planned/conditional после исправленного `main` (включая отдельный не влитый wrapper fix PR #92), нового полного гейта и действия владельца (`post_verification_receipt.state = not-yet-recorded`); публикация не выполнялась.
+Строка `0.1.5.2` закрыта (`done`): после слияния PR #92 (`6c63e0c5`) и PR #93 (`1559f3cd`) и полного `Sqwidix Acceptance Gate` run `52803218813` (5/5 success) аннотированный тег `v0.1.5.2` (`6527047345e7e1805165d8871a37a92b2b767709` → `1559f3cd`) и Draft Release `504335047` (run `52809274621`, 4/4 success) независимо проверены (8/8 ассетов, `sha256sum --strict` 4/4 OK, `cosign` v2.6.1 `Verified OK`, `cmp` docs OK, нативный `arm64` CLI `0.1.52` OK) и опубликованы `2026-12-30T18:22:20Z` (`post_verification_receipt.state = recorded`).
 
 | Версия | Папка | Внутр. версия | Статус | Главный документ |
 |---|---|---|---|---|
-| `0.1.5.2` | `sqwidix-v0.1.5.2/` | `0.1.52` | in_progress | [sqwidix-v0.1.5.2/PLAN.md](./sqwidix-v0.1.5.2/PLAN.md) |
+| `0.1.5.2` | `sqwidix-v0.1.5.2/` | `0.1.52` | done | [sqwidix-v0.1.5.2/PLAN.md](./sqwidix-v0.1.5.2/PLAN.md) |
 | `0.1.5.1` | `sqwidix-v0.1.5.1/` | `0.1.51` | done | [sqwidix-v0.1.5.1/PLAN.md](./sqwidix-v0.1.5.1/PLAN.md) |
 | `0.1.5.0` | `sqwidix-v0.1.5.0/` | `0.1.50` | done | [sqwidix-v0.1.5.0/PLAN.md](./sqwidix-v0.1.5.0/PLAN.md) |
 | `0.1.4.9` | `sqwidix-v0.1.4.9/` | `0.1.20` | done | [sqwidix-v0.1.4.9/PLAN.md](./sqwidix-v0.1.4.9/PLAN.md) |

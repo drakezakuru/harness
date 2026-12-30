@@ -18,14 +18,28 @@
     "status": "historical-record-only-not-verified"
   },
   "replacement": {
-    "status": "planned-conditional",
+    "status": "completed",
     "condition": "repaired main + new full gate + owner action"
   },
   "post_verification_receipt": {
-    "state": "not-yet-recorded"
+    "state": "recorded",
+    "verified_at": "2026-12-30",
+    "tag_oid": "6527047345e7e1805165d8871a37a92b2b767709",
+    "target_commit": "1559f3cd19383664be5c77a75b87b775ba67e730",
+    "draft_id": "504335047",
+    "workflow_run_id": "52809274621",
+    "is_draft": true,
+    "asset_count": 8,
+    "sha256sum": "4/4 OK (--strict); all 8 asset digests matched GitHub",
+    "cosign_verify_blob": "Verified OK (cosign v2.6.1, release-desktop.yml@refs/tags/v0.1.5.2; negative v0.1.5.1 rejected)",
+    "docs_cmp_tag": true,
+    "published_at": "2026-12-30T18:22:20Z"
   }
 }
 -->
+
+> [!NOTE]
+> **Post-verification receipt (`2026-12-30`):** PR #92 (`6c63e0c5`) и PR #93 (`1559f3cd`) слиты в `main`; `Sqwidix Acceptance Gate` run `52803218813` **5/5 success**; тег `v0.1.5.2` пересоздан (`6527047345e7e1805165d8871a37a92b2b767709` → `1559f3cd19383664be5c77a75b87b775ba67e730`), сборка `release-desktop.yml` run `52809274621` **4/4 success**, Draft `504335047` независимо проверен (8/8 ассетов, `sha256sum --strict` 4/4 OK, `cosign` v2.6.1 `Verified OK`, `v0.1.5.1` rejected, `cmp` docs OK, 0 битых `/tmp/sqwidix-engine` shebang'ов, нативные `arm64` `sqwidix`/`harness` `0.1.52` OK) и опубликован (`2026-12-30T18:22:20Z`). Текст ниже сохраняется как датированный pre-tag snapshot.
 
 **Статус документа:** датированный неизменяемый **pre-tag snapshot** (`as of 2026-12-30`, коммит `5d31c67d1f299c1684bb2cdc231a5b1197ee6cdd` до создания тега/Draft); не текущий статус тега, Draft, вложений или приёмки. Старый тег `v0.1.5.2` (объект `9cc2936563418e0e6355d4010519aee7fc5ea731` на `main` `5d31c67`) и старый Draft `504125623` — историческая запись, не verified/accepted и не удаляются. Замена тега/Draft — **planned/conditional** после исправленного `main` (включая отдельный не влитый wrapper fix PR #92), нового полного гейта и действия владельца; на момент записи новая замена не создана и не проверена, `post_verification_receipt.state = not-yet-recorded`, публикация не выполнялась.
 **Ветка/workspace:** `impl/d1-refinement-0152-r31` в изолированном worktree `nextgen-d1-refinement-writer` (база `5d31c67`; owned-документы + узкое расширение `scripts/check-release`; без изменений кода продукта).

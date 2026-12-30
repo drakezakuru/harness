@@ -18,14 +18,34 @@
     "status": "historical-record-only-not-verified"
   },
   "replacement": {
-    "status": "planned-conditional",
+    "status": "completed",
     "condition": "repaired main + new full gate + owner action"
   },
   "post_verification_receipt": {
-    "state": "not-yet-recorded"
+    "state": "recorded",
+    "verified_at": "2026-12-30",
+    "tag_oid": "6527047345e7e1805165d8871a37a92b2b767709",
+    "target_commit": "1559f3cd19383664be5c77a75b87b775ba67e730",
+    "draft_id": "504335047",
+    "workflow_run_id": "52809274621",
+    "is_draft": true,
+    "asset_count": 8,
+    "sha256sum": "4/4 OK (--strict); all 8 asset digests matched GitHub",
+    "cosign_verify_blob": "Verified OK (cosign v2.6.1, release-desktop.yml@refs/tags/v0.1.5.2; negative v0.1.5.1 rejected)",
+    "docs_cmp_tag": true,
+    "published_at": "2026-12-30T18:22:20Z"
   }
 }
 -->
+
+> [!NOTE]
+> **Post-verification receipt (`2026-12-30`, закрывающая запись на `main` поверх тега `v0.1.5.2`):**
+> - Финальный `main` тега: `1559f3cd19383664be5c77a75b87b775ba67e730` (parent `6c63e0c5c332e126ac57d2ef13ad343ff950ebb0`, PR #92 wrapper fix + PR #93 D1 docs).
+> - `Sqwidix Acceptance Gate` run `52803218813`: **5/5 success** (`docs-and-guards`, `desktop-native`, `server-and-pg`, `desktop-renderer`, `core-and-wheels`).
+> - Аннотированный тег `v0.1.5.2`: OID `6527047345e7e1805165d8871a37a92b2b767709` (`type=tag` → `1559f3cd19383664be5c77a75b87b775ba67e730`).
+> - `Build signed Sqwidix Linux installers` (`release-desktop.yml`) run `52809274621`: **4/4 success** (`arm64`, `x64`, `sign`, `publish-release`).
+> - Независимая проверка Draft `504335047` (`isDraft=true` на момент проверки): 8 регулярных файлов, все 8 SHA-256 совпали с GitHub (`Sqwidix-Electron-0.1.52-linux-arm64.deb` 146 943 888 B `881a34e0...`, `Sqwidix-Electron-0.1.52-linux-x64.deb` 164 418 712 B `587091fc...`); `sha256sum -c --strict SHA256SUMS` 4/4 OK; `cosign verify-blob` (v2.6.1) `Verified OK` для `release-desktop.yml@refs/tags/v0.1.5.2` (негативная проверка `v0.1.5.1` отклонена); `cmp` `ACCEPTANCE-EVIDENCE.md` и `USER-GUIDE.md` с `1559f3cd` OK; 0 битых `/tmp/sqwidix-engine` shebang'ов в обоих `.deb`; нативные `arm64` обёртки `sqwidix` и `harness` из распакованного `/opt/Sqwidix Electron/resources/sqwidix-engine/python/bin` выполнились с `rc=0` и вывели `sqwidix 0.1.52`.
+> - Публикация выполнена после полной проверки: `draft=false`, `published_at=2026-12-30T18:22:20Z`. Текст ниже сохраняется как датированный pre-tag snapshot.
 
 **Статус документа:** датированный неизменяемый **pre-tag snapshot** (`as of 2026-12-30`, коммит `5d31c67d1f299c1684bb2cdc231a5b1197ee6cdd` до создания тега/Draft); не текущий статус тега, Draft, вложений или приёмки. Историческая запись: старый тег `v0.1.5.2` (объект `9cc2936563418e0e6355d4010519aee7fc5ea731` на `main` `5d31c67d1f299c1684bb2cdc231a5b1197ee6cdd`) и старый Draft `504125623` — исторические артефакты; они не заявляются как verified/accepted и не удаляются. Замена тега/Draft — **planned/conditional** после исправленного `main` (включая отдельный wrapper fix PR #92, которого ещё нет в actual `main` `5d31c67`), нового полного гейта и действия владельца; на момент записи новая замена не создана и не проверена, `post_verification_receipt.state = not-yet-recorded`, публикация не выполнялась.
 **Целевая внутренняя версия:** `0.1.52` (тег `v0.1.5.2` ↔ `0.1.52`). В фактическом `main` `5d31c67d1f299c1684bb2cdc231a5b1197ee6cdd` все пять version-литералов равны `0.1.52`, `scripts/check-release` присутствует (узко расширен в r31; dir-fd/O_NOFOLLOW, лимит 1 MiB, `re.MULTILINE`).
