@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import os
 import platform
+import re
 import shutil
 import stat
 import subprocess
@@ -118,6 +119,30 @@ def _generated_headers(interpreter: Path) -> tuple[str, ...]:
     )
 
 
+def _build_time_path_tokens(engine: Path, interpreter: Path) -> tuple[str, ...]:
+    paths = []
+    for path in (engine, engine.resolve(), interpreter, interpreter.resolve()):
+        paths.extend((str(path), path.as_posix()))
+    return tuple(dict.fromkeys(paths))
+
+
+def _validate_generated_alias_body(body: str, engine: Path, interpreter: Path, alias: Path) -> None:
+    stripped = [line.strip() for line in body.splitlines()]
+    if ("from sqwidix.cli import main" not in stripped
+            or "sys.exit(main())" not in stripped
+            or not any(line in ("if __name__ == '__main__':", 'if __name__ == "__main__":')
+                       for line in stripped)
+            or "\x00" in body):
+        raise ValueError(f"console script alias has unexpected contents: {alias}")
+    if any(token and token in body for token in _build_time_path_tokens(engine, interpreter)):
+        raise ValueError(f"console script alias contains a build-time path: {alias}")
+    # Reject absolute path tokens (for example a leftover /tmp build path in a
+    # comment) while accepting the ordinary pip boilerplate, which has no
+    # leading-slash path tokens.
+    if re.search(r"(?:^|[\s'\"=(:,;#])/[^\s'\");,]+", body, re.MULTILINE):
+        raise ValueError(f"console script alias contains an absolute path: {alias}")
+
+
 def normalize_console_scripts(engine: Path) -> None:
     """Replace the build-time shebang of the two generated pip aliases.
 
@@ -161,14 +186,7 @@ def normalize_console_scripts(engine: Path) -> None:
         body = next((text[len(header):] for header in headers if text.startswith(header)), None)
         if body is None:
             raise ValueError(f"console script alias has an unexpected shebang: {alias}")
-        lines = body.splitlines()
-        if (not any(line == "from sqwidix.cli import main" for line in lines)
-                or not any(line.strip() in ("if __name__ == '__main__':", 'if __name__ == "__main__":')
-                           for line in lines)
-                or not any(line.strip() == "sys.exit(main())" for line in lines)
-                or "\x00" in body
-                or str(interpreter) in body):
-            raise ValueError(f"console script alias has unexpected contents: {alias}")
+        _validate_generated_alias_body(body, engine, interpreter, alias)
         planned.append((alias, alias_stat, (ALIAS_HEADER + body).encode("utf-8")))
 
     for alias, alias_stat, data in planned:
