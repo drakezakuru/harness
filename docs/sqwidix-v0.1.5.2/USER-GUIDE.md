@@ -26,7 +26,7 @@ python3 -m venv .venv
 
 ### Desktop (Electron-only)
 
-Desktop — только Electron: Tauri/Rust Desktop удалён в `0.1.4.0.7`, лицензия `harness-app/` остаётся AGPL-3.0-or-later. Workflow `.github/workflows/release-desktop.yml` собирает подписанные Linux `.deb` для архитектур `x64` и `arm64` и прикрепляет их вместе с `docs/sqwidix-<tag>/ACCEPTANCE-EVIDENCE.md` и `USER-GUIDE.md` к создаваемому **Draft Release** (сам Draft не публикуется). Имя файла — `Sqwidix-Electron-<внутренняя версия>-linux-<x64|arm64>.deb` (целевая внутренняя версия `0.1.52`; mapping тега `v0.1.5.x` ↔ `0.1.5x`).
+Desktop — только Electron: Tauri/Rust Desktop удалён в `0.1.4.0.7`, лицензия `harness-app/` остаётся AGPL-3.0-or-later. Workflow `.github/workflows/release-desktop.yml` собирает подписанные Linux `.deb` для архитектур `x64` и `arm64` и прикрепляет их вместе с `docs/sqwidix-<tag>/ACCEPTANCE-EVIDENCE.md` и `USER-GUIDE.md` к создаваемому **Draft Release** (сам Draft не публикуется). Имя файла — `Sqwidix-Electron-<внутренняя версия>-linux-<x64|arm64>.deb` (целевая внутренняя версия `0.1.52`; отображение тега: `v0.1.5.N` ↔ `0.1.(50+N)`).
 
 > Примечание о документации: `README.md` и `harness-app/README.md` в базе `3ced760` ещё содержат устаревшие или неточные подсказки (Tauri v2/AppImage в `harness-app/README.md`; `amd64` и отсутствие упоминания Draft в корневом `README.md`). Эти файлы вне ownership данного docs-прохода и не исправлялись; расхождения перечислены в [WORK.md](./WORK.md) и [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md).
 
@@ -41,13 +41,15 @@ Desktop — только Electron: Tauri/Rust Desktop удалён в `0.1.4.0.7
   - `investigate-once --seconds <seconds>` — read-only разбор sealed offline evidence manifest внутри fixture-root;
   - `conformance-once --workers <1|2> --seconds <seconds> [--verify <prior-report>]` — измерение serial/ordered-two-worker conformance на sealed offline bundle, без провайдеров;
   - `--root` в CLI отклоняется (`root:prebound_adapter_required`): для реального worktree нужен явный prebound adapter, а не CLI-аргумент.
-- **`python -m sqwidix.nextgen_provider_cli <command> --composition <file> --state-dir <dir> [--harness-config <file>]`** (по умолчанию `<file>` — `/home/ubuntu/.config/sqwidix/harness.toml`; для offline-подготовки также доступны `--source-repository`/`--fixture-root`, `--output-dir` и явные `--base-url`/`--model`/`--key-file`):
+- **`python -m sqwidix.nextgen_provider_cli`** — две группы команд:
+  - **По существующей композиции:** `validate`, `run-offline`, `inspect-once`, `run-once`, `status`, `stop` принимают `--composition <file> --state-dir <dir> [--harness-config <file>]`; `integrate-once` принимает те же `--composition`/`--state-dir`/`--harness-config` плюс `--destination <repo> --branch <branch> [--apply]`. `--harness-config` по умолчанию указывает на owner-specific литерал `/home/ubuntu/.config/sqwidix/harness.toml` из кода — в изолированных и offline-проверках всегда передавайте собственный временный файл; документация не читает реальные секреты и не заявляет реальный `~`/HOME.
+  - **Подготовка (не принимают `--composition`/`--harness-config`):** `prepare-once` и `prepare-live-once` используют собственные аргументы: `--source-repository <repo>` **или** `--fixture-root <dir>` (для `prepare-live-once` — только существующий `--source-repository`), `--branch`, `--program-id`, `--task-id`, `--target`, `--content`, опциональный `--target-edit-source-sha256`, явные `--base-url`, `--model`, `--key-file`, `--seconds` (по умолчанию 30), `--output-dir`, `--state-dir` (подготовкой не создаётся); `prepare-live-once` дополнительно требует `--upstream-base-sha`, `--upstream-base-tree`, `--proposal-ack-id`, `--proposal-ack-path` (будущий ACK остаётся отдельным и здесь не создаётся/не расходуется).
   - `validate` — проверка композиции без провайдер-вызовов и без создания candidate;
   - `run-offline` — только literal loopback fixtures;
   - `inspect-once` — read-only повторное открытие state/receipt (`--recovery`, `--as-of-unix-s ...`);
   - `status`/`stop` — без провайдер-вызовов;
-  - `prepare-once` — сборка offline-loopback входного набора без чтения секретов/провайдеров;
-  - `prepare-live-once` — сборка live-предложения (owner ACK остаётся отдельным и здесь не создаётся/не расходуется);
+  - `prepare-once` — сборка offline-loopback входного набора без чтения секретов/провайдеров (передаёт `--output-dir` и будущий `--state-dir`, который подготовкой не создаётся);
+  - `prepare-live-once` — сборка live-предложения без провайдер-вызовов/секретов и без создания/расходования owner ACK;
   - `run-once` — граница live-запуска, требующая точный одноразовый owner ACK `--live-ack <file>` (проверяется до разрешения секретов); offline-композиция на `run-once` отклоняется;
   - `integrate-once --destination <repo> --branch <branch>` — без `--apply` строго read-only; `--live-ack`/`--resume` отклоняются;
   - `--pair-reviews` принимается только для `validate`/`run-offline`/`run-once`; `run-once --pair-reviews` отклоняется до чтения credentials/ACK (`provider:pair_live_requires_distinct_ack`).

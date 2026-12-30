@@ -3,10 +3,12 @@
 **Статус:** release candidate, `in_progress` (pre-tag).
 **Внутренняя версия (целевая):** `0.1.52`; отображение тега: `v0.1.5.2` ↔ `0.1.52`.
 **Фактическая база:** публичный `main` `3ced760266c303d13b6b1a01fd475c02ead1d984` (tree `d0895eb8a363a8c46fc4013cc282d9c9c74c8331`, parent `a060533b5816f71b34b505f79454aa3b1733dc77`); PR #80 влит 2026-12-30 11:42:19Z. Относительно тега `v0.1.5.1` (`75db3fa`) — 91 коммит и 244 изменённых файла.
-**Ветка документации:** `impl/release-docs-0152-r21` (worktree `/home/ubuntu/worktrees/nextgen-release-docs-r21`, база `3ced760`).
+**Ветка документации:** `impl/release-docs-0152-r21` в изолированном docs-worktree `nextgen-release-docs-r21` (база `3ced760`; базовый docs-коммит `53cd9d3`, эта правка — поверх него).
 
 > [!IMPORTANT]
-> Это документы и данные **release candidate** для последующего гейта. Финальный полный гейт, CI `Sqwidix Acceptance Gate`/nightly, аннотированный тег `v0.1.5.2`, Draft Release и независимая проверка вложений ещё **не выполнены и не подтверждены**. Публикация не выполнялась. Литералы версии в version-файлах (`harness/pyproject.toml`, `harness-remote/pyproject.toml`, `harness-app/package.json`, `__init__.py`) в этой ветке ещё `0.1.51`: их поднимает отдельная зона Writer A в своём worktree; в `scripts/check-release` в базе `3ced760` отсутствует, поэтому локальная проверка его контракта не запускалась.
+> Это документы и данные **release candidate** для последующего гейта. Финальный полный гейт, CI `Sqwidix Acceptance Gate`/nightly, аннотированный тег `v0.1.5.2`, Draft Release и независимая проверка вложений ещё **не выполнены и не подтверждены**. Публикация не выполнялась.
+>
+> **Составной кандидат vs историческая docs-база:** в составном релиз-кандидате PR82 (проверенный head `3edf66c` до этой docs-правки) пять version-литералов (`harness/pyproject.toml`, `harness/src/harness/__init__.py`, `harness-remote/pyproject.toml`, `harness-remote/src/harness_remote/__init__.py`, `harness-app/package.json`) уже равны `0.1.52`, `scripts/check-release` присутствует и проходит локальную проверку контракта релиза, статусы — `in_progress`. Историческая запись изолированной docs-зоны на базе `3ced760` (docs-коммит `53cd9d3`) фиксировала `0.1.51` в version-файлах и отсутствие `scripts/check-release`; эта правка меняет только owned-документы.
 
 ## 1. Главный фокус
 
@@ -29,7 +31,7 @@
 - **Ядро на stdlib:** `harness/pyproject.toml` остаётся с `dependencies = []`; новых зависимостей нет.
 - **Безопасность:** секреты не попадают в git, логи, промпты, JSONL или renderer; тесты и проверки — без реальных провайдеров, ключей и реального `~`.
 - **Опасные действия запрещены:** этот контур не создаёт тег, Draft, публикацию, деплой, PR/merge в `main`, force-push, не вызывает провайдеров и не устанавливает пакеты.
-- **Границы файлов:** изменяются только owned-пути: `CHANGELOG.md`, `docs/sqwidix-v0.1.5.2/{PLAN,WORK,ACCEPTANCE-EVIDENCE,USER-GUIDE}.md`, `docs/PLAN-QUEUE.md`, `docs/README.md`, `docs/harness/РАСШИРЕНИЯ.md`, `docs/NEXTGEN-PROVIDER-COMPOSITION.md`. Version-файлы, `scripts/check-release`, workflows, тесты, `harness-app` docs/source и прочие файлы не редактируются.
+- **Границы файлов:** изменяются только owned-пути: `CHANGELOG.md`, `docs/sqwidix-v0.1.5.2/{PLAN,WORK,ACCEPTANCE-EVIDENCE,USER-GUIDE}.md`, `docs/PLAN-QUEUE.md`, `docs/README.md`, `docs/harness/РАСШИРЕНИЯ.md`, `docs/NEXTGEN-PROVIDER-COMPOSITION.md`. Version-файлы, `scripts/check-release`, workflows, тесты, `harness-app` docs/source и прочие файлы этим docs-писателем не редактируются; в составном кандидате version-литералы `0.1.52` и `scripts/check-release` приходят из отдельных зон.
 - **Новые skill-файлы/AGENTS.md** не добавляются и не меняются.
 
 ## 4. Проверочный чек-лист
@@ -42,10 +44,14 @@
 - [x] Пять guards из корня worktree: `./scripts/check-docs`, `python3 scripts/secret_scan.py`, `python3 scripts/rename_guard.py`, `python3 scripts/gen_secret_paths.py --check`, `python3 scripts/unwired_guard.py`.
 - [x] Точечный контрактный тест `harness/tests/test_phase_m_extensions.py` после правки строки `nextgen` в `РАСШИРЕНИЯ.md` (через venv Python).
 
+Составной кандидат (вне изолированного docs-worktree; этим docs-писателем не редактировалось):
+
+- [x] Пять version-литералов в составном кандидате уже `0.1.52` (в исторической docs-базе `3ced760` было `0.1.51`).
+- [x] `scripts/check-release` присутствует в составном кандидате и проходит локальную проверку контракта релиза (`v0.1.5.2` ↔ `0.1.52`, статусы `in_progress`); в базе `3ced760` скрипта не было.
+
 Ожидает выполнения вне этой ветки/писателя (не заявляется как выполненное):
 
 - [ ] Финальный полный гейт на смерженном кандидате: сьют, `acceptance.yml` 5/5, `nightly.yml`, guards, Desktop-проверки (числа и run id — только из машинных источников после фактического прогона).
-- [ ] Бамп версии `0.1.51` → `0.1.52` в version-файлах (зона Writer A) и проверка консистентности статусов (`check-release`/guard Writer B).
 - [ ] Аннотированный тег `v0.1.5.2`, сборка Draft Release workflow `release-desktop.yml`, независимая проверка вложений (`isDraft`, число вложений, `sha256sum --check --strict`, `cosign verify-blob`, совпадение вложенных документов с тегом).
 - [ ] Решение владельца о публикации (в `done` не входит; не запрашивается этим документом).
 

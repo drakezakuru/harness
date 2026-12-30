@@ -1,9 +1,9 @@
 # Sqwidix v0.1.5.2 — журнал работ (`WORK.md`)
 
-**Ветка:** `impl/release-docs-0152-r21` (worktree `/home/ubuntu/worktrees/nextgen-release-docs-r21`)
+**Ветка:** `impl/release-docs-0152-r21` (изолированный docs-worktree `nextgen-release-docs-r21`; база `3ced760`, базовый docs-коммит `53cd9d3`)
 **Фактическая база:** `main` `3ced760266c303d13b6b1a01fd475c02ead1d984` (tree `d0895eb8a363a8c46fc4013cc282d9c9c74c8331`, parent `a060533b5816f71b34b505f79454aa3b1733dc77`; PR #80 влит 2026-12-30 11:42:19Z)
-**Целевая внутренняя версия:** `0.1.52` (тег `v0.1.5.2` ↔ `0.1.52`); в этой ветке version-литералы ещё `0.1.51` — бамп делает отдельная зона Writer A.
-**Статус:** release candidate, `in_progress` (pre-tag).
+**Версия:** целевая `0.1.52` (тег `v0.1.5.2` ↔ `0.1.52`). В составном релиз-кандидате PR82 (проверенный head `3edf66c` до этой docs-правки) пять version-литералов уже `0.1.52` и `scripts/check-release` присутствует/проходит; историческая docs-база `3ced760` (docs-коммит `53cd9d3`) фиксировала `0.1.51` без `scripts/check-release`.
+**Статус:** release candidate, `in_progress` (pre-tag; финальный гейт/тег/Draft pending).
 **План:** [PLAN.md](./PLAN.md)
 
 ## Статус работ
@@ -16,6 +16,7 @@
 - [x] `docs/harness/РАСШИРЕНИЯ.md`: строка `nextgen` приведена к фактической поверхности `start`/`status`/`stop`/`run-once`/`investigate-once`/`conformance-once` (fixture-only, без провайдеров/сервисов).
 - [x] `docs/NEXTGEN-PROVIDER-COMPOSITION.md`: добавлена историческая пометка о начальной offline-фазе и актуальной поверхности/лимитах `sqwidix.nextgen_provider_cli`; существующие факты сохранены.
 - [x] Локальные docs-проверки, guards и точечный контрактный тест выполнены в worktree; фактические команды и результаты — в [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md).
+- [x] Правка после ревью PR82 (P2-1/P3): разделены историческая docs-база (`3ced760`, `0.1.51`, без `check-release`) и составной кандидат (пять литералов `0.1.52`, `scripts/check-release` присутствует/проходит); исправлены synopsis `nextgen_provider_cli` (подготовительные команды без `--composition`/`--harness-config`), mapping тегов `v0.1.5.N` ↔ `0.1.(50+N)` и абсолютные writer-пути.
 - [ ] Финальный полный гейт/CI (`acceptance.yml`, `nightly.yml`, сьют, Desktop) на смерженном кандидате — **pending**, не выполнялся этим писателем.
 - [ ] Аннотированный тег `v0.1.5.2` и Draft Release с независимой проверкой вложений — **pending**, не выполнялись и не подтверждены.
 - [ ] Публикация — **не выполнялась**; отдельное решение владельца, в `done` не входит.
@@ -32,7 +33,7 @@
 - `docs/harness/РАСШИРЕНИЯ.md`
 - `docs/NEXTGEN-PROVIDER-COMPOSITION.md`
 
-Другие файлы не изменялись. Version-файлы, `scripts/check-release`, `.github/workflows/*`, тесты, `harness-app/**`, `README.md`, `harness-app/README.md`, `harness-app/packaging/Sqwidix.appdata.xml`, `scripts/unwired-allowlist.json` вне ownership.
+Другие файлы этим docs-писателем не изменялись. Version-файлы, `scripts/check-release`, `.github/workflows/*`, тесты, `harness-app/**`, `README.md`, `harness-app/README.md`, `harness-app/packaging/Sqwidix.appdata.xml`, `scripts/unwired-allowlist.json` вне ownership; в составном кандидате version-литералы `0.1.52` и `scripts/check-release` приходят из отдельных зон.
 
 ## Известные расхождения документации вне owned-зоны (не исправлялись)
 
@@ -43,6 +44,6 @@
 
 ## Зависимости и решения вне зоны
 
-- Бамп версии `0.1.51` → `0.1.52` в `harness/pyproject.toml`, `harness/src/harness/__init__.py`, `harness-remote/pyproject.toml`, `harness-remote/src/harness_remote/__init__.py`, `harness-app/package.json` и связанные version-файлы выполняет отдельная зона Writer A; в этой ветке они не редактировались.
-- `scripts/check-release` в базе `3ced760` отсутствует; контракт статусов Guard Writer B проверяется вне этого worktree. Строки `docs/README.md` и `docs/PLAN-QUEUE.md` приведены к требуемому контракту: `0.1.5.2` — `in_progress`, `0.1.52`; `0.1.5.0`/`0.1.5.1` — `done`, `0.1.50`/`0.1.51`; `0.1.4.5` — `done`.
+- **Историческая docs-зона:** изолированный docs-worktree на базе `3ced760` (docs-коммит `53cd9d3`) не содержал bump-литералов (`0.1.51`) и `scripts/check-release`; локальные docs-проверки и guards в [ACCEPTANCE-EVIDENCE.md](./ACCEPTANCE-EVIDENCE.md) относятся к этому снимку.
+- **Текущий составной релиз-кандидат:** в PR82 (проверенный head `3edf66c` до этой docs-правки) пять version-литералов (`harness/pyproject.toml`, `harness/src/harness/__init__.py`, `harness-remote/pyproject.toml`, `harness-remote/src/harness_remote/__init__.py`, `harness-app/package.json`) уже `0.1.52`, `scripts/check-release` присутствует и проходит локальную проверку контракта релиза (`v0.1.5.2` ↔ `0.1.52`), статусы — `in_progress`. Эти файлы не редактировались данным docs-писателем; `docs/README.md` и `docs/PLAN-QUEUE.md` приведены к контракту: `0.1.5.2` — `in_progress`, `0.1.52`; `0.1.5.0`/`0.1.5.1` — `done`, `0.1.50`/`0.1.51`; `0.1.4.5` — `done`.
 - `r20` (header Share/transcript) не заявляется как влитый в `main`/включённый в эти документы; упоминание отсутствует до подтверждённого merge координатором/Root.

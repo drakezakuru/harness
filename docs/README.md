@@ -14,7 +14,7 @@
 
 Папка версии содержит план (`PLAN.md`, `PHASES.md`, `decisions.json`), а после гейта — `WORK.md`,
 `ACCEPTANCE-EVIDENCE.md` и `USER-GUIDE.md`. Внутренняя версия — semver пакетов и `.deb`
-(теги `v0.1.4.x` ↔ `0.1.y`, `v0.1.5.x` ↔ `0.1.5x`, см. CHANGELOG). Статус берётся из PLAN-QUEUE: `waiting` →
+(теги `v0.1.4.x` ↔ `0.1.y` по таблице ниже; `v0.1.5.N` ↔ `0.1.(50+N)`, см. CHANGELOG). Статус берётся из PLAN-QUEUE: `waiting` →
 `in_progress` → `done`; публикация в `done` не входит.
 
 | Версия | Папка | Внутр. версия | Статус | Главный документ |
