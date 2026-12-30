@@ -3,11 +3,19 @@
 from __future__ import annotations
 
 import os
+import stat
 from pathlib import Path
 
 import pytest
 
-from sqwidix.atomic_write import ConflictError, atomic_write_bytes, atomic_write_text, sha256_bytes
+from sqwidix.atomic_write import (
+    ConflictError,
+    atomic_write_bytes,
+    atomic_write_text,
+    safe_append_private_line,
+    safe_open_read_bytes,
+    sha256_bytes,
+)
 from sqwidix.patch import apply_search_replace, apply_unified_diff
 from sqwidix.port import ToolError
 from sqwidix.snapshot import create_snapshot
@@ -166,4 +174,74 @@ def test_fuzzy_rejects_python_indent_shift_and_crlf_binary_preserved(tmp_path: P
     (ws / "bin.dat").write_bytes(b"\x00\x01\x02hello\n")
     with pytest.raises(ToolError, match="бинарный"):
         apply_unified_diff(ws, "--- a/bin.dat\n+++ b/bin.dat\n@@ -1 +1 @@\n-hello\n+bye\n")
+
+
+def _write_append_sentinel(path: Path) -> Path:
+    path.write_bytes(b"KEEP\n")
+    os.chmod(path, 0o644)
+    return path
+
+
+def _assert_append_sentinel_untouched(path: Path) -> None:
+    assert path.read_bytes() == b"KEEP\n"
+    assert stat.S_IMODE(os.lstat(path).st_mode) == 0o644
+
+
+def test_safe_append_private_line_rejects_parent_escape_before_mutation(tmp_path: Path) -> None:
+    pinned = tmp_path / "pinned"
+    pinned.mkdir()
+    outside = _write_append_sentinel(tmp_path / "outside.txt")
+    with pytest.raises(ToolError):
+        safe_append_private_line(pinned, "../outside.txt", "EVIL\n")
+    _assert_append_sentinel_untouched(outside)
+
+
+def test_safe_append_private_line_rejects_absolute_path_before_mutation(tmp_path: Path) -> None:
+    pinned = tmp_path / "pinned"
+    pinned.mkdir()
+    outside = _write_append_sentinel(tmp_path / "outside.txt")
+    with pytest.raises(ToolError):
+        safe_append_private_line(pinned, str(outside), "EVIL\n")
+    _assert_append_sentinel_untouched(outside)
+
+
+def test_safe_append_private_line_rejects_intermediate_symlink_before_mutation(tmp_path: Path) -> None:
+    pinned = tmp_path / "pinned"
+    pinned.mkdir()
+    outside_dir = tmp_path / "outside_dir"
+    outside_dir.mkdir()
+    outside = _write_append_sentinel(outside_dir / "outside.txt")
+    (pinned / "escape").symlink_to(outside_dir, target_is_directory=True)
+    with pytest.raises(ToolError):
+        safe_append_private_line(pinned, "escape/outside.txt", "EVIL\n")
+    _assert_append_sentinel_untouched(outside)
+    assert [entry.name for entry in outside_dir.iterdir()] == ["outside.txt"]
+
+
+def test_safe_append_private_line_single_name_appends_and_stays_0600(tmp_path: Path) -> None:
+    pinned = tmp_path / "pinned"
+    pinned.mkdir()
+    target = pinned / "notes.jsonl"
+    target.write_bytes(b"KEEP\n")
+    os.chmod(target, 0o644)
+    safe_append_private_line(pinned, "notes.jsonl", "APPENDED\n")
+    assert target.read_bytes() == b"KEEP\nAPPENDED\n"
+    assert stat.S_IMODE(os.lstat(target).st_mode) == 0o600
+    assert [entry.name for entry in pinned.iterdir()] == ["notes.jsonl"]
+
+
+def test_safe_append_private_line_nested_relative_control_matches_safe_reader(tmp_path: Path) -> None:
+    pinned = tmp_path / "pinned"
+    pinned.mkdir()
+    nested = pinned / "sub"
+    nested.mkdir()
+    target = nested / "notes.jsonl"
+    target.write_bytes(b"KEEP\n")
+    os.chmod(target, 0o644)
+    safe_append_private_line(pinned, "sub/notes.jsonl", "NESTED\n")
+    assert target.read_bytes() == b"KEEP\nNESTED\n"
+    assert stat.S_IMODE(os.lstat(target).st_mode) == 0o600
+    raw, digest, _ = safe_open_read_bytes(pinned, "sub/notes.jsonl")
+    assert raw == b"KEEP\nNESTED\n"
+    assert digest == sha256_bytes(raw)
 
