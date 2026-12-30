@@ -2990,7 +2990,8 @@ class AgentLoop:
             lim_str = str(lim_raw) if lim_raw is not None else (rich_rep if isinstance(rich_rep, str) else "")
             assumptions = (redact(value.strip()) for value in p.get("assumptions", []))
             self._assumptions = tuple(dict.fromkeys((*self._assumptions, *assumptions)))
-            return self._finish(reason, str(p["summary"]), partial, lim_str, rich_report=rich_rep, finish_params=p)
+            return self._finish(reason, str(p["summary"]), partial, lim_str, rich_report=rich_rep,
+                                finish_params=p, abort_effect=self._interrupted_abort_effect())
         if action.type == "jev_ask":
             self._set_activity("ожидаю оценку JEV")
             verdict = self.gate.ask(self.step, str(action.params["question"]))
@@ -3878,7 +3879,9 @@ class AgentLoop:
         """Narrow effect truth for plan_* handlers without a tool dispatch boundary.
 
         plan_write/plan_split success proves the artifact/zones write; plan_run
-        merge proof is not local, so it stays unknown under interrupt.
+        merge proof is not local, so it stays unknown under interrupt. Call this
+        again after every callback/yield (gate, observer, _done_step) because an
+        interrupt requested there must not overwrite the known commit with none.
         """
         cancel = self.s.cancel
         if cancel is None or not cancel.is_interrupt:
@@ -3887,6 +3890,14 @@ class AgentLoop:
             cancel.set_effect("applied", promote=True)
         elif action_type == "plan_run":
             cancel.set_effect("unknown", promote=True)
+
+    def _interrupted_abort_effect(self) -> str:
+        """Abort effect for a plan_* terminal report when interrupt arrived after commit."""
+        cancel = self.s.cancel
+        if cancel is None or not cancel.is_interrupt:
+            return "none"
+        effect = str(cancel.effect)
+        return effect if effect in ("none", "applied", "unknown") else "none"
 
     def _aborted_step_result(self, action: Action, label: str, cancel: CancelToken, *,
                              tool_failed: bool = False) -> Report:
@@ -3921,6 +3932,7 @@ class AgentLoop:
     def _save_finish_plan(self, action: Action, rich_rep: str | dict[str, Any]) -> str | dict[str, Any]:
         """In the Plan phase even a plain finish leaves a plan artifact behind."""
         if self._pending_plan is not None:
+            self._note_committed_effect("plan_write")
             if isinstance(rich_rep, dict):
                 return {**rich_rep, **self._pending_plan.review_payload()}
             return self._pending_plan.review_payload()
@@ -3939,7 +3951,9 @@ class AgentLoop:
                 "checks": details.get("checks"),
             })
         except (PlanModeError, OSError):
+            self._note_interrupted_effect("unknown")
             return rich_rep
+        self._note_committed_effect("plan_write")
         return artifact.review_payload()
 
     def _review_finish_plan(self, action: Action, label: str, rich_rep: str | dict[str, Any]) -> Report | None:
@@ -3959,29 +3973,37 @@ class AgentLoop:
         try:
             decision = gate(payload)
         except Exception:  # noqa: BLE001 — the gate must not crash the loop
+            self._note_committed_effect("plan_write")
             return self._finish("verification_failed", "ревью плана не удалось", True,
-                                pause_reason=PAUSE_VERIFIER_FAILED)
+                                pause_reason=PAUSE_VERIFIER_FAILED,
+                                abort_effect=self._interrupted_abort_effect())
+        self._note_committed_effect("plan_write")
         verdict = str((decision or {}).get("decision") or "stop")
         note = redact(str((decision or {}).get("note") or ""))[:2000]
         if verdict == "approve":
             self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": "plan.approved",
                                         "plan_id": payload["plan_id"], "decision": "approve"})
             self._line(f"ревью плана: approve ({payload['plan_id']}); режим build — со следующего запуска")
+            self._note_committed_effect("plan_write")
             return self._finish("finish", f"план одобрен владельцем: {payload['plan_path']}", False,
-                                rich_report={**rich_rep, "approved": True})
+                                rich_report={**rich_rep, "approved": True},
+                                abort_effect=self._interrupted_abort_effect())
         if verdict == "revise":
             self._line(f"ревью плана: revise — {note or 'без комментария'}")
             self._done_step(action, label, "plan revise",
                             f"План {payload['plan_id']} записан. Владелец просит доработать: "
                             + (note or "без комментария") + ". Скорректируй план и вызови plan_write или finish снова.")
+            self._note_committed_effect("plan_write")
             # Tell the finish handler to continue the run instead of ending it, and let the
             # next finish (or plan_write) write a new revision instead of reusing this one.
             self._finish_plan_revised = True
             self._pending_plan = None
             return None
         self._done_step(action, label, "plan stopped", f"План {payload['plan_id']} записан. Владелец не одобрил план.")
+        self._note_committed_effect("plan_write")
         return self._finish("stopped", "ревью плана остановлено владельцем", True,
-                            rich_report=payload, pause_reason="interrupted")
+                            rich_report=payload, pause_reason="interrupted",
+                            abort_effect=self._interrupted_abort_effect())
 
     def _plan_write(self, action: Action, label: str) -> Report | None:
         """Write the only allowed Plan-phase file and hand it to the owner (S139-18)."""
@@ -3995,15 +4017,21 @@ class AgentLoop:
         gate = self.s.plan_gate
         if gate is None:
             self._done_step(action, label, "waiting_plan", written)
+            self._note_committed_effect("plan_write")
             return self._finish("waiting_plan", f"план записан и ждёт ревью владельца: {artifact.path}",
-                                True, rich_report=artifact.review_payload())
+                                True, rich_report=artifact.review_payload(),
+                                abort_effect=self._interrupted_abort_effect())
         self._set_activity("ожидаю ревью плана владельцем")
         try:
             decision = gate(artifact.review_payload())
         except Exception as exc:  # noqa: BLE001 — the gate must not crash the loop
+            self._note_committed_effect("plan_write")
             self._done_step(action, label, "ошибка ревью", redact(f"ревью плана не удалось: {type(exc).__name__}"))
+            self._note_committed_effect("plan_write")
             return self._finish("verification_failed", "ревью плана не удалось", True,
-                                pause_reason=PAUSE_VERIFIER_FAILED)
+                                pause_reason=PAUSE_VERIFIER_FAILED,
+                                abort_effect=self._interrupted_abort_effect())
+        self._note_committed_effect("plan_write")
         verdict = str((decision or {}).get("decision") or "stop")
         note = redact(str((decision or {}).get("note") or ""))[:2000]
         if verdict == "approve":
@@ -4011,17 +4039,22 @@ class AgentLoop:
                                         "plan_id": artifact.plan_id, "decision": "approve"})
             self._line(f"ревью плана: approve ({artifact.plan_id}); режим build — со следующего запуска")
             self._done_step(action, label, "plan approved", written + " План одобрен; режим build — со следующего запуска.")
+            self._note_committed_effect("plan_write")
             return self._finish("finish", f"план одобрен владельцем: {artifact.path}", False,
-                                rich_report={**artifact.review_payload(), "approved": True})
+                                rich_report={**artifact.review_payload(), "approved": True},
+                                abort_effect=self._interrupted_abort_effect())
         if verdict == "revise":
             self._line(f"ревью плана: revise — {note or 'без комментария'}")
             self._done_step(action, label, "plan revise",
                             written + (" Владелец просит доработать: " + (note or "без комментария")
                                        + ". Скорректируй план и вызови plan_write снова."))
+            self._note_committed_effect("plan_write")
             return None
         self._done_step(action, label, "plan stopped", written + " Владелец не одобрил план.")
+        self._note_committed_effect("plan_write")
         return self._finish("stopped", "ревью плана остановлено владельцем", True,
-                            rich_report=artifact.review_payload(), pause_reason="interrupted")
+                            rich_report=artifact.review_payload(), pause_reason="interrupted",
+                            abort_effect=self._interrupted_abort_effect())
 
     # --- S133-10: критерии приёмки в цикле ---
     def _install_acceptance(self, board: AcceptanceBoard | None) -> None:
@@ -4147,10 +4180,13 @@ class AgentLoop:
             "run_id": report["run_id"], "zones": len(report["zones"]),
             "waves": len(report["waves"]), "plan_sha256": report["plan_sha256"],
         })
+        self._note_committed_effect("plan_split")
         summary = (f"plan_split {report['run_id']}: зон={len(report['zones'])}, "
                    f"волн={len(report['waves'])}, base={report['base_sha'][:12]}, "
                    f"zones.json=<session>/zones/{report['run_id']}/zones.json")
-        return self._done_step(action, label, "ok", summary)
+        done = self._done_step(action, label, "ok", summary)
+        self._note_committed_effect("plan_split")
+        return done
 
     def _plan_run(self, action: Action, label: str) -> Report | None:
         """F-01: run waves 2–3 and the sequential merge for a split plan."""
@@ -4177,7 +4213,9 @@ class AgentLoop:
         summary = (f"plan_run {result.run_id}: статус={result.status}, merged={totals.get('merged', 0)}, "
                    f"failed={totals.get('failed', 0)}, rejected={totals.get('rejected', 0)}, "
                    f"skipped={totals.get('skipped', 0)}, отчёт={result.zones_json}")
-        return self._done_step(action, label, "ok", summary)
+        done = self._done_step(action, label, "ok", summary)
+        self._note_committed_effect("plan_run")
+        return done
 
     # --- S137-01/S137-02: goal verification over fresh tool evidence ---
     def _fresh_evidence(self) -> list[dict[str, Any]]:
