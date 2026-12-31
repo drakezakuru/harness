@@ -11,6 +11,7 @@ import hashlib
 import json
 import os
 import re
+import selectors
 import signal
 import subprocess
 import time
@@ -33,6 +34,61 @@ from .stop import CancelToken
 from .tools import untrusted
 
 MAX_MODEL_TAIL_BYTES = 2048
+_CAPTURE_SIDE = 128 * 1024
+# Bound pathological unbroken words before applying the shared redaction rules.
+_LONG_WORD = re.compile(r"(?<!\S)\S{4097,}")
+
+
+class _Capture:
+    """Keep the entire small output or two bounded ends, independently of line length."""
+
+    def __init__(self) -> None:
+        self.size = 0
+        self.omitted_fields = False
+        self.head = bytearray()
+        self.tail = bytearray()
+
+    def feed(self, block: bytes) -> None:
+        self.size += len(block)
+        take = min(len(block), _CAPTURE_SIDE - len(self.head))
+        self.head.extend(block[:take])
+        self.tail.extend(block[take:])
+        del self.tail[:-_CAPTURE_SIDE]
+
+    @property
+    def truncated(self) -> bool:
+        return self.size > len(self.head) + len(self.tail)
+
+    def _clean(self, raw: bytes | bytearray) -> str:
+        text = raw.decode("utf-8", errors="replace")
+        text, omitted = _LONG_WORD.subn("[long field omitted]", text)
+        if omitted:
+            self.omitted_fields = True
+            text = f"[truncated; {self.size} bytes]\n" + text
+        return redact(text)
+
+    def render(self) -> str:
+        if not self.truncated:
+            return self._clean(self.head + self.tail)
+        # Drop partial fields at the cut. A cookie header or a private-key block
+        # may span the cut, so never retain a continuation of those fields.
+        head = self.head
+        if head and not head[-1:].isspace():
+            fields = head.rsplit(None, 1)
+            head = fields[0] if len(fields) == 2 else b""
+        tail = self.tail
+        first_break = tail.find(b"\n")
+        if first_break >= 0 and tail[first_break + 1:].strip():
+            tail = tail[first_break + 1:]
+        else:
+            tail = re.sub(rb"^\S+", b"", tail)
+        if b"-----BEGIN " in head and b"PRIVATE KEY-----" in head:
+            head = head.partition(b"-----BEGIN ")[0]
+        if b"PRIVATE KEY-----" in tail:
+            tail = tail.rpartition(b"PRIVATE KEY-----")[2]
+        return f"{self._clean(head)}\n...[truncated; {self.size} bytes]...\n{self._clean(tail)}"
+
+
 _ENV_ALLOWLIST = ("PATH", "HOME", "LANG", "LC_ALL", "TERM", "VIRTUAL_ENV")
 _TS_RE = re.compile(r"\b\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}:\d{2}(?:\.\d+)?Z?\b")
 _UUID_RE = re.compile(r"\b[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\b")
@@ -100,6 +156,8 @@ class VerificationOutcome:
     msg_hash: str
     artifact_id: str
     model_observation: str
+    output_bytes: int = 0
+    truncated: bool = False
 
     def to_evidence_dict(self) -> dict[str, Any]:
         """Compact UI evidence DTO: NEVER contains raw stdout tail or secrets."""
@@ -159,7 +217,7 @@ class VerificationRunner:
         self.use_systemd_scope = bool(use_systemd_scope)
         self.exec_sandbox = exec_sandbox
 
-    def _kill_process_group(self, proc: subprocess.Popen[str]) -> None:
+    def _kill_process_group(self, proc: subprocess.Popen[bytes]) -> None:
         pid = proc.pid
         try:
             pgid = os.getpgid(pid)
@@ -187,8 +245,9 @@ class VerificationRunner:
             return build_systemd_scope_argv(argv)
         return list(argv)
 
-    def _run_once(self, argv: tuple[str, ...]) -> tuple[str, int | None, str]:
-        """Run one subprocess invocation returning `(status, exit_code, combined_output)`."""
+    def _run_once(self, argv: tuple[str, ...]) -> tuple[str, int | None, _Capture]:
+        """Drain stdout while the process runs; never wait on a full pipe."""
+        output = _Capture()
         launch = (self.exec_sandbox.launch_spec(argv) if self.exec_sandbox is not None
                   else nullcontext((self._prepare_launch_argv(argv), ())))
         try:
@@ -200,34 +259,44 @@ class VerificationRunner:
                     stdin=subprocess.DEVNULL,
                     stdout=subprocess.PIPE,
                     stderr=subprocess.STDOUT,
-                    text=True,
-                    errors="replace",
+                    bufsize=0,
                     shell=False,
                     start_new_session=True,
                     **({"pass_fds": pass_fds} if pass_fds else {}),
                 )
         except (FileNotFoundError, PermissionError, OSError) as exc:
-            return "infra", None, f"{type(exc).__name__}: {exc}"
+            output.feed(f"{type(exc).__name__}: {exc}".encode('utf-8', 'replace'))
+            return "infra", None, output
 
         deadline = time.monotonic() + self.timeout_s
-        while proc.poll() is None:
-            if (self.cancel is not None and self.cancel.is_set) or time.monotonic() >= deadline:
-                timed_out = time.monotonic() >= deadline
+        assert proc.stdout is not None
+        try:
+            with proc.stdout as stream, selectors.DefaultSelector() as selector:
+                selector.register(stream, selectors.EVENT_READ)
+                while selector.get_map() or proc.poll() is None:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0 or (self.cancel is not None and self.cancel.is_set):
+                        return ("timeout" if remaining <= 0 else "real_fail"), None, output
+                    delay = min(0.02, remaining)
+                    if not selector.get_map():
+                        time.sleep(delay)
+                    elif selector.select(delay):
+                        block = os.read(stream.fileno(), 65536)
+                        if not block:
+                            selector.unregister(stream)
+                        else:
+                            output.feed(block)
+        except OSError:
+            return "infra", None, output
+        finally:
+            if proc.returncode is None:
                 self._kill_process_group(proc)
                 try:
-                    out, _ = proc.communicate(timeout=1.0)
-                except (subprocess.TimeoutExpired, OSError):
-                    out = ""
-                    try:
-                        proc.wait(timeout=1.0)
-                    except (subprocess.TimeoutExpired, OSError):
-                        pass
-                return ("timeout" if timed_out else "real_fail"), None, (out or "")
-            time.sleep(0.02)
-
-        out, _ = proc.communicate()
+                    proc.wait(timeout=1.0)
+                except subprocess.TimeoutExpired:
+                    pass
         rc = proc.returncode
-        return ("pass" if rc == 0 else "real_fail"), rc, (out or "")
+        return ("pass" if rc == 0 else "real_fail"), rc, output
 
     def run(self, check_id: str) -> VerificationOutcome:
         if self.permission_mode == "read_only":
@@ -243,18 +312,24 @@ class VerificationRunner:
         if not argv or any(not isinstance(a, str) for a in argv):
             raise ToolError(f"invalid argv for check_id {check_id!r}")
 
-        status, rc, raw_output = self._run_once(argv)
-        if status == "real_fail" and self.rerun_flaky:
-            status2, rc2, raw2 = self._run_once(argv)
+        status, rc, output = self._run_once(argv)
+        redacted_full = output.render()
+        size, truncated = output.size, output.truncated or output.omitted_fields
+        if status == "real_fail" and rc is not None and self.rerun_flaky:
+            status2, rc2, retry = self._run_once(argv)
             if status2 == "pass":
                 status = "flaky"
                 rc = rc2
-                raw_output = raw_output + "\n--- rerun passed ---\n" + raw2
+                redacted_full += "\n--- rerun passed ---\n" + retry.render()
+                size += retry.size
+                truncated |= retry.truncated or retry.omitted_fields
 
-        redacted_full = redact(raw_output)
-        self.artifacts_dir.mkdir(parents=True, exist_ok=True)
         art_name = f"verify-{uuid.uuid4().hex[:10]}.log"
-        atomic_write_text(self.artifacts_dir / art_name, redacted_full, mode=0o600, create_parents=True)
+        try:
+            self.artifacts_dir.mkdir(parents=True, exist_ok=True)
+            atomic_write_text(self.artifacts_dir / art_name, redacted_full, mode=0o600, create_parents=True)
+        except (OSError, ToolError):
+            status, rc, art_name = "infra", None, ""
 
         error_code = {
             "pass": "ok",
@@ -263,8 +338,11 @@ class VerificationRunner:
             "infra": "infra",
             "real_fail": f"exit_{rc}" if rc is not None else "failed",
         }[status]
+        if not art_name:
+            error_code = "artifact_unavailable"
         msg_hash = normalize_failure_signature(check_id, error_code, redacted_full)
-        obs = untrusted(f"verify:{check_id}", _bounded_tail(redacted_full))
+        header = f"[{size} bytes; {art_name or error_code}]\n"
+        obs = untrusted(f"verify:{check_id}", header + _bounded_tail(redacted_full, max_bytes=MAX_MODEL_TAIL_BYTES - len(header)))
         return VerificationOutcome(
             check_id=check_id,
             status=status,
@@ -273,4 +351,6 @@ class VerificationRunner:
             msg_hash=msg_hash,
             artifact_id=art_name,
             model_observation=obs,
+            output_bytes=size,
+            truncated=truncated,
         )

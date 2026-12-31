@@ -198,9 +198,17 @@ def test_h08_s04_06_execution_and_verification_wiring(
     ]
     assert captured_argvs[-1][-2:] == ["echo", "hello"]
 
-    # VerificationRunner optional systemd scope wiring
+    # VerificationRunner drains a binary pipe while the child is running.
+    class _VerifyPopen(_FakePopen):
+        def __init__(self, cmd, **kwargs):
+            super().__init__(cmd, **kwargs)
+            read_fd, write_fd = os.pipe()
+            os.write(write_fd, b"ok\n")
+            os.close(write_fd)
+            self.stdout = os.fdopen(read_fd, "rb")
+
     monkeypatch.setattr(verify_mod, "is_systemd_user_available", lambda: True)
-    monkeypatch.setattr(verify_mod.subprocess, "Popen", _FakePopen)
+    monkeypatch.setattr(verify_mod.subprocess, "Popen", _VerifyPopen)
     allowlist = {"unit": (sys.executable, "-c", "print('ok')")}
     sha = compute_allowlist_sha256(allowlist)
     runner = VerificationRunner(

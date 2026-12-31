@@ -160,7 +160,8 @@ def test_sidecar_review_triage_and_trusted_verification_before_terminal(tmp_path
     workspace.mkdir()
     target = workspace / "note.txt"
     target.write_text("plain fixture text\n", encoding="utf-8")
-    checks = {"fixture": (str(Path(sys.executable).resolve()), "-I", "-c", "print('checked')")}
+    checks = {"fixture": (str(Path(sys.executable).resolve()), "-I", "-c",
+                          "import sys; sys.stdout.write('first ' + 'x'*150_000 + ' checked')")}
     cfg = Config(workspace=WorkspaceConfig(root=str(workspace)), session=SessionConfig(dir=str(tmp_path / "state")),
                  verification=VerificationConfig(checks), limits=Limits(steps=10, minutes=2))
     calls = iter([
@@ -215,5 +216,11 @@ def test_sidecar_review_triage_and_trusted_verification_before_terminal(tmp_path
     assert reply["ok"] and reply["result"]["status"] == "dismissed"
     terminal = next(event for event in events if event["event"] == "finished")
     assert [(item["check_id"], item["status"]) for item in terminal["evidence"]] == [("fixture", "pass")]
+    artifact_id = terminal["evidence"][0]["artifact_id"]
+    assert Path(artifact_id).name == artifact_id and artifact_id.startswith("verify-")
+    artifact, = tmp_path.rglob(artifact_id)
+    log = artifact.read_text()
+    assert "first " in log and log.endswith(" checked") and "150014 bytes" in log
+    assert "150014 bytes" not in out.getvalue()
     assert terminal["partial"] and terminal["stop_reason"] == "verification_failed"
     assert target.read_text(encoding="utf-8") == "plain fixture text\n"

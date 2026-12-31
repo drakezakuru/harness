@@ -1905,7 +1905,8 @@ class ReviewPipeline:
             if status == "timeout":
                 expected_code, expected_error = None, "timeout"
             elif status == "infra":
-                expected_code, expected_error = None, "infra"
+                expected_code = None
+                expected_error = "artifact_unavailable" if item["artifact_id"] == "" else "infra"
             elif status == "real_fail":
                 expected_code = actual.exit_code
                 expected_error = f"exit_{expected_code}" if expected_code >= 0 else "failed"

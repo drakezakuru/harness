@@ -39,7 +39,7 @@ Hermes,TOOL-009,213,U3,,triage,pending,,P055
 Hermes,TOOL-010,214,U3,,triage,pending,,P055
 Hermes,TOOL-011,215,U3,H4,mapped,pending,,P055
 Hermes,TOOL-012,216,U3,,triage,pending,,P028
-Hermes,TOOL-013,217,U3,,triage,pending,,P008
+Hermes,TOOL-013,217,U3,H12,mapped,pass,adapt: ограниченный вывод проверок и приватный артефакт; H/verification.py:248; T/test_verification_output.py:51; 9f8d3a6 + docs/sqwidix-v0.1.6.0/WORK.md,P008
 Hermes,TOOL-014,218,U3,,triage,pending,,P083
 Hermes,TOOL-015,219,U3,,triage,pending,,P083
 Hermes,TOOL-016,220,U3,,triage,pending,,P083
