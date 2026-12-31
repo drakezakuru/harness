@@ -177,14 +177,14 @@ Hermes,SEC-023,386,U1,,triage,pending,,P058
 Hermes,SEC-024,387,U1,,triage,pending,,P058
 Hermes,SEC-025,388,U1,,triage,pending,,P058
 Hermes,SEC-026,389,U1,,triage,pending,,P058
-Hermes,CLI-001,395,U5,,triage,pending,,P002
-Hermes,CLI-002,396,U5,,triage,pending,,P002
-Hermes,CLI-003,397,U5,,triage,pending,,P002
-Hermes,CLI-004,398,U5,,triage,pending,,P002
-Hermes,CLI-005,399,U5,,triage,pending,,P002
-Hermes,CLI-006,400,U5,,triage,pending,,P002
-Hermes,CLI-007,401,U5,,triage,pending,,P002
-Hermes,CLI-008,402,U5,,triage,pending,,P002
+Hermes,CLI-001,395,U5,H10,mapped,not_applicable,different: TOML без номера схемы YAML 52 | H/config.py:882–904; H/cli.py:2360; T/test_config_cli.py:92 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+Hermes,CLI-002,396,U5,H10,mapped,not_applicable,different: ConfigError вместо strict/tolerant stamp | H/config.py:882–904; H/cli.py:2360; T/test_config_cli.py:92 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+Hermes,CLI-003,397,U5,H10,mapped,not_applicable,na: нет миграций стороннего YAML 12–52 | H/config.py:882–904; H/cli.py:2360; T/test_config_cli.py:92 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+Hermes,CLI-004,398,U5,H10,mapped,not_applicable,different: read_secret_file проверяет права; нет требования создавать чужую структуру HOME | H/config.py:882–904; H/cli.py:2360; T/test_config_cli.py:92 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+Hermes,CLI-005,399,U5,H10,mapped,not_applicable,different: выбор TOML по проекту вместо правил имени и глобального профиля | H/config.py:882–904; H/cli.py:2360; T/test_config_cli.py:92 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+Hermes,CLI-006,400,U5,H11,mapped,not_applicable,"different: --approval вместо persist команды /approvals | H/cli_parser.py:75,134; T/test_cli_non_interactive.py:52 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md",P002
+Hermes,CLI-007,401,U5,H11,mapped,not_applicable,"different: run --non-interactive и checkpoint вместо chat -q и автоответа | H/cli_parser.py:75,134; T/test_cli_non_interactive.py:52 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md",P002
+Hermes,CLI-008,402,U5,H10,mapped,not_applicable,different: приоритет пути конфига вместо цепочки dotenv | H/config.py:882–904; H/cli.py:2360; T/test_config_cli.py:92 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
 Hermes,API-001,408,U1,,triage,pending,,P089
 Hermes,API-002,409,U1,,triage,pending,,P089
 Hermes,API-003,410,U1,,triage,pending,,P089
@@ -343,21 +343,21 @@ River,TV-IPC-22,517,U5,,triage,pending,,P089
 River,TV-IPC-23,518,U5,,triage,pending,,P089
 River,TV-IPC-24,519,U5,,triage,pending,,P089
 River,TV-IPC-25,520,U5,,triage,pending,,P089
-River,TV-CLI-01,548,U5,,triage,pending,,P002
-River,TV-CLI-02,549,U5,,triage,pending,,P002
-River,TV-CLI-03,550,U5,,triage,pending,,P002
-River,TV-CLI-04,551,U5,,triage,pending,,P002
-River,TV-CLI-05,552,U5,,triage,pending,,P002
-River,TV-CLI-06,553,U5,,triage,pending,,P002
-River,TV-CLI-07,554,U5,,triage,pending,,P002
-River,TV-CLI-08,555,U5,,triage,pending,,P002
-River,TV-CLI-09,556,U5,,triage,pending,,P002
-River,TV-CLI-10,557,U5,,triage,pending,,P002
-River,TV-CLI-11,558,U5,,triage,pending,,P002
-River,TV-CLI-12,559,U5,,triage,pending,,P002
-River,TV-CLI-13,560,U5,,triage,pending,,P002
-River,TV-CLI-14,561,U5,,triage,pending,,P002
-River,TV-CLI-15,562,U5,,triage,pending,,P002
+River,TV-CLI-01,548,U5,R10,mapped,not_applicable,na: daemon не устанавливается в core | H/cli.py:2600; T/test_installed_package.py:63 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+River,TV-CLI-02,549,U5,R10,mapped,pass,keep: сравниваем справку девяти команд; чужое число команд не критерий | H/cli.py:2600; T/test_installed_package.py:63 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+River,TV-CLI-03,550,U5,R10,mapped,not_applicable,different: sessions вместо статусов thread list | H/cli.py:2600; T/test_installed_package.py:63 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+River,TV-CLI-04,551,U5,R10,mapped,not_applicable,different: коды Sqwidix 0/2/4 вместо таблицы River | H/cli.py:2600; T/test_installed_package.py:63 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+River,TV-CLI-05,552,U5,R10,mapped,not_applicable,different: локальный TOML без target по умолчанию | H/cli.py:2600; T/test_installed_package.py:63 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+River,TV-CLI-06,553,U5,R11,mapped,not_applicable,na: нет control.rs в локальном пути | H/cli_parser.py:121; T/test_installed_package.py:63 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+River,TV-CLI-07,554,U5,R11,mapped,not_applicable,na: нет протокола swap-check | H/cli_parser.py:121; T/test_installed_package.py:63 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+River,TV-CLI-08,555,U5,R11,mapped,not_applicable,na: метки отправителя River не входят в core | H/cli_parser.py:121; T/test_installed_package.py:63 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+River,TV-CLI-09,556,U5,R11,mapped,not_applicable,na: нет удалённого host_run | H/cli_parser.py:121; T/test_installed_package.py:63 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+River,TV-CLI-10,557,U5,R11,mapped,not_applicable,na: выбор chief не часть локального CLI | H/cli_parser.py:121; T/test_installed_package.py:63 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+River,TV-CLI-11,558,U5,R11,mapped,not_applicable,na: не поставляем chat-aliases.toml | H/cli_parser.py:121; T/test_installed_package.py:63 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+River,TV-CLI-12,559,U5,R11,mapped,not_applicable,na: нет формата object(fields) клиента River | H/cli_parser.py:121; T/test_installed_package.py:63 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+River,TV-CLI-13,560,U5,R11,mapped,not_applicable,na: не нужен ssh setup чужого CLI | H/cli_parser.py:121; T/test_installed_package.py:63 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+River,TV-CLI-14,561,U5,R10,mapped,not_applicable,na: сравнение ревизий River не контракт Sqwidix | H/cli.py:2600; T/test_installed_package.py:63 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
+River,TV-CLI-15,562,U5,R10,mapped,pass,keep: структурированный отказ без extra и подсказка установки; собственный exit 4 | H/cli.py:2600; T/test_installed_package.py:63 | 63e2622 docs/sqwidix-v0.1.5.4/WORK.md,P002
 River,TV-SEC-01,600,U1,,triage,pending,,P058
 River,TV-SEC-02,601,U1,,triage,pending,,P058
 River,TV-SEC-03,602,U1,,triage,pending,,P058

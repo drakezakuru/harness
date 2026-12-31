@@ -27,11 +27,9 @@ def _python(suffix: str) -> Path:
 
 
 def _run_rc(argv: list[str], cwd: str) -> subprocess.CompletedProcess[str]:
-    env = os.environ.copy()
-    env.pop("PYTHONPATH", None)
-    env.pop("PYTHONHOME", None)
-    env["PYTHONNOUSERSITE"] = "1"
-    return subprocess.run(argv, cwd=cwd, env=env, text=True, capture_output=True, timeout=30)
+    env = {"PATH": os.defpath, "HOME": cwd, "TMPDIR": cwd, "LANG": "C.UTF-8",
+           "PYTHONNOUSERSITE": "1", "PYTHONDONTWRITEBYTECODE": "1"}
+    return subprocess.run(argv, cwd=cwd, env=env, text=True, input="", capture_output=True, timeout=30)
 
 
 def _run(argv: list[str], cwd: str) -> str:
@@ -113,15 +111,37 @@ print(json.dumps({n: importlib.util.find_spec(n) is not None
         commands = [(), ("run",), ("chat",), ("sessions",), ("surfaces",), ("doctor",),
                     ("init",), ("status",), ("cancel",), ("plan",)]
         commands += [("sessions", name) for name in ("list", "show", "export")]
+        # The same interpreter without site-packages sees only the current core source.
+        source = [str(python), "-I", "-S", "-c",
+                  f"import sys; sys.path.insert(0, {str(checkout / 'harness/src')!r}); "
+                  "from sqwidix.cli import main; raise SystemExit(main())"]
         for command in commands:
             output = _run([str(cli), *command, "--help"], cwd)
             assert "usage: sqwidix" in output and "--help" in output, command
             assert _run([str(legacy_cli), *command, "--help"], cwd) == output, command
+            if len(command) == 1:
+                assert f"usage: sqwidix {command[0]} " in output
+                assert _run([*source, *command, "--help"], cwd) == output, command
         for module in ("sqwidix.cli", "harness.cli"):
             assert _run([str(python), "-I", "-m", module, "--help"], cwd) == _run([str(cli), "--help"], cwd)
         for remote_cmd in (["sync", "preview"], ["server", "status"], ["sidecar", "--json"]):
             res = _run_rc([str(cli), *remote_cmd], cwd)
             assert res.returncode == 4 and "sqwidix-remote" in res.stderr, (remote_cmd, res.returncode, res.stderr)
+
+        for entry in ([str(cli)], source):
+            with tempfile.TemporaryDirectory(dir=cwd) as project:
+                root = Path(project)
+                _run([*entry, "init"], project)
+                assert (root / "harness.toml").is_file() and (root / "work").is_dir()
+                missing = _run_rc([*entry, "server", "status", "--json"], project)
+                error = json.loads(missing.stdout)
+                assert missing.returncode == error["exit_code"] == 4
+                assert error["code"] == "remote_plugin_unavailable"
+                assert "sqwidix[remote]" in error["message"] and "sqwidix[remote]" in missing.stderr
+                assert "usage: sqwidix run " in _run([*entry, "run", "--help"], project)
+                status = json.loads(_run([*entry, "status", "--json"], project))
+                assert status["type"] == "status" and status["total"] == 0
+                assert Path(status["session_dir"]).resolve() == root.resolve() / ".harness/sessions"
 
 
 def test_installed_snapshot_worker_imports():
