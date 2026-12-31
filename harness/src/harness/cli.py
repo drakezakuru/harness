@@ -64,7 +64,7 @@ from .client_session import (
 )
 from .config import Config, ConfigError, ModelConfig, load
 from .goal import GoalError, GoalSpec, parse_checks
-from .intake import IntakeError, IntakeMode, conduct, is_approve
+from .intake import IntakeError, IntakeMode, conduct, direct_request, is_approve
 from .jev import HttpJevBridge
 from .local_mode import DEFAULT_CONFIG_NAME, LocalModeError, init_local
 from .loop import Deps, resume_task, run_task
@@ -924,6 +924,9 @@ def _cmd_run_impl(env: _Env) -> int:
     if catalog is not None:
         state = "доступен" if catalog.reachable else "недоступен"
         env.err(f"Основной каталог модели {state}. {catalog.detail}")
+    request = None if args.resume else direct_request(prompt)
+    if request and request.read_only:
+        deps = dataclasses.replace(deps, permission_mode="read_only")
     if intake_mode != "off":
         try:
             prompt = _cli_intake(env, prompt, intake_mode, sid)
@@ -934,9 +937,12 @@ def _cmd_run_impl(env: _Env) -> int:
         from .intake import assess_prompt_completeness
 
         explicit_project = bool(getattr(args, "workdir", None) or getattr(args, "config", None))
-        complete, questions = assess_prompt_completeness(
-            prompt, project=str(cfg.workspace.root), explicit_project=explicit_project,
-        )
+        if request and request.target:
+            complete, questions = True, []
+        else:
+            complete, questions = assess_prompt_completeness(
+                prompt, project=str(cfg.workspace.root), explicit_project=explicit_project,
+            )
         answers: dict[str, str] = {}
         defaults_used = False
         is_tty = bool(getattr(env.stdin, "isatty", lambda: False)()) if env.stdin is not None else False
@@ -967,9 +973,10 @@ def _cmd_run_impl(env: _Env) -> int:
                     answers[q.id] = line
             if defaults_used:
                 env.err("предупреждение: non-TTY stdin пуст/EOF, использованы значения по умолчанию для контракта задачи")
-        acceptance = answers.get("acceptance") or "выполнить задачу и подтвердить проверками"
+        acceptance = answers.get("acceptance") or (request.acceptance if request else "выполнить задачу и подтвердить проверками")
         constraints = answers.get("constraints") or "без лишних зависимостей, секретов и обхода проверок"
         contract = {
+            **({"objective": request.objective, "target": request.target} if request else {}),
             "project": answers.get("project") or str(cfg.workspace.root),
             "prompt": prompt,
             "acceptance": acceptance,

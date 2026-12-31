@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+import json
 from pathlib import Path
 
 import pytest
@@ -20,6 +21,44 @@ def write_cfg(tmp_path: Path) -> str:
     path = tmp_path / "local.toml"
     path.write_text(f'[workspace]\nroot = "{work}"\n[session]\ndir = "{tmp_path}/sessions"\n', encoding="utf-8")
     return str(path)
+
+
+def test_direct_fix_preserves_requested_check_in_one_turn(tmp_path, trusted_tmp_workspace):
+    cfg = write_cfg(tmp_path)
+    target = tmp_path / "work/calc.py"
+    target.write_text("def price(n): return n // 100 * 90\n")
+    goal = "Исправь расчёт в calc.py, проверь price(199) == 179"
+    model = FakeModel([act("read", path="calc.py"),
+                       act("write", path="calc.py", content="def price(n): return n * 90 // 100\n"),
+                       act("finish", summary="Исправлено")])
+    deps, _ = make_deps(model, FakeBridge())
+    assert main(["run", "--config", cfg, "--intake", "auto", "--approval", "ultra", goal],
+                deps=deps, stdin=io.StringIO(), input_fn=lambda _: pytest.fail("unexpected question")) == 0
+    assert target.read_text() == "def price(n): return n * 90 // 100\n"
+    assert len(model.calls) == 3
+    contract, = (tmp_path / "sessions").glob("*/task_contract.json")
+    data = json.loads(contract.read_text())
+    assert data["questions_asked"] == 0 and not data["defaults_used"]
+    assert data["objective"] == "Исправь расчёт в calc.py" and data["target"] == "calc.py"
+    assert data["acceptance"] == data["dod"] == "проверь price(199) == 179"
+    assert any(goal in m["content"] for m in model.calls[0])
+
+
+@pytest.mark.parametrize("flags", [[], ["--intake", "auto"]])
+def test_explain_only_denies_model_write_even_in_ultra(tmp_path, trusted_tmp_workspace, flags):
+    cfg = write_cfg(tmp_path)
+    target = tmp_path / "work/calc.py"
+    target.write_text("# unchanged\n")
+    model = FakeModel([act("read", path="calc.py"), act("write", path="calc.py", content="# changed\n"),
+                       act("finish", summary="Описание расчёта")])
+    deps, _ = make_deps(model, FakeBridge())
+    assert main(["run", "--config", cfg, "--approval", "ultra", *flags, "Только объясни calc.py"],
+                deps=deps, stdin=io.StringIO(), input_fn=lambda _: pytest.fail("unexpected question")) == 0
+    assert target.read_text() == "# unchanged\n"
+    assert len(model.calls) == 3
+    if flags:
+        contract, = (tmp_path / "sessions").glob("*/task_contract.json")
+        assert json.loads(contract.read_text())["questions_asked"] == 0
 
 
 def spy_run_task(monkeypatch, goals: list[str], module) -> None:

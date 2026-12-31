@@ -162,7 +162,8 @@ def _build_parser() -> SqwidixParser:
     _add_cycle_profile_option(run_p)
     _add_local_capability_options(run_p)
     run_p.add_argument("--intake", choices=("off", "auto", *sorted(INTAKE_MODES)), default="off",
-                       help="off — без интервью; careful — глубокий опрос и одобрение feature-идей перед задачей; ultra — то же без вопросов")
+                       help="off — без интервью; auto — выделить цель и проверку, уточнить недостающее в доверенной папке; "
+                            "careful — глубокий опрос и одобрение feature-идей перед задачей; ultra — то же без вопросов")
     run_p.add_argument("--auto-mode", action="store_const", const="auto", dest="intake", help=argparse.SUPPRESS)
     run_p.add_argument("--wait-window", type=float, default=None, metavar="SECONDS",
                        help="окно ожидания (сек) при временном сбое модели (по умолчанию 15)")

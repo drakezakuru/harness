@@ -77,6 +77,34 @@ class Question:
                    str(raw["default"]), bool(raw["required"]))
 
 
+@dataclass(frozen=True)
+class DirectRequest:
+    objective: str
+    target: str
+    acceptance: str
+    read_only: bool = False
+
+
+def direct_request(prompt: str) -> DirectRequest | None:
+    """Split explicit instructions only. The target is descriptive, never a permission or command."""
+    text = prompt.strip()
+    explain = re.match(r"(?:только\s+объясни|объясни\s+только|only\s+explain|explain\s+only)\b", text, re.I)
+    if explain:
+        target = text[explain.end():].strip(" :,.!?")
+        return DirectRequest(text, target, "дать объяснение без изменения файлов", read_only=True)
+    fix = re.match(r"(?:исправь|почини|fix)\s+", text, re.I)
+    if not fix:
+        return None
+    parts = re.split(r"(?:[,;]\s*|(?<!\s)\s+(?:и|and)\s+)"
+                     r"(?=(?:проверь|добавь\s+(?:[\w-]+\s+)?тесты|test|verify|add\s+tests)\b)",
+                     text, maxsplit=1, flags=re.I)
+    if len(parts) != 2 or not parts[0][fix.end():].strip():
+        return None
+    subject = parts[0][fix.end():].strip()
+    path = re.search(r"(?:^|\s)`?([\w./-]+\.\w+)`?(?=\s|$)", subject)
+    return DirectRequest(parts[0].strip(), path.group(1) if path else subject, parts[1].strip())
+
+
 def assess_prompt_completeness(
     prompt: str,
     project: str | None = None,
