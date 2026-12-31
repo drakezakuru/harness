@@ -302,10 +302,10 @@ River,TV-WARP-15,411,U4,,triage,pending,,P040
 River,TV-WARP-16,412,U4,,triage,pending,,P040
 River,TV-WARP-17,413,U4,,triage,pending,,P026
 River,TV-WARP-18,414,U4,,triage,pending,,P026
-River,TV-PLAN-01,443,U4,,triage,pending,,P005
-River,TV-PLAN-02,444,U4,,triage,pending,,P005
-River,TV-PLAN-03,445,U4,,triage,pending,,P005
-River,TV-PLAN-04,446,U4,,triage,pending,,P005
+River,TV-PLAN-01,443,U4,R12,mapped,not_applicable,different: GoalSpec и проверки вместо River Plan JSON и enum | H/goal.py:63; T/test_phase_h_plan.py:180; 2ef6159 + docs/sqwidix-v0.1.5.7/WORK.md,P005
+River,TV-PLAN-02,444,U4,R12,mapped,not_applicable,different: локальная проверка свежего файла; чужой лимит 2 MiB не переносится | H/goal.py:63; T/test_phase_h_plan.py:180; 2ef6159 + docs/sqwidix-v0.1.5.7/WORK.md,P005
+River,TV-PLAN-03,445,U4,R12,mapped,not_applicable,na: флаги unread/archive и HTML Brief не часть приёмки результата | H/goal.py:63; T/test_phase_h_plan.py:180; 2ef6159 + docs/sqwidix-v0.1.5.7/WORK.md,P005
+River,TV-PLAN-04,446,U4,R12,mapped,not_applicable,na: публикация artifact_shares не относится к локальному verifier | H/goal.py:63; T/test_phase_h_plan.py:180; 2ef6159 + docs/sqwidix-v0.1.5.7/WORK.md,P005
 River,TV-PLAN-05,447,U4,,triage,pending,,P030
 River,TV-PLAN-06,448,U4,,triage,pending,,P030
 River,TV-PLAN-07,449,U4,,triage,pending,,P030

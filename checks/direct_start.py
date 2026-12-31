@@ -55,6 +55,16 @@ record('observer_ready')
 '''
 
 
+def actions() -> list[dict]:
+    return [
+        {'action': 'read', 'params': {'path': 'calc.py'}},
+        {'action': 'read', 'params': {'path': 'test_calc.py'}},
+        {'action': 'write', 'params': {'path': 'calc.py', 'content': S['after']}},
+        {'action': 'write', 'params': {'path': 'test_calc.py', 'content': S['test'] + S['boundaries']}},
+        {'action': 'finish', 'params': {'summary': 'S: calc.py + test_calc.py'}},
+    ]
+
+
 def run(cli: Path, root: Path, *, trace: bool = True) -> dict:
     home, work = root / 'home', root / 'work'
     home.mkdir()
@@ -77,13 +87,7 @@ def run(cli: Path, root: Path, *, trace: bool = True) -> dict:
     test = (python, '-B', '-m', 'unittest', 'test_calc')
     red = invoke(*test, cwd=work)
     assert red.returncode == 1 and '90 != 179' in red.stderr, 'expected the rounding defect'
-    script = [
-        {'action': 'read', 'params': {'path': 'calc.py'}},
-        {'action': 'read', 'params': {'path': 'test_calc.py'}},
-        {'action': 'write', 'params': {'path': 'calc.py', 'content': S['after']}},
-        {'action': 'write', 'params': {'path': 'test_calc.py', 'content': S['test'] + S['boundaries']}},
-        {'action': 'finish', 'params': {'summary': 'S: calc.py + test_calc.py'}},
-    ]
+    script = actions()
     log = root / 'mock.jsonl'
     state = MOCK['MockState'](script, log)
     events = root / 'trace'

@@ -4029,6 +4029,16 @@ class AgentLoop:
     def _fresh_evidence(self) -> list[dict[str, Any]]:
         return [item for item in self._evidence if int(item.get("step") or 0) > self._goal_checked_step]
 
+    def _goal_file_digest(self, path: str) -> str | None:
+        from .tools import workspace_file_sha256
+
+        if self._local_port is None or self._workspace_relative_path(path) != path:
+            return None
+        try:
+            return workspace_file_sha256(self.s.workspace.resolve(), path)
+        except (OSError, ToolError, ValueError):
+            return None
+
     def _goal_finish_gate(self, action: Action, label: str) -> tuple[str, Report | None]:
         assert self._goal is not None and self._goal_runtime is not None
         if not self._goal.checks:
@@ -4037,7 +4047,7 @@ class AgentLoop:
             return "pause", self._finish("verification_failed", "цель без проверок: verifier не может подтвердить finish",
                                          True, pause_reason=PAUSE_VERIFIER_FAILED)
         try:
-            verification = verify_goal(self._goal, self._fresh_evidence())
+            verification = verify_goal(self._goal, self._fresh_evidence(), file_digest=self._goal_file_digest)
         except Exception as exc:  # noqa: BLE001 — a broken verifier pauses with a reason
             self._done_step(action, label, "verifier_failed",
                             redact(f"verifier не смог проверить цель: {type(exc).__name__}"))
@@ -4453,8 +4463,12 @@ class AgentLoop:
             )
         # S137-02: journal fresh tool evidence for the independent verifier.
         if self._goal is not None and action.type not in NON_EVIDENCE_ACTIONS:
-            self._evidence.append({"step": self.step, "action": action.type, "note": note,
-                                   "text": redact(observation)[:4000]})
+            item = {"step": self.step, "action": action.type, "note": note, "text": redact(observation)[:4000]}
+            if action.type == "read" and note.startswith("ok"):
+                path = action.params.get("path")
+                if any(c.kind == "file" and c.value.rpartition(":")[0] == path for c in self._goal.checks):
+                    item.update(read_path=path, read_digest=self._goal_file_digest(path))
+            self._evidence.append(item)
             if len(self._evidence) > MAX_GOAL_EVIDENCE_ITEMS:
                 self._evidence = self._evidence[-MAX_GOAL_EVIDENCE_ITEMS:]
         self._after_step(action)  # Phase G: вложенные инструкции и условные правила по затронутым путям

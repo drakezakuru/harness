@@ -10,12 +10,14 @@ ones — wall-clock seconds and steps/cycles, never tokens (A20).
 from __future__ import annotations
 
 import re
+from collections.abc import Callable
 from dataclasses import dataclass
 from typing import Any
 
 from .safety import redact
+from .secret_paths import is_secret_read_denied, is_vcs_or_config_path
 
-GOAL_CHECK_KINDS = frozenset({"contains", "regex", "absent", "exit"})
+GOAL_CHECK_KINDS = frozenset({"contains", "regex", "absent", "exit", "file"})
 MAX_GOAL_CHECKS = 20
 MAX_GOAL_EVIDENCE = 4000
 MAX_GOAL_QUOTE = 300
@@ -61,15 +63,21 @@ class GoalCheck:
 
 
 def parse_check(text: str) -> GoalCheck:
-    """Parse one check: `contains:<text>`, `regex:<pattern>`, `absent:<text>`, `exit:<code>`."""
+    """Parse a tool-result check or `file:<workspace path>:<expected SHA-256>`."""
     if not isinstance(text, str) or not text.strip():
         raise GoalError("пустая проверка цели")
     raw = text.strip()
     kind, sep, value = raw.partition(":")
     kind = kind.strip().lower()
     if not sep or kind not in GOAL_CHECK_KINDS or not value.strip():
-        raise GoalError(f"проверка {raw!r}: ожидается contains:/regex:/absent:/exit:")
+        raise GoalError(f"проверка {raw!r}: ожидается contains:/regex:/absent:/exit:/file:")
     value = value.strip()
+    if kind == "file":
+        path, _, expected = value.rpartition(":")
+        if (not re.fullmatch(r"[0-9a-fA-F]{64}", expected) or any(c in path for c in "\\:")
+                or not path.isprintable() or any(p in ("", ".", "..") for p in path.split("/"))
+                or is_secret_read_denied(path) or is_vcs_or_config_path(path)):
+            raise GoalError("file: нужен разрешённый относительный путь и SHA-256 результата")
     if kind == "exit":
         if not re.fullmatch(r"-?\d{1,3}", value):
             raise GoalError(f"проверка {raw!r}: exit требует целый код")
@@ -167,13 +175,24 @@ def _quote(text: str, match_start: int, match_end: int) -> str:
 _EXIT_RE = re.compile(r"(?:exit(?:\s*code)?|код\s+возврата)\D{0,6}(-?\d+)", re.IGNORECASE)
 
 
-def verify_goal(spec: GoalSpec, evidence: list[dict[str, Any]]) -> GoalVerification:
-    """Check every goal check against fresh tool evidence (quotes or exit codes)."""
+def verify_goal(spec: GoalSpec, evidence: list[dict[str, Any]], *,
+                file_digest: Callable[[str], str | None] | None = None) -> GoalVerification:
+    """Check tool evidence; a file additionally needs a matching digest at finish."""
     usable = [item for item in evidence
               if isinstance(item.get("text"), str) and item["text"].strip()]
     newest = max((int(item.get("step") or 0) for item in evidence), default=0)
     results: list[GoalCheckResult] = []
     for check in spec.checks:
+        if check.kind == "file":
+            path, _, expected = check.value.rpartition(":")
+            read = next((item for item in reversed(usable) if item.get("read_path") == path), None)
+            if read is None or file_digest is None:
+                results.append(GoalCheckResult(check.raw, "no_evidence"))
+            elif read.get("read_digest") == expected.lower() == file_digest(path):
+                results.append(GoalCheckResult(check.raw, "passed", "read + SHA-256"))
+            else:
+                results.append(GoalCheckResult(check.raw, "failed"))
+            continue
         found: tuple[str, int, int] | None = None
         for item in usable:
             text = str(item["text"])[:MAX_GOAL_EVIDENCE]

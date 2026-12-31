@@ -156,7 +156,8 @@ def _build_parser() -> SqwidixParser:
     run_p.add_argument("--goal", metavar="OBJECTIVE",
                        help="цель: /goal-режим с независимым verifier по свежему tool-доказательству")
     run_p.add_argument("--goal-check", action="append", default=[], metavar="CHECK",
-                       help="проверка цели: contains:<текст> | regex:<шаблон> | absent:<текст> | exit:<код> (повторяемая)")
+                       help="проверка цели: contains:<текст> | regex:<шаблон> | absent:<текст> | exit:<код> | "
+                            "file:<путь>:<SHA-256> (локально, после read; повторяемая)")
     run_p.add_argument("--unsafe-auto", action="store_true", help=argparse.SUPPRESS)
     run_p.add_argument("--important", action="store_true")
     _add_cycle_profile_option(run_p)

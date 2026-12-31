@@ -177,6 +177,61 @@ def test_plan_artifact_path_is_generated_by_the_harness(tmp_path: Path) -> None:
 
 # --- S137-01..03: goal mode and the independent verifier ----------------------
 
+def test_goal_checks_artifact_after_successful_process(tmp_path: Path) -> None:
+    import hashlib
+    import subprocess
+    import sys
+
+    cfg = make_config(tmp_path, limits={"steps": 10})
+    root = tmp_path / "work"
+    root.mkdir()
+    proc = subprocess.run([sys.executable, "-I", "-c", "open('price.txt','w').write('90')"],
+                          cwd=root, timeout=5, check=True)
+    (root / "status.txt").write_text(f"exit code: {proc.returncode}")
+    expected = hashlib.sha256(b"179").hexdigest()
+    spec = GoalSpec("цена 199 со скидкой 10%", parse_checks(["exit:0", f"file:price.txt:{expected}"]))
+    def check_again(_messages):
+        verified = subprocess.run([sys.executable, "-I", "-c", "assert open('price.txt').read() == '179'"],
+                                  cwd=root, timeout=5, check=True)
+        (root / "verified.txt").write_text(f"exit code: {verified.returncode}")
+        return act("read", path="verified.txt")
+
+    replies = iter([
+        act("read", path="status.txt"), act("read", path="price.txt"), act("finish", summary="готово"),
+        act("write", path="price.txt", content="179"), act("read", path="price.txt"),
+        None, act("finish", summary="исправлено"),
+    ])
+    model = FakeModel(lambda messages: next(replies) or check_again(messages))
+    deps, lines = make_deps(model, goal=spec)
+    report = run_task(cfg, deps, "проверь цену", "price")
+    assert report.goal_verified and report.steps == 7
+    assert any("not yet" in line for line in lines)
+    assert (root / "price.txt").read_bytes() == b"179"
+
+
+@pytest.mark.parametrize("path", ["../price.txt", "/price.txt", ".env", ".git/config", "a//b"])
+def test_artifact_check_rejects_protected_paths(path):
+    with pytest.raises(GoalError):
+        parse_check(f"file:{path}:{'0' * 64}")
+
+
+def test_artifact_needs_matching_read_and_current_bytes(tmp_path):
+    import hashlib
+
+    expected = hashlib.sha256(b"179").hexdigest()
+    spec = GoalSpec("price", parse_checks([f"file:price.txt:{expected}"]))
+    assert not verify_goal(spec, [{"text": expected}], file_digest=lambda _: expected).passed
+    cfg = make_config(tmp_path, limits={"steps": 10})
+    root = tmp_path / "work"
+    root.mkdir()
+    (root / "price.txt").write_bytes(b"179")
+    model = FakeModel([act("read", path="price.txt"), act("write", path="price.txt", content="90"),
+                       *[act("finish", summary="готово")] * 4])
+    deps, _ = make_deps(model, goal=spec)
+    report = run_task(cfg, deps, "проверь цену", "stale")
+    assert report.partial and report.goal_verified is False and report.pause_reason == "no_progress"
+
+
 def test_goal_finish_without_fresh_evidence_is_not_yet(tmp_path: Path) -> None:
     cfg = make_config(tmp_path, limits={"steps": 10})
     (tmp_path / "work").mkdir()
