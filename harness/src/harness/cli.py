@@ -934,8 +934,17 @@ def _cmd_run_impl(env: _Env) -> int:
             env.err(f"intake прерван: {exc}")
             return EXIT_USAGE
     elif auto_mode and not args.resume:
-        from .intake import assess_prompt_completeness
+        from .code_search import _iter_code_files
+        from .intake import Question, assess_prompt_completeness
+        from .project_intake import target_candidates
 
+        root = Path(cfg.workspace.root).resolve()
+
+        def source_names():
+            for path in _iter_code_files(root, 128):
+                yield path.relative_to(root).as_posix()
+
+        candidates = target_candidates(prompt, source_names())
         explicit_project = bool(getattr(args, "workdir", None) or getattr(args, "config", None))
         if request and request.target:
             complete, questions = True, []
@@ -943,6 +952,16 @@ def _cmd_run_impl(env: _Env) -> int:
             complete, questions = assess_prompt_completeness(
                 prompt, project=str(cfg.workspace.root), explicit_project=explicit_project,
             )
+        if len(candidates) > 1:
+            choices = "; ".join(f"{i}) {path}" for i, path in enumerate(candidates[:8], 1))
+            if len(candidates) > 8:
+                choices += "; … укажите точный путь"
+            question = Question("target", f"Какой файл выбрать? {choices}. Например: {candidates[0]}",
+                                "несколько подходящих целей", options=candidates)
+            if non_interactive:
+                return _project_error(env, "input_required", question.text)
+            questions.insert(0, question)
+            complete = False
         answers: dict[str, str] = {}
         defaults_used = False
         is_tty = bool(getattr(env.stdin, "isatty", lambda: False)()) if env.stdin is not None else False
@@ -965,6 +984,11 @@ def _cmd_run_impl(env: _Env) -> int:
                 env.out(ask_msg)
             for q in questions:
                 line = env.stdin.readline().strip() if env.stdin is not None else ""
+                if q.id == "target":
+                    if line in {str(i) for i in range(1, min(8, len(candidates)) + 1)}:
+                        line = candidates[int(line) - 1]
+                    if line not in candidates:
+                        return _project_error(env, "input_required", "Нужен номер или путь из списка целей")
                 if not line:
                     answers[q.id] = q.default
                     if not is_tty:
@@ -985,6 +1009,12 @@ def _cmd_run_impl(env: _Env) -> int:
             "questions_asked": 0 if non_interactive else len(questions),
             "defaults_used": defaults_used,
         }
+        if candidates:
+            contract["facts"] = list(candidates)
+            contract["assumptions"] = [] if "target" in answers else [f"Возможная цель: {candidates[0]}"]
+        if "target" in answers:
+            contract["target"] = answers["target"]
+            prompt += f"\n[Цель, выбранная владельцем: {answers['target']}]"
         if not ephemeral:
             session_dir.mkdir(parents=True, exist_ok=True)
             atomic_write_text(

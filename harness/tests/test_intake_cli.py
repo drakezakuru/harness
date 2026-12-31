@@ -23,6 +23,52 @@ def write_cfg(tmp_path: Path) -> str:
     return str(path)
 
 
+@pytest.mark.parametrize("answer,flags,selected", [
+    ("2\n", [], "second/bot.py"), ("first/bot.py\n", [], "first/bot.py"),
+    ("", [], None), ("3\n", [], None), ("", ["--non-interactive"], None),
+])
+def test_auto_disambiguates_target_before_generation(tmp_path, trusted_tmp_workspace, answer, flags, selected):
+    cfg = write_cfg(tmp_path)
+    work = tmp_path / "work"
+    for folder in ("first", "second", ".hidden"):
+        (work / folder).mkdir()
+        (work / folder / "bot.py").write_text("# private fixture content\n")
+    (work / "alias").symlink_to(work / "first", target_is_directory=True)
+    model = FakeModel([act("finish", summary="ok")])
+    deps, _ = make_deps(model, FakeBridge())
+    out, err = io.StringIO(), io.StringIO()
+    rc = main(["run", "--config", cfg, "--intake", "auto", "--json", *flags, "Исправь бота, проверь тесты"],
+              deps=deps, stdin=io.StringIO(answer), stdout=out, stderr=err)
+    diagnostic = err.getvalue()
+    assert "first/bot.py" in diagnostic and "second/bot.py" in diagnostic
+    assert "стек" not in diagnostic.lower() and "alias" not in diagnostic and ".hidden" not in diagnostic
+    if not selected:
+        assert rc == 2 and not model.calls
+        assert json.loads(out.getvalue().splitlines()[-1])["message"] == "input_required"
+        return
+    assert rc == 0 and len(model.calls) == 1
+    assert diagnostic.count("Уточните перед стартом:") == 1
+    contract, = (tmp_path / "sessions").glob("*/task_contract.json")
+    data = json.loads(contract.read_text())
+    assert data["questions_asked"] == 1 and data["target"] == selected
+    assert data["facts"] == ["first/bot.py", "second/bot.py"] and not data["assumptions"]
+    task = next(m["content"] for m in model.calls[0] if "Исправь бота" in m["content"])
+    assert selected in task and "private fixture content" not in task
+
+
+def test_explicit_target_and_unrelated_request_do_not_need_a_choice():
+    from sqwidix.project_intake import target_candidates
+
+    def unexpected_scan():
+        pytest.fail("no named target: do not scan the project")
+        yield ""
+
+    assert not target_candidates("Исправь расчёт, добавь граничные тесты", unexpected_scan())
+    files = ["first/bot.py", "second/bot.py"]
+    assert not target_candidates("Исправь бота в second/bot.py, проверь тесты", files)
+    assert target_candidates("Исправь bot.py, проверь тесты", files) == tuple(files)
+
+
 def test_direct_fix_preserves_requested_check_in_one_turn(tmp_path, trusted_tmp_workspace):
     cfg = write_cfg(tmp_path)
     target = tmp_path / "work/calc.py"

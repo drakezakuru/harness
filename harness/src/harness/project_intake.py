@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass, replace
+from pathlib import Path
 
 from harness.safety import DANGEROUS_TEXT, MODE_PROMPT_HINT, contains_secret, looks_like_secret_path
 
@@ -27,6 +29,25 @@ _MISSING = re.compile(r"\[(?:уточнить|tbd)\s*:\s*([^\[\]\n]+)\]", re.I)
 _RISK = re.compile(r"\b(?:удали\w*|уничтож\w*|оплати\w*|купи\w*|опубликуй\w*|"
                    r"delete|destroy|erase|purchase|pay|publish|deploy|разверни\w*)\b", re.I)
 _NON_ANSWER = {"да", "нет", "yes", "no", "ok", "ок", "запускай", "подтверждаю", "?", "tbd", "не знаю", "не указан"}
+
+
+def target_candidates(prompt: str, files: Iterable[str]) -> tuple[str, ...]:
+    """Match a named source or bot without reading the workspace or inferring permission."""
+    words = {w.rstrip(".") for w in re.findall(r"[\w./-]+", prompt.casefold())}
+    bot = bool(words & {"бот", "бота", "боте", "боту", "bot"})
+    if not bot and not any("." in word for word in words):
+        return ()
+    matches = []
+    for rel in files:
+        if not re.fullmatch(r"[\w./-]{1,160}", rel) or contains_secret(rel) or looks_like_secret_path(rel):
+            continue
+        path = Path(rel.casefold())
+        if path.name not in words and not (bot and path.stem == "bot"):
+            continue
+        if "/" in rel and (path.as_posix() in words or "./" + path.as_posix() in words):
+            return ()  # The owner already supplied the relative path.
+        matches.append(rel)
+    return tuple(sorted(matches))
 
 
 @dataclass(frozen=True)
