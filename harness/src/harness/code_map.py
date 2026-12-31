@@ -261,11 +261,9 @@ def build_code_map(
         # Re-read only the top files: the scan keeps symbols and identifiers, not every body.
         text = _read_text(base_dir, rel_base_by_file[node])
         lines = text.splitlines() if text is not None else []
-        symbols: list[tuple[float, CodeSymbol]] = []
+        symbols: list[tuple[int, int, CodeSymbol]] = []
         for index, symbol in enumerate(symbols_by_file[node]):
-            boost = 0.0
-            if terms and terms & set(split_identifier(symbol.name)):
-                boost = 1.0
+            boost = len(terms.intersection(split_identifier(symbol.name))) if terms else 0
             symbols.append((boost, -index, symbol))
         symbols.sort(key=lambda item: (-item[0], -item[1]))
         entries.append(MapEntry(

@@ -123,6 +123,33 @@ def test_code_map_ranks_referenced_file_and_renders_signatures(tmp_path: Path) -
     assert "return sum(i.price for i in items)" not in rendered
 
 
+def test_code_map_full_word_match_survives_short_preview_and_write(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    ws = _workspace(cfg)
+    prefix = "".join(f"def invoiceItem{i}():\n    pass\n" for i in range(6))
+    original = prefix + "def calculateInvoiceTotal(items):\n    return sum(items)\n"
+    (ws / "billing.py").write_text(original)
+    updated = original.replace("calculateInvoiceTotal", "calculateInvoiceAmount")
+    model = FakeModel([
+        act("search_files", pattern="bill*.py"),
+        act("code_map", query="calculate invoice total", top=1),
+        act("search_text", pattern="return sum(items)"),
+        act("read", path="billing.py"), act("read", path="billing.py"),
+        act("write", path="billing.py", content=updated), act("read", path="billing.py"),
+        act("code_map", query="calculate invoice amount", top=1), act("finish", summary="ok"),
+    ])
+    deps, _ = make_deps(model, FakeBridge())
+    report = run_task(cfg, deps, "найди функцию и переименуй", "symbols")
+    assert report.stop_reason == "finish" and len(model.calls) == 9
+    outputs = [messages[-1]["content"] for messages in model.calls[1:]]
+    assert "billing.py" in outputs[0] and "billing.py:14:" in outputs[2]
+    assert "billing.py" in outputs[1] and "calculateInvoiceTotal [13-14]" in outputs[1]
+    assert "return sum(items)" not in outputs[1] and "read cache hit" in outputs[4]
+    for observation in outputs[6:]:
+        assert "calculateInvoiceAmount" in observation and "calculateInvoiceTotal" not in observation
+        assert "read cache hit" not in observation
+
+
 def test_code_map_reports_mechanical_truncation(tmp_path: Path) -> None:
     for name in ("a.py", "b.py", "c.py"):
         (tmp_path / name).write_text(f"def {name[:-3]}():\n    return 1\n", encoding="utf-8")
