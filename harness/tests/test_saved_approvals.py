@@ -283,6 +283,18 @@ def test_always_skips_the_mode_question_in_a_later_session(tmp_path: Path) -> No
     assert (Path(cfg.workspace.root) / "note.txt").read_text(encoding="utf-8") == "third"
 
 
+def test_repeated_action_only_reuses_the_approved_path(tmp_path: Path) -> None:
+    cfg = make_config(tmp_path)
+    answers = iter(["session", False])
+    _, asked, _ = run_with(cfg, [act("write", path="note.txt", content="first"),
+                                 act("write", path="note.txt", content="second"),
+                                 act("write", path="other.txt", content="outside"),
+                                 act("finish", summary="ok")], lambda label, reason: next(answers))
+    assert len(asked) == 2 and "note.txt" in asked[0] and "other.txt" in asked[1]
+    assert (Path(cfg.workspace.root) / "note.txt").read_text() == "second"
+    assert not (Path(cfg.workspace.root) / "other.txt").exists()
+
+
 def test_once_in_the_loop_does_not_create_a_store(tmp_path: Path) -> None:
     cfg = make_config(tmp_path)
     _, asked, _ = run_with(

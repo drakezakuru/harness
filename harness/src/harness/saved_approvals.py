@@ -104,7 +104,7 @@ CONFIRM_PROMPT = "Разрешить: o=один раз, a=всегда, r=от�
 _ONCE_WORDS = frozenset({"o", "once", "y", "yes", "д", "да", "1", "один"})
 _ALWAYS_WORDS = frozenset({"a", "always", "всегда", "2", "все"})
 _REJECT_WORDS = frozenset({"r", "reject", "отклонить", "отклонить все", "3"})
-_SESSION_WORDS = frozenset({"s", "session", "сессия", "4"})
+_SESSION_WORDS = frozenset({CHOICE_SESSION, "s", "session", "сессия", "4"})
 
 EventSink = Callable[[dict[str, Any]], None]
 
