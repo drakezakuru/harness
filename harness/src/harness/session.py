@@ -333,7 +333,7 @@ class Session:
                 fh.write(line)
                 fh.flush()
                 # Sync the request and its running barrier together, then the receipt.
-                if record.get("kind") == "tool_intent":
+                if record.get("kind") in ("tool_intent", "tool_write_binding"):
                     os.fsync(fh.fileno())
             if name == "session.jsonl":
                 self._observed_seq += 1
@@ -1076,6 +1076,10 @@ def read_context_edits(session_dir: Path) -> list[dict[str, Any]]:
         for row in _read_session_records_by_kind(session_dir, "context_edit")
         if row.get("op") in VALID_CONTEXT_EDIT_OPS
     ]
+
+
+def read_tool_write_bindings(session_dir: Path) -> list[dict[str, Any]]:
+    return _read_session_records_by_kind(session_dir, "tool_write_binding")
 
 
 def read_tool_intents(session_dir: Path) -> list[dict[str, Any]]:

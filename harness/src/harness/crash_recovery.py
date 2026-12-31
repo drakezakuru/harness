@@ -27,8 +27,8 @@ from .atomic_write import (
     sha256_bytes,
 )
 from .port import ToolError
-from .session import VALID_TOOL_INTENT_STATUSES, Session, read_tool_intents
-from .write_journal import MAX_VERSION_BYTES
+from .session import VALID_TOOL_INTENT_STATUSES, Session, read_tool_intents, read_tool_write_bindings
+from .write_journal import MAX_VERSION_BYTES, WriteJournal, WriteRecord
 
 INFLIGHT_INTENT_STATUSES = frozenset({"pending", "running", "interrupted"})
 UNKNOWN_OUTCOME_MARKER = "unknown_outcome"
@@ -131,6 +131,7 @@ class CrashRecoveryReport:
     interrupted_intents: tuple[dict[str, Any], ...]
     injected_markers: tuple[dict[str, Any], ...]
     auto_replayed: tuple[str, ...] = ()
+    reconciled_intents: tuple[dict[str, Any], ...] = ()
 
     @property
     def had_interrupted_intents(self) -> bool:
@@ -203,22 +204,83 @@ def build_unknown_outcome_marker(intent: Mapping[str, Any]) -> dict[str, Any]:
     }
 
 
+def _verified_write(
+    workspace: Path, intent: Mapping[str, Any], binding: Mapping[str, Any], receipts: Mapping[int, WriteRecord],
+) -> bool:
+    """A matching file alone cannot attribute a publication to this operation."""
+    if intent.get("tool") not in ("intent:write", "intent:edit"):
+        return False
+    for key in ("attempt_id", "working_revision", "intent_id"):
+        if not isinstance(intent.get(key), str) or not intent[key] or intent[key] != binding.get(key):
+            return False
+    seq = binding.get("write_seq")
+    row = receipts.get(seq) if type(seq) is int else None
+    if (type(intent.get("step")) is not int or type(binding.get("step")) is not int
+            or row is None or not row.versioned or row.phase != "after" or not row.after_sha256
+            or row.step != intent.get("step") or row.step != binding.get("step")
+            or row.rel_path != binding.get("path") or row.after_sha256 != binding.get("expected_after_sha256")):
+        return False
+    if intent.get("expected_after_sha256", row.after_sha256) != row.after_sha256:
+        return False
+    evidence = intent.get("file_evidence")
+    if evidence is not None and (not isinstance(evidence, Mapping) or evidence.get("path") != row.rel_path
+                                 or evidence.get("sha256") != row.before_sha256):
+        return False
+    try:
+        _, digest, info = safe_open_read_bytes(workspace, row.rel_path, max_bytes=MAX_VERSION_BYTES)
+    except (ToolError, OSError, ValueError):
+        return False
+    return digest == row.after_sha256 and stat.S_IMODE(info.st_mode) & 0o777 == row.after_mode
+
+
 def recover_interrupted_session(
     session: Session,
     *,
     record_recovery: bool = True,
+    workspace: Path | None = None,
+    journal: WriteJournal | None = None,
 ) -> CrashRecoveryReport:
     """Deterministically recover an interrupted session on reopen.
 
     - FORBIDS blind auto-replay of any in-flight/unconfirmed tool call (`auto_replayed` is always empty).
-    - Injects an explicit `unknown_outcome` marker for each interrupted intent.
+    - Reconciles a bound write only with a receipt and matching file; otherwise marks `unknown_outcome`.
     - Appends an `interrupted` + `unknown_outcome` journal record without mutating prior history.
     """
     inflight = find_inflight_intents(session.dir)
     markers: list[dict[str, Any]] = []
     recorded: list[dict[str, Any]] = []
 
+    reconciled: list[dict[str, Any]] = []
+    bindings: dict[str, dict[str, Any]] = {}
+    receipts: dict[int, WriteRecord] = {}
+    if inflight and workspace is not None and journal is not None:
+        receipts = {row.write_seq: row for row in journal.records if row.phase == "after"}
+        seen_sequences: set[int] = set()
+        for binding in read_tool_write_bindings(session.dir):
+            # Neither end of the binding may be ambiguous.
+            seq = binding.get("write_seq")
+            if type(seq) is int:
+                if seq in seen_sequences:
+                    receipts.pop(seq, None)
+                seen_sequences.add(seq)
+            key = binding.get("intent_id")
+            if isinstance(key, str):
+                bindings[key] = binding if key not in bindings else {}
+
     for intent in inflight:
+        binding = bindings.get(intent["intent_id"])
+        if binding and workspace is not None and _verified_write(workspace, intent, binding, receipts):
+            result = {**intent, "status": "completed", "outcome": "reconciled_write",
+                      "expected_after_sha256": binding["expected_after_sha256"]}
+            if record_recovery:
+                session.record_tool_intent(
+                    intent_id=result["intent_id"], tool=result["tool"], step=result["step"],
+                    attempt_id=result["attempt_id"], working_revision=result["working_revision"],
+                    status=result["status"], outcome=result["outcome"], file_evidence=result.get("file_evidence"),
+                    expected_after_sha256=result["expected_after_sha256"],
+                )
+            reconciled.append(result)
+            continue
         marker = build_unknown_outcome_marker(intent)
         markers.append(marker)
         if record_recovery and not (
@@ -248,6 +310,7 @@ def recover_interrupted_session(
         interrupted_intents=tuple(recorded),
         injected_markers=tuple(markers),
         auto_replayed=(),
+        reconciled_intents=tuple(reconciled),
     )
 
 

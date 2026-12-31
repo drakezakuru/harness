@@ -1081,6 +1081,7 @@ class AgentLoop:
         self._attempt_id = uuid.uuid4().hex
         self._handoff_attempted = False
         self._write_seq = 0
+        self._recovery_review = False
         self._last_checkpoint_reason = "cadence"
         self._background_answered: list[str] = []
         # S133-04: completed background children queue their event here; the main
@@ -2899,6 +2900,9 @@ class AgentLoop:
             self._notify_action("start", action, label)
         if action.type == "finish":
             p = action.params
+            if self._recovery_review:
+                p = {**p, "partial": True, "limitations": "Исход операции не подтверждён. Нужна ручная сверка. "
+                     + str(p.get("limitations") or "")}
             partial = bool(p.get("partial", False)) or final
             rich_rep = p.get("report", "")
             if not isinstance(rich_rep, (str, dict)):
@@ -3201,7 +3205,7 @@ class AgentLoop:
                 s.session.append_step({"agent": self.agent_id, "step": self.step,
                                        "tool": "read", "ok": True, "chars": len(result), "hashline": True})
             elif action.type == "edit":
-                result = self._execute_edit(action, on_published=mark_intent_mutation)
+                result = self._execute_edit(action, on_published=mark_intent_mutation, intent=intent)
                 mark_intent_mutation()
             elif action.type == "write" and (journal := self._write_journal) is not None and self._local_port is not None:
                 rel = self._local_port.write_path(str(action.params["path"]))
@@ -3212,17 +3216,10 @@ class AgentLoop:
                 if s.before_write is not None:
                     s.before_write(rel)
 
-                def checkpoint(phase: str, seq: int) -> None:
-                    self._write_seq = seq
-                    self._last_checkpoint_reason = "write" if phase == "after_write" else phase
-                    if self.is_root:
-                        self._checkpoint()
-                    if phase == "before_write" and self._stop_requested():
-                        raise ToolError("write cancelled before publication")
-
                 @contextmanager
                 def tracked_write_transaction(*args):
-                    with journal.transaction(*args, step=self.step, checkpoint_cb=checkpoint):
+                    with journal.transaction(*args, step=self.step,
+                                             checkpoint_cb=lambda phase, seq: self._write_checkpoint(phase, seq, intent)):
                         yield
                     mark_intent_mutation()
 
@@ -3331,12 +3328,36 @@ class AgentLoop:
         return template.format(action=exc.action, timeout_s=exc.timeout_s, lane=exc.lane,
                                streak=self._tool_timeouts, limit=limit)
 
+    def _write_checkpoint(self, phase: str, seq: int, intent: dict[str, Any] | None) -> None:
+        self._write_seq = seq
+        self._last_checkpoint_reason = "write" if phase == "after_write" else phase
+        if phase == "before_write" and intent is not None and self._write_journal is not None:
+            # The journal holds its transaction lock here. Bind the exact before
+            # row, not a later write to the same path or another agent's step.
+            row = self._write_journal.records[-1]
+            if row.phase != "before" or row.write_seq != seq:
+                raise SessionError("несогласованная запись журнала правок")
+            try:
+                self.s.session.append_step({
+                    "kind": "tool_write_binding", "intent_id": intent["intent_id"],
+                    "attempt_id": intent["attempt_id"], "working_revision": intent["working_revision"],
+                    "step": self.step, "write_seq": seq, "path": row.rel_path,
+                    "expected_after_sha256": row.after_sha256,
+                })
+            except (OSError, TypeError, ValueError) as exc:
+                raise SessionError("не записана связь правки с попыткой") from exc
+        if self.is_root:
+            self._checkpoint()
+        if phase == "before_write" and self._stop_requested():
+            raise ToolError("write cancelled before publication")
+
     # --- S135-02: SEARCH/REPLACE edit ---
     def _execute_edit(
         self,
         action: Action,
         *,
         on_published: Callable[[], None] | None = None,
+        intent: dict[str, Any] | None = None,
     ) -> str:
         """Read the file, apply blocks, then publish through the same journaled atomic write."""
         s = self.s
@@ -3396,17 +3417,10 @@ class AgentLoop:
         data = new_text.encode("utf-8")
         journal = self._write_journal
         if journal is not None:
-            def checkpoint(phase: str, seq: int) -> None:
-                self._write_seq = seq
-                self._last_checkpoint_reason = "write" if phase == "after_write" else phase
-                if self.is_root:
-                    self._checkpoint()
-                if phase == "before_write" and self._stop_requested():
-                    raise ToolError("write cancelled before publication")
-
             @contextmanager
             def tracked_edit_transaction(*args):
-                with journal.transaction(*args, step=self.step, checkpoint_cb=checkpoint):
+                with journal.transaction(*args, step=self.step,
+                                         checkpoint_cb=lambda phase, seq: self._write_checkpoint(phase, seq, intent)):
                     yield
                 if on_published is not None:
                     on_published()
@@ -4891,7 +4905,13 @@ def _resume_claimed(cfg: Config, deps: Deps, session: Session, store: Any, hm: A
             loop._prefix_pin.transition(REASON_CHANGE_MODEL, model=profile_route.model, step=loop.step)
     loop.goal = cp["goal"]
     loop.restore(cp)
-    recovery = recover_interrupted_session(session)
+    recovery = recover_interrupted_session(session, workspace=Path(cfg.workspace.root), journal=loop._write_journal)
+    if recovery.reconciled_intents:
+        loop._observe("[reconciled_write] Запись подтверждена журналом и текущим файлом. Не повторяй её.")
+    if recovery.had_interrupted_intents:
+        loop._recovery_review = True
+        loop.allowed = loop.allowed & (READ_ONLY_TOOLS | ALWAYS)
+        loop._observe("До ручной сверки доступны только безопасные действия чтения.")
     for marker in recovery.injected_markers:
         loop._observe(redact(marker["content"]))
     session.append_step({"kind": "resume", "from_step": loop.step})

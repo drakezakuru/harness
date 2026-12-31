@@ -56,7 +56,7 @@ def test_journal_refusal_never_reaches_model_finish(project, monkeypatch, fail_a
         ["running"] if fail_at in {"completed", "failed"} else [])
 
 
-@pytest.mark.parametrize("phase", ["before", "after", "result", "sync", "versions"])
+@pytest.mark.parametrize("phase", ["before", "after", "result", "sync", "versions", "binding"])
 def test_write_journal_failure_stops_attempt(project, monkeypatch, phase):
     cfg, data, target, model = project
     session = Session(Path(cfg.session.dir), "s-disk")
@@ -73,6 +73,8 @@ def test_write_journal_failure_stops_attempt(project, monkeypatch, phase):
         return original(self, entry)
 
     def result(self, name, row):
+        if phase == "binding" and row.get("kind") == "tool_write_binding":
+            fail()
         if phase == "result" and row.get("tool") == "write" and row.get("ok"):
             fail()
         return append(self, name, row)
@@ -179,3 +181,77 @@ def test_s_intent_at_effect_and_two_reopens(project, monkeypatch, cut):
     assert writes == ([] if cut == "before" else ["calc.py"])
     assert target.read_text() == expected
     assert (target.stat().st_ino, target.stat().st_mtime_ns) == (identity.st_ino, identity.st_mtime_ns)
+
+
+@pytest.mark.parametrize("case", [
+    "write", "edit", "created", "changed", "missing", "before_only", "wrong_attempt", "duplicate", "shared_seq", "symlink",
+])
+def test_resume_checks_bound_receipt_and_refuses_uncertain_replay(project, case, monkeypatch):
+    cfg, data, target, model = project
+    session = Session(Path(cfg.session.dir), "s-reconcile")
+    if case == "edit":
+        model = FakeModel([act("edit", path="calc.py", search=data["before"], replace=data["after"])])
+    if case == "created":
+        target.unlink()
+
+    def stop(*_):
+        raise SystemExit("cut")
+
+    if case == "before_only":
+        original = WriteJournal._append
+
+        def cut_before_receipt(self, row):
+            if row.phase == "after":
+                stop()
+            original(self, row)
+
+        monkeypatch.setattr(WriteJournal, "_append", cut_before_receipt)
+    deps, _ = make_deps(model, FakeBridge(), write_observer=stop)
+    with pytest.raises(SystemExit, match="cut"):
+        run_task(cfg, deps, data["goal"], session.id)
+    assert target.read_text() == data["after"]
+    if case == "changed":
+        target.write_text("# changed outside the session\n")
+    if case == "missing":
+        target.unlink()
+    if case == "symlink":
+        outside = target.parent.parent / "outside.py"
+        target.rename(outside)
+        target.symlink_to(outside)
+    if case in {"wrong_attempt", "duplicate", "shared_seq"}:
+        rows = _rows(session)
+        binding = next(r for r in rows if r.get("kind") == "tool_write_binding")
+        if case == "duplicate":
+            rows.append(binding)
+        elif case == "shared_seq":
+            rows.append({**binding, "intent_id": "other"})
+        else:
+            binding["attempt_id"] = "different"
+        (session.dir / "session.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    confirmed = case in {"write", "edit", "created"}
+    identity = target.stat() if target.exists() else None
+    actions = [act("read", path="calc.py")]
+    if not confirmed:
+        actions.append(act("write", path="calc.py", content="blind replay"))
+    actions.append(act("finish", summary="inspected"))
+    reader = FakeModel(actions)
+    resumed, _ = make_deps(reader, FakeBridge())
+    report = resume_task(cfg, resumed, session.id)
+    assert report.stop_reason == "finish" and report.partial == (not confirmed)
+    marker = "reconciled_write" if confirmed else "unknown_outcome"
+    assert marker in json.dumps(reader.calls[0])
+    if not confirmed:
+        assert "ручная сверка" in report.limitations
+        assert len(reader.calls) == 3
+    for _ in range(2):
+        reopened = Session(Path(cfg.session.dir), session.id)
+        recovery = recover_interrupted_session(reopened, workspace=target.parent, journal=WriteJournal(reopened.dir))
+        assert not recovery.auto_replayed and bool(recovery.injected_markers) == (not confirmed)
+        start, last = reopened.read_tool_intents()
+        assert last["intent_id"] == start["intent_id"]
+        assert last["status"] == ("completed" if confirmed else "interrupted")
+        assert last["outcome"] == marker
+    if identity is None:
+        assert not target.exists()
+    else:
+        assert (target.stat().st_ino, target.stat().st_mtime_ns) == (identity.st_ino, identity.st_mtime_ns)
