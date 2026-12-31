@@ -5,6 +5,7 @@ import { constants } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
+import { createServer as tcpServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -142,7 +143,7 @@ async function localModel(initialReplies?: Reply[]) {
   };
 }
 
-async function launch(root: string, workspace: string, profile: Profile, extraWorkspace?: string): Promise<NativeSession> {
+async function launch(root: string, workspace: string, profile: Profile, extraWorkspace?: string, ownerPort = 1): Promise<NativeSession> {
   const env: Record<string, string> = {};
   for (const name of ["PATH", "DISPLAY", "XAUTHORITY", "LANG", "LC_ALL", "USER", "LOGNAME", "SYSTEMROOT", "WINDIR"]) {
     const value = process.env[name];
@@ -159,7 +160,7 @@ async function launch(root: string, workspace: string, profile: Profile, extraWo
   if (!isAbsolute(cli)) throw new Error("HARNESS_CLI must be an absolute path to the installed checkout CLI");
   await access(cli, constants.X_OK);
   env.HARNESS_CLI = cli;
-  env.HARNESS_OWNER_API_BASE = "https://127.0.0.1:1";
+  env.HARNESS_OWNER_API_BASE = `https://127.0.0.1:${ownerPort}`;
   const entry = join(appDir, "dist", "main", "index.cjs");
   await access(entry).catch(() => { throw new Error("Build the app with pnpm run build before the native E2E"); });
   const executablePath = process.env.SQWIDIX_E2E_ELECTRON ?? process.env.HARNESS_E2E_ELECTRON ?? require("electron") as string;
@@ -438,7 +439,7 @@ async function verifyArtifacts(session: NativeSession, target: string, cycle: un
   await settings.getByRole("button", { name: /Back to work/ }).click();
 }
 
-test("P001: direct S through Electron and the installed local sidecar", async () => {
+async function directS(ownerPort?: number) {
   const s = JSON.parse(await readFile(join(appDir, "../checks/fixtures/direct-s.json"), "utf8"));
   const root = await mkdtemp(join(await realpath(tmpdir()), "direct-s-"));
   const workspace = join(root, "price");
@@ -454,13 +455,22 @@ test("P001: direct S through Electron and the installed local sidecar", async ()
     await mkdir(workspace);
     await writeFile(join(workspace, "calc.py"), s.before);
     await writeFile(join(workspace, "test_calc.py"), s.test);
-    native = await launch(root, workspace, mock.profile);
+    native = await launch(root, workspace, mock.profile, undefined, ownerPort);
     const { page } = native;
     await configure(page, workspace, mock.profile);
-    await page.evaluate(() => document.addEventListener("keydown", e => {
-      if (e.key === "Enter") performance.mark("direct-send");
-    }, true));
-    await start(page, s.goal, false);
+    if (ownerPort) {
+      await page.getByRole("button", { name: /^Access mode:/ }).click();
+      await page.getByRole("menuitemradio").filter({ hasText: "Ask before changes" }).click();
+      await page.getByRole("textbox", { name: "Message", exact: true }).fill(s.goal);
+      const send = page.getByRole("button", { name: "Send", exact: true });
+      await send.evaluate(button => button.addEventListener("click", () => performance.mark("direct-send"), true));
+      await send.click();
+    } else {
+      await page.evaluate(() => document.addEventListener("keydown", e => {
+        if (e.key === "Enter") performance.mark("direct-send");
+      }, true));
+      await start(page, s.goal, false);
+    }
     const cycle = (await observed(native, "cycle.started")).cycle;
     for (const [name, content] of [["calc.py", s.after], ["test_calc.py", s.test + s.boundaries]]) {
       await expect(permission(page)).toContainText(name);
@@ -484,13 +494,51 @@ test("P001: direct S through Electron and the installed local sidecar", async ()
     const opts = { cwd: workspace, env: { HOME: root, PATH: process.env.PATH }, timeout: 5000, stdio: "pipe" as const };
     execFileSync("python3", ["-B", "-m", "unittest", "test_calc"], opts);
     execFileSync("python3", ["-B", "-c", "from calc import price; assert price(251, 17) == 208 and price(1, 1) == 0"], opts);
-    console.log("P001 Desktop ms", JSON.stringify(timeline));
+    expect(events.filter(e => e.event === "step" && e.action === "run_start")).toHaveLength(1);
+    expect(events.filter(e => e.event === "finished")).toHaveLength(1);
+    if (ownerPort) {
+      const configs = await textFiles(join(native.userData, "sessions", "folders"), ".toml");
+      expect(configs).toHaveLength(1);
+      const configured = (await readFile(configs[0]!, "utf8")).includes(`https://127.0.0.1:${ownerPort}`);
+      expect(configured).toBe(true);
+      expect(await page.evaluate(() => performance.getEntriesByName("direct-send").length)).toBe(1);
+      const checkpoints = await textFiles(join(native.userData, "sessions"), "checkpoint.json");
+      expect(checkpoints.some(path => basename(dirname(path)) === done.session)).toBe(true);
+    }
+    console.log(ownerPort ? "P009 Desktop ms" : "P001 Desktop ms", JSON.stringify(timeline));
   } finally {
     try { await native?.app.close(); }
     finally {
       await mock.close();
       await rm(root, { recursive: true, force: true });
     }
+  }
+}
+
+test("P001: direct S through Electron and the installed local sidecar", async () => directS());
+
+test("P009: one Send click starts S without waiting for a stalled owner endpoint", async () => {
+  const sockets = new Set<Socket>();
+  let connections = 0;
+  const owner = tcpServer(socket => {
+    // Accept but never answer, including the TLS handshake. No credentials are needed.
+    connections++;
+    sockets.add(socket);
+    socket.on("error", () => socket.destroy());
+    socket.once("close", () => sockets.delete(socket));
+  });
+  await new Promise<void>((resolve, reject) => {
+    owner.once("error", reject);
+    owner.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const address = owner.address();
+    if (!address || typeof address === "string") throw new Error("Missing loopback owner port");
+    await directS(address.port);
+    expect(connections).toBe(0);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    await new Promise<void>(resolve => owner.close(() => resolve()));
   }
 });
 
