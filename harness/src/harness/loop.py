@@ -1038,6 +1038,7 @@ class AgentLoop:
         # W045-06: успешные записи (тип, путь) и проверки после них — для summary card.
         self._card_writes: list[tuple[str, str]] = []
         self._card_evidence: list[str] = []
+        self._card_actions: list[dict[str, Any]] = []
         # S139-11: progress accounting for the root cycle.
         self._no_progress = 0
         self._no_progress_warned = False
@@ -2116,7 +2117,8 @@ class AgentLoop:
             }
             changes, evidence = self._card_facts()
             card = card_from_finish(params, report, self.s.session.id, seconds=elapsed_s,
-                                    session_changes=changes, session_evidence=evidence)
+                                    session_changes=changes, session_evidence=evidence,
+                                    action_events=self._card_actions, session_checks=self.s.cfg.verification.allowlist)
             payload = card_to_json(card).encode("utf-8")
             atomic_write_bytes(
                 Path(self.s.session.dir) / SUMMARY_CARD_FILENAME,
@@ -4076,6 +4078,17 @@ class AgentLoop:
 
     # --- W045-06: факты для summary card ---
     def _note_card_fact(self, action: Action, label: str, note: str) -> None:
+        # Only the host's step outcome, never arguments or model-supplied evidence.
+        if action.type not in NON_EVIDENCE_ACTIONS:
+            status = "unknown"
+            if note.startswith("ok"):
+                status = "ok"
+            elif note == "ошибка":
+                status = "ran_failed"
+            elif note.startswith(("запрещено", "denied")):
+                status = "blocked"
+            self._card_actions.append({"action": action.type, "step": self.step, "host_status": status})
+            del self._card_actions[:-32]
         if not note.startswith("ok"):
             return
         if action.type in CARD_WRITE_ACTIONS:

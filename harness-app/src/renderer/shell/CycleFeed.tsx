@@ -209,10 +209,24 @@ export default function CycleFeed({ run, language, openSubagent, openPlan, openF
       {terminalLine && !run.summary && <p className="hc-plain">{terminalLine}</p>}
     </div>}
 
-    {changed > 0 && <div className="hc-changed">
-      <button type="button" className="hc-changed-main" onClick={openFiles}><Icon name="file" size={14} />{filesChangedLabel(changed, language)}</button>
-      <button type="button" className="sq-btn sq-btn-s hc-changed-undo" disabled={!onUndo} onClick={onUndo}><Icon name="undo" size={13} />{t("Undo", "Отменить")}</button>
-    </div>}
+    {!live && <section className="hc-receipt" aria-label={t("Run receipt", "Итог запуска")}>
+      <strong>{run.folderName} · {cycle?.engineMode === "fake" ? t("Simulation", "Симуляция") : t("Local core", "Локальное ядро")}</strong>
+      {run.partial && <div role="alert">{t("Incomplete", "Неполный результат")} · {run.stopReason}</div>}
+      {run.errorMessage && <div role="alert">{run.errorMessage}</div>}
+      {run.evidence.map(check => <div key={check.check_id}>
+        <code>{check.check_id}</code>: {check.status}{check.exit_code !== null && ` · exit ${check.exit_code}`}
+        {check.error_code && check.error_code !== "ok" && ` · ${check.error_code}`}
+      </div>)}
+      {run.notChecked.length > 0 && <div>{t("Not checked", "Не проверено")}: {run.notChecked.join(", ")}</div>}
+      {!run.evidence.length && !run.notChecked.length && <div>{t("No check results recorded", "Нет результатов проверок")}</div>}
+      {run.limitations?.map((line, i) => <div key={i}>{t("Agent report", "Сообщение исполнителя")}: {line}</div>)}
+      {run.cycleDiff?.slice(0, 6).map(file => <div key={file.path}><code>{file.path}</code> · {file.status}</div>)}
+      {run.partial && <div>{t("Review the changes before retrying.", "Проверьте изменения перед повтором.")}</div>}
+      {changed > 0 && <div className="hc-changed">
+        <button type="button" className="hc-changed-main" onClick={openFiles}><Icon name="file" size={14} />{filesChangedLabel(changed, language)}</button>
+        <button type="button" className="sq-btn sq-btn-s hc-changed-undo" disabled={!onUndo} onClick={onUndo}><Icon name="undo" size={13} />{t("Undo", "Отменить")}</button>
+      </div>}
+    </section>}
 
     {live && <div className="hc-working" role="status"><span className="sq-dots" aria-hidden="true" />{t("Working", "Работает")} {elapsed}</div>}
   </div>;

@@ -348,7 +348,7 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       r.idle = "active";
       r.suggestions = objects(w.suggestions).filter(c => typeof c.label === "string" && typeof c.prompt === "string")
         .slice(0, 2).map(c => ({ label: str(c.label), prompt: str(c.prompt), description: str(c.description) }));
-      r.limitations = strings(w.limitations);
+      r.limitations = typeof w.limitations === "string" && w.limitations.trim() ? [w.limitations] : strings(w.limitations);
       r.modelsUsed = strings(w.models_used); addEvidence(r, w); break;
     }
     case "error":

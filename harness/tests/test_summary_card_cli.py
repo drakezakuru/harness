@@ -122,6 +122,30 @@ def test_sessions_card_json_default_and_flag_roundtrip(tmp_path: Path, capsys) -
     assert json.loads(json_out) == card
 
 
+def test_sessions_card_keeps_host_facts_separate_from_model_claims(tmp_path, capsys):
+    cfg = _write_local_cfg(tmp_path)
+    model = FakeModel([act("write", path="calc.py", content="price = 90\n"),
+                       act("read", path="missing.py"),
+                       act("finish", summary="Review needed", partial=True, limitations="test_calc failed",
+                           report={"changes": ["not-written.py"], "evidence": ["claimed success"]})])
+    deps, _ = make_deps(model, FakeBridge())
+    assert main(["run", "--approval", "ultra", "check price", "--config", str(cfg)], deps) == 1
+    capsys.readouterr()
+    sid, = (tmp_path / "sessions").iterdir()
+    args = ["sessions", "card", sid.name, "--config", str(cfg)]
+    assert main([*args, "--json"]) == 0
+    card = json.loads(capsys.readouterr().out)
+    assert card["status"] == "partial" and card["session"] == sid.name
+    assert [r["action"] for r in card["actions"]] == ["write", "read"]
+    assert [r["status"] for r in card["actions"]] == ["ok", "ran_failed"]
+    assert card["not_checked"] and "claimed success" not in str(card["not_checked"])
+    assert card["diff"] and "calc.py" in card["diff"][0] and "not-written.py" not in str(card["diff"])
+    assert main([*args, "--html"]) == 0
+    html = capsys.readouterr().out
+    assert "<summary>File changes</summary>" in html and "Not checked" in html
+    assert "read: ran_failed" in html and "test_calc failed" in html
+
+
 def test_sessions_card_end_to_end_after_run(tmp_path: Path, capsys) -> None:
     cfg = _write_local_cfg(tmp_path)
     deps, _ = make_deps(FakeModel([act("finish", summary="run completed cleanly")]), FakeBridge())

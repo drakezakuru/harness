@@ -408,6 +408,9 @@ def _copy_card(card: Mapping[str, Any]) -> dict[str, Any]:
         "generated_at": str(card.get("generated_at", "")),
         "truncated": bool(card.get("truncated", False)),
     }
+    for key in ("diff", "not_checked"):
+        if isinstance(card.get(key), list):
+            out[key] = list(card[key])
     if "actions" in card and isinstance(card.get("actions"), list):
         out["actions"] = [dict(a) for a in card["actions"] if isinstance(a, Mapping)]
     if "suggestions" in card and isinstance(card.get("suggestions"), list):
@@ -467,9 +470,9 @@ def _enforce_size_limit(card: Mapping[str, Any], max_bytes: int = MAX_CARD_BYTES
             out["action_buttons"].pop()
 
     # 2. Trim list sections from the largest/last entries.
-    list_fields = ("evidence", "changes", "assumptions", "limitations")
+    list_fields = ("evidence", "changes", "assumptions", "limitations", "diff", "not_checked")
     while len(_serialize_card(out).encode("utf-8")) > max_bytes:
-        non_empty = [name for name in list_fields if out[name]]
+        non_empty = [name for name in list_fields if out.get(name)]
         if not non_empty:
             break
         widest = max(non_empty, key=lambda name: sum(len(x.encode("utf-8")) for x in out[name]))
@@ -666,6 +669,7 @@ def card_from_finish(
     action_buttons: Sequence[Mapping[str, Any]] | None = None,
     session_changes: Sequence[str] | None = None,
     session_evidence: Sequence[str] | None = None,
+    session_checks: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
     """Build a schema-v1 finish summary card from trusted Report metrics and redacted fields.
 
@@ -757,6 +761,14 @@ def card_from_finish(
         "generated_at": _clean_text(ts),
         "truncated": truncated,
     }
+    if session_changes is not None:
+        card["diff"], cut = _extract_list([list(session_changes)], dedup=True)
+        card["truncated"] |= cut
+    if session_checks is not None:
+        # The core card is written before any separate sidecar verification.
+        # An allowlist describes possible checks, not successful executions.
+        card["not_checked"], cut = _extract_list([sorted(session_checks) or ["нет квитанций запуска проверок ядром"]])
+        card["truncated"] |= cut
     raw_actions = action_events
     if raw_actions is None:
         rep_actions = _field(report, "action_events", None)
@@ -850,9 +862,15 @@ def render_html(card: Mapping[str, Any]) -> str:
             parts.extend(kpi_items)
             parts.append("</dl></section>")
 
+    if isinstance(card.get("diff"), list) and card["diff"]:
+        parts.append("<details><summary>File changes</summary><ul>")
+        parts.extend(f"<li>{_esc(line)}</li>" for line in card["diff"] if isinstance(line, str))
+        parts.append("</ul></details>")
+
     for key, title in (
         ("changes", "Changes"),
         ("evidence", "Evidence"),
+        ("not_checked", "Not checked"),
         ("limitations", "Limitations"),
         ("assumptions", "Assumptions"),
     ):

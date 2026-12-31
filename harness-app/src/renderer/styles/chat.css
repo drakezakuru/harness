@@ -378,6 +378,8 @@
 .hc-chat .hc-plan-card-title { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--fg-2); }
 .hc-chat .hc-plan-card-body { color: var(--fg-2); font-size: 13px; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 4; -webkit-box-orient: vertical; overflow: hidden; }
 .hc-chat .hc-plan-card-link { color: var(--fg); font-weight: 500; }
+.hc-chat .hc-receipt { margin: 12px 0; padding: 12px 14px; border-radius: 12px; background: var(--card); overflow-wrap: anywhere; line-height: 1.6; font-size: 13px; }
+.hc-chat .hc-receipt .hc-changed { margin: 6px 0 0; padding: 0; }
 .hc-chat .hc-changed { display: flex; align-items: center; gap: 8px; margin: 10px 0; padding: 10px 14px; border-radius: 12px; background: var(--card); }
 .hc-chat .hc-changed-main { display: inline-flex; align-items: center; gap: 8px; color: var(--fg-2); background: transparent; white-space: normal; }
 .hc-chat .hc-changed-main:hover:not(:disabled) { background: transparent; color: var(--fg); }
