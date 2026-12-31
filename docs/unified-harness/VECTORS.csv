@@ -1,6 +1,6 @@
 source,vector_id,source_line,review_stage,matrix_id,mapping,verification,evidence,review_card
-Hermes,LOOP-001,172,U3,,triage,pending,,P011
-Hermes,LOOP-002,173,U3,,triage,pending,,P011
+Hermes,LOOP-001,172,U3,H13,mapped,pass,adapt: запрос и running до эффекта; отказ квитанции останавливает цикл | H/loop.py:3140; T/test_intent_boundaries.py:130 | 6173691 docs/sqwidix-v0.1.6.3/WORK.md,P011
+Hermes,LOOP-002,173,U3,H14,mapped,not_applicable,different: одно действие за ход без пакета из трёх role:tool | H/loop.py:3140; T/test_intent_boundaries.py:130 | 6173691 docs/sqwidix-v0.1.6.3/WORK.md,P011
 Hermes,LOOP-003,174,U3,,triage,pending,,P029
 Hermes,LOOP-004,175,U3,,triage,pending,,P029
 Hermes,LOOP-005,176,U3,,triage,pending,,P055
@@ -45,12 +45,12 @@ Hermes,TOOL-015,219,U3,,triage,pending,,P083
 Hermes,TOOL-016,220,U3,,triage,pending,,P083
 Hermes,TOOL-017,221,U3,,triage,pending,,P083
 Hermes,TOOL-018,222,U3,,triage,pending,,P083
-Hermes,STORE-001,228,U2,,triage,pending,,P011
-Hermes,STORE-002,229,U2,,triage,pending,,P011
-Hermes,STORE-003,230,U2,,triage,pending,,P011
-Hermes,STORE-004,231,U2,,triage,pending,,P011
-Hermes,STORE-005,232,U2,,triage,pending,,P011
-Hermes,STORE-006,233,U2,,triage,pending,,P011
+Hermes,STORE-001,228,U2,H15,mapped,not_applicable,na: JSONL без переключения PRAGMA journal_mode | H/session.py:324; T/test_intent_boundaries.py:60 | 6173691 docs/sqwidix-v0.1.6.3/WORK.md,P011
+Hermes,STORE-002,229,U2,H15,mapped,not_applicable,na: нет открытия SQLite WAL и выбора режима по версии или типу ФС | H/session.py:324; T/test_intent_boundaries.py:60 | 6173691 docs/sqwidix-v0.1.6.3/WORK.md,P011
+Hermes,STORE-003,230,U2,H15,mapped,not_applicable,na: нет пула read-only соединений SessionDB | H/session.py:324; T/test_intent_boundaries.py:60 | 6173691 docs/sqwidix-v0.1.6.3/WORK.md,P011
+Hermes,STORE-004,231,U2,H15,mapped,not_applicable,na: нет SQL read-retry и writer fallback | H/session.py:324; T/test_intent_boundaries.py:60 | 6173691 docs/sqwidix-v0.1.6.3/WORK.md,P011
+Hermes,STORE-005,232,U2,H15,mapped,not_applicable,na: нет реестра writer-соединений SQLite с retirement по inode | H/session.py:324; T/test_intent_boundaries.py:60 | 6173691 docs/sqwidix-v0.1.6.3/WORK.md,P011
+Hermes,STORE-006,233,U2,H15,mapped,not_applicable,na: у файлового журнала нет WAL и SHM для OFD guard | H/session.py:324; T/test_intent_boundaries.py:60 | 6173691 docs/sqwidix-v0.1.6.3/WORK.md,P011
 Hermes,STORE-007,234,U2,,triage,pending,,P033
 Hermes,STORE-008,235,U2,,triage,pending,,P033
 Hermes,STORE-009,236,U2,,triage,pending,,P033
