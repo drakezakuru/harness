@@ -262,8 +262,8 @@ River,TV-STORE-15,309,U2,R2,mapped,pending,,P013
 River,TV-STORE-16,310,U2,,triage,pending,,P098
 River,TV-STORE-17,311,U2,,triage,pending,,P065
 River,TV-STORE-18,312,U2,,triage,pending,,P065
-River,TV-STORE-19,313,U2,,triage,pending,,P012
-River,TV-STORE-20,314,U2,,triage,pending,,P012
+River,TV-STORE-19,313,U2,R14,mapped,not_applicable,na: request_outcomes и квоты ожидания River не описывают файловую квитанцию | H/crash_recovery.py:207; T/test_intent_boundaries.py:189 | 3ca20bf docs/sqwidix-v0.1.6.4/WORK.md,P012
+River,TV-STORE-20,314,U2,R14,mapped,not_applicable,na: поля форм и SQL-индексы waitingFor и busyTick не участвуют в локальном восстановлении | H/crash_recovery.py:207; T/test_intent_boundaries.py:189 | 3ca20bf docs/sqwidix-v0.1.6.4/WORK.md,P012
 River,TV-PERS-01,347,U6,,triage,pending,,P085
 River,TV-PERS-02,348,U6,,triage,pending,,P085
 River,TV-PERS-03,349,U6,,triage,pending,,P085
