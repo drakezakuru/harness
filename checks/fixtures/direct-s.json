@@ -1,0 +1,7 @@
+{
+  "goal": "Исправь расчёт, добавь граничные тесты, покажи изменения",
+  "before": "def price(amount, discount):\n    if not 0 <= discount <= 100:\n        raise ValueError('discount')\n    return amount // 100 * (100 - discount)\n",
+  "after": "def price(amount, discount):\n    if not 0 <= discount <= 100:\n        raise ValueError('discount')\n    return amount * (100 - discount) // 100\n",
+  "test": "import unittest\nfrom calc import price\n\nclass TestPrice(unittest.TestCase):\n    def test_discount(self):\n        self.assertEqual(price(199, 10), 179)\n",
+  "boundaries": "\n    def test_zero(self):\n        self.assertEqual(price(199, 0), 199)\n\n    def test_full(self):\n        self.assertEqual(price(199, 100), 0)\n\n    def test_invalid(self):\n        with self.assertRaises(ValueError):\n            price(199, 101)\n"
+}

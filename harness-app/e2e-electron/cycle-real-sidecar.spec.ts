@@ -98,6 +98,11 @@ async function localModel(initialReplies?: Reply[]) {
       if (body.length > 1_000_000) throw new Error("Request too large");
     }
     const data = JSON.parse(body) as { model?: string; messages?: { content?: string }[] };
+    if (Object.keys(data).some(k => ["max_tokens", "max_completion_tokens", "max_output_tokens"].includes(k))) {
+      problems.push("Unexpected model budget field");
+      send(res, 400, {});
+      return;
+    }
     if (!fallback && failures.enabled) {
       send(res, 429, { error: { code: "insufficient_quota" } });
       return;
@@ -203,7 +208,7 @@ async function launch(root: string, workspace: string, profile: Profile, extraWo
       const recorded: Frame[] = [];
       window.__sqwidixObservedCycleEvents = recorded;
       bridge.onEvent((event: BridgeEvent) => {
-        if (event.kind === "cycle") recorded.push(event.envelope);
+        if (event.kind === "cycle") recorded.push({ ...event.envelope, observedMs: performance.now() });
         if (event.kind === "shutdown") recorded.push({ event: "app.shutdown" });
       });
     });
@@ -432,6 +437,62 @@ async function verifyArtifacts(session: NativeSession, target: string, cycle: un
   }
   await settings.getByRole("button", { name: /Back to work/ }).click();
 }
+
+test("P001: direct S through Electron and the installed local sidecar", async () => {
+  const s = JSON.parse(await readFile(join(appDir, "../checks/fixtures/direct-s.json"), "utf8"));
+  const root = await mkdtemp(join(await realpath(tmpdir()), "direct-s-"));
+  const workspace = join(root, "price");
+  const mock = await localModel([
+    { action: "read", params: { path: "calc.py" }, expects: s.goal },
+    { action: "read", params: { path: "test_calc.py" }, expects: "amount // 100" },
+    { action: "write", params: { path: "calc.py", content: s.after }, expects: "test_discount" },
+    { action: "write", params: { path: "test_calc.py", content: s.test + s.boundaries } },
+    finish("S: calc.py + test_calc.py"),
+  ]);
+  let native: NativeSession | undefined;
+  try {
+    await mkdir(workspace);
+    await writeFile(join(workspace, "calc.py"), s.before);
+    await writeFile(join(workspace, "test_calc.py"), s.test);
+    native = await launch(root, workspace, mock.profile);
+    const { page } = native;
+    await configure(page, workspace, mock.profile);
+    await page.evaluate(() => document.addEventListener("keydown", e => {
+      if (e.key === "Enter") performance.mark("direct-send");
+    }, true));
+    await start(page, s.goal, false);
+    const cycle = (await observed(native, "cycle.started")).cycle;
+    for (const [name, content] of [["calc.py", s.after], ["test_calc.py", s.test + s.boundaries]]) {
+      await expect(permission(page)).toContainText(name);
+      await permission(page).getByRole("button", { name: "Allow", exact: true }).click();
+      await expect.poll(() => readFile(join(workspace, name), "utf8")).toBe(content);
+    }
+    const done = await observed(native, "finished", e => e.cycle === cycle);
+    expect(done.stop_reason).toBe("finish");
+    expect(done.partial).toBe(false);
+    expect(mock.calls).toEqual(["read", "read", "write", "write", "finish"]);
+    expect(mock.problems).toEqual([]);
+    const events = await native.events();
+    expect(events.filter(e => e.event === "cycle.started")).toHaveLength(1);
+    expect(events.filter(e => /^(question|child|waiting_children)/.test(String(e.event)))).toHaveLength(0);
+    const completed = events.filter(e => e.event === "step" && e.phase === "completed" && e.action === "step_done");
+    expect(completed.map(e => /: (read|write) ok\b/.exec(String(e.note))?.[1]).filter(Boolean))
+      .toEqual(["read", "read", "write", "write"]);
+    const startMs = await page.evaluate(() => performance.getEntriesByName("direct-send")[0]!.startTime);
+    const timeline = events.filter(e => ["cycle.started", "step", "permission.request", "permission.resolved", "finished"].includes(String(e.event)))
+      .map(e => [e.event, e.action, Math.round(Number(e.observedMs) - startMs)]);
+    const opts = { cwd: workspace, env: { HOME: root, PATH: process.env.PATH }, timeout: 5000, stdio: "pipe" as const };
+    execFileSync("python3", ["-B", "-m", "unittest", "test_calc"], opts);
+    execFileSync("python3", ["-B", "-c", "from calc import price; assert price(251, 17) == 208 and price(1, 1) == 0"], opts);
+    console.log("P001 Desktop ms", JSON.stringify(timeline));
+  } finally {
+    try { await native?.app.close(); }
+    finally {
+      await mock.close();
+      await rm(root, { recursive: true, force: true });
+    }
+  }
+});
 
 test("Electron and the real sidecar: revise, approve, answer, edit, rollback, export, diagnose, close and resume", async () => {
   const root = await mkdtemp(join(await realpath(tmpdir()), "sqwidix-native-"));
