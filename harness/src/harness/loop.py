@@ -3135,16 +3135,31 @@ class AgentLoop:
             action = Action("run_background", {"action": inner.type, "params": inner.params})
         # S134-07: ordinary tool action confirmed and ready to run; one stable toolCallId
         # was already armed by the pending phase when a permission prompt was needed.
+        intent: dict[str, Any] | None = None
+        before_target_state = None
+        if action.type in {"write", "edit", "delete", "mcp_call"}:
+            journal = self._write_journal
+            intent = {
+                "intent_id": uuid.uuid4().hex, "tool": f"intent:{action.type}", "step": self.step,
+                "attempt_id": self._attempt_id,
+                "working_revision": (journal.revision or "initial") if journal is not None else "unversioned",
+            }
+            before_target_state = self._mutation_target_state(action)
+            if before_target_state is not None and before_target_state != ("missing",):
+                _, dev, ino, size, _, _, _, digest = before_target_state
+                intent["file_evidence"] = {
+                    "path": self._workspace_relative_path(action.params["path"]),
+                    "st_dev": dev, "st_ino": ino, "size": size, "sha256": digest,
+                }
+            # A request alone never implies that execution started.
+            s.session.append_step({"kind": "tool_request", **intent})
         self._notify_action("start", action, label)
         if self._stop_requested():
             return self._stopped()
         before_digest = self._workspace_file_digest(action)
         timed_out: ToolTimeoutError | None = None
-        intent = None
-        if action.type in {"write", "edit", "delete", "mcp_call"}:
-            intent = {"intent_id": uuid.uuid4().hex, "tool": f"intent:{action.type}", "step": self.step}
+        if intent is not None:
             s.session.record_tool_intent(**intent, status="running")
-        intent_finalized = False
         mutation_applied = False
 
         def mark_intent_mutation() -> None:
@@ -3152,11 +3167,6 @@ class AgentLoop:
             mutation_applied = True
 
         mcp_invoked = False
-        before_target_state = (
-            self._mutation_target_state(action)
-            if intent is not None and action.type in {"write", "edit", "delete"}
-            else None
-        )
         claimed = False
         if (s.file_claims is not None and self._local_port is not None
                 and action.type in {"write", "edit", "delete"} and isinstance(action.params.get("path"), str)):
@@ -3249,9 +3259,6 @@ class AgentLoop:
                 )
                 if post_res.additional_context:
                     result = f"{result}\n[hook]: {post_res.additional_context}"
-            if intent is not None:
-                s.session.record_tool_intent(**intent, status="completed")
-                intent_finalized = True
         except WaitSuspended:
             self._line(f"шаг {self.step}  {label:<40} ожидание детей")
             self.s.session.append_step({"agent": self.agent_id, "step": self.step, "action": action.type, "note": "waiting_children"})
@@ -3262,16 +3269,14 @@ class AgentLoop:
             result, note = self._tool_timeout(action, exc), TOOL_TIMEOUT_NOTE
         except (ToolError, TypeError, ValueError, OSError) as exc:
             result, note = f"Ошибка инструмента: {exc}", "ошибка"
-            if (intent is not None and not intent_finalized
-                    and self._is_definitive_pre_mutation_failure(
-                        action, before_target_state,
-                        mutation_applied=mutation_applied, mcp_invoked=mcp_invoked)):
-                try:
-                    s.session.record_tool_intent(
-                        **intent, status="failed", outcome=TOOL_INTENT_FAILURE_OUTCOME)
-                    intent_finalized = True
-                except (OSError, TypeError, ValueError):
-                    LOGGER.warning("Не удалось записать tool_intent failed")
+            if intent is not None and self._is_definitive_pre_mutation_failure(
+                    action, before_target_state, mutation_applied=mutation_applied, mcp_invoked=mcp_invoked):
+                s.session.record_tool_intent(
+                    **intent, status="failed", outcome=TOOL_INTENT_FAILURE_OUTCOME)
+        else:
+            # A journal failure is not a tool error the model can dismiss with finish.
+            if intent is not None:
+                s.session.record_tool_intent(**intent, status="completed")
         finally:
             # A timed-out call may still be running. Keep that claim until TTL.
             if claimed and self._local_port is not None and timed_out is None:
@@ -4297,7 +4302,7 @@ class AgentLoop:
             return None
 
     def _mutation_target_state(self, action: Action) -> tuple[Any, ...] | None:
-        """Best-effort target snapshot used only to prove a failed mutation changed nothing.
+        """Bounded preimage for intent evidence and proof of an unchanged target.
 
         Uses the same normalized workspace-relative path as LocalPort and a bounded
         O_NOFOLLOW/O_NONBLOCK safe read; fails closed to None for outside/unsafe,

@@ -230,6 +230,8 @@ def recover_interrupted_session(
                 tool=str(intent.get("tool") or "unknown"),
                 status="interrupted",
                 step=intent.get("step") if type(intent.get("step")) is int else 0,
+                attempt_id=intent.get("attempt_id"),
+                working_revision=intent.get("working_revision"),
                 file_evidence=intent.get("file_evidence"),
                 args_summary=intent.get("args_summary") if isinstance(intent.get("args_summary"), dict) else None,
                 expected_after_sha256=intent.get("expected_after_sha256"),

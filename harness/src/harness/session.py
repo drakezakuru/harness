@@ -332,6 +332,9 @@ class Session:
                     fh.write(separator)
                 fh.write(line)
                 fh.flush()
+                # Sync the request and its running barrier together, then the receipt.
+                if record.get("kind") == "tool_intent":
+                    os.fsync(fh.fileno())
             if name == "session.jsonl":
                 self._observed_seq += 1
             return self._observed_seq
@@ -340,7 +343,12 @@ class Session:
         # Serialize observer calls as well as writes, so a background heartbeat
         # cannot overtake a foreground step carrying an earlier cursor.
         with self._step_lock:
-            seq = self._append_jsonl("session.jsonl", record)
+            try:
+                seq = self._append_jsonl("session.jsonl", record)
+            except (OSError, TypeError, ValueError) as exc:
+                if record.get("tool") in ("write", "edit", "delete", "mcp_call") or record.get("kind") == "edit_failed":
+                    raise SessionError("не записан результат инструмента") from exc
+                raise
             self._observe(seq, record)
 
     def _observe(self, seq: int, record: dict[str, Any]) -> None:
@@ -557,6 +565,8 @@ class Session:
         tool: str,
         status: str,
         step: int = 0,
+        attempt_id: str | None = None,
+        working_revision: str | None = None,
         file_evidence: Mapping[str, Any] | Any | None = None,
         args_summary: dict[str, Any] | None = None,
         expected_after_sha256: str | None = None,
@@ -568,6 +578,8 @@ class Session:
             tool=tool,
             status=status,
             step=step,
+            attempt_id=attempt_id,
+            working_revision=working_revision,
             file_evidence=file_evidence,
             args_summary=args_summary,
             expected_after_sha256=expected_after_sha256,
@@ -714,6 +726,8 @@ class MemorySession(Session):
         tool: str,
         status: str,
         step: int = 0,
+        attempt_id: str | None = None,
+        working_revision: str | None = None,
         file_evidence: Mapping[str, Any] | Any | None = None,
         args_summary: dict[str, Any] | None = None,
         expected_after_sha256: str | None = None,
@@ -724,6 +738,8 @@ class MemorySession(Session):
             tool=tool,
             status=status,
             step=step,
+            attempt_id=attempt_id,
+            working_revision=working_revision,
             file_evidence=file_evidence,
             args_summary=args_summary,
             expected_after_sha256=expected_after_sha256,
@@ -960,6 +976,8 @@ def _build_tool_intent_record(
     tool: str,
     status: str,
     step: int = 0,
+    attempt_id: str | None = None,
+    working_revision: str | None = None,
     file_evidence: Mapping[str, Any] | Any | None = None,
     args_summary: dict[str, Any] | None = None,
     expected_after_sha256: str | None = None,
@@ -981,6 +999,13 @@ def _build_tool_intent_record(
         "step": step,
         "ts": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()),
     }
+    if attempt_id is not None or working_revision is not None:
+        if not isinstance(attempt_id, str) or not attempt_id.strip():
+            raise ValueError("attempt_id must be a non-empty string")
+        if not isinstance(working_revision, str) or not working_revision.strip():
+            raise ValueError("working_revision must be a non-empty string")
+        record["attempt_id"] = attempt_id
+        record["working_revision"] = working_revision
     if file_evidence is not None:
         ev_dict = file_evidence.to_dict() if hasattr(file_evidence, "to_dict") else dict(file_evidence)
         required = ("path", "st_dev", "st_ino", "sha256", "size")

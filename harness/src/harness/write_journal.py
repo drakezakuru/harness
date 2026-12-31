@@ -291,6 +291,14 @@ class WriteJournal:
                                mode=0o600, expect_missing=True)
 
     @contextmanager
+    def _persist_transaction(self) -> Iterator[None]:
+        # Journal I/O is fatal to the attempt, unlike a rejected workspace edit.
+        try:
+            yield
+        except (OSError, ToolError, ValueError) as exc:
+            raise RuntimeError("write journal unavailable") from exc
+
+    @contextmanager
     def transaction(self, rel: str, before: bytes | None, before_mode: int | None, after: bytes,
                     after_mode: int, before_identity: FileIdentity | None, *, step: int,
                     checkpoint_cb: Callable[[str, int], None] | None = None) -> Iterator[None]:
@@ -314,19 +322,21 @@ class WriteJournal:
                            after_mode=after_mode & 0o777, before_identity=before_identity)
             intent = WriteRecord(phase="before", **details)
             done = WriteRecord(phase="after", **details)
-            payload = self._payload(intent, done)
-            self._root.mkdir(parents=True, exist_ok=True, mode=0o700)
-            assert_disk_space(self._root, 2 * len(payload), inodes=2)
-            versions = {result: after}
-            if before is not None and base is not None:
-                versions[base] = before
-            self._save_versions(versions)
-            self._append(intent)
+            with self._persist_transaction():
+                payload = self._payload(intent, done)
+                self._root.mkdir(parents=True, exist_ok=True, mode=0o700)
+                assert_disk_space(self._root, 2 * len(payload), inodes=2)
+                versions = {result: after}
+                if before is not None and base is not None:
+                    versions[base] = before
+                self._save_versions(versions)
+                self._append(intent)
             self._next_seq += 1
             if checkpoint_cb:
                 checkpoint_cb("before_write", seq)
             yield
-            self._append(done)
+            with self._persist_transaction():
+                self._append(done)
         if checkpoint_cb:
             checkpoint_cb("after_write", seq)
 
