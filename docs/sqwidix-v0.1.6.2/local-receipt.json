@@ -1,0 +1,487 @@
+{
+  "card": "P010",
+  "candidate": "0.1.6.2",
+  "source_sha": "f355e651a64a7c097a12de2271de7363da789523",
+  "parent_card": "P009",
+  "parent_sha": "243c89a57ff0fdd54e073294bfc9f2d909a1bdfa",
+  "artifacts": {
+    "sqwidix-0.1.52-py3-none-any.whl": {
+      "sha256": "1965001e99663194e3d9eff4253758e133b8e961f230044c8abd0f602a2277db",
+      "python_files": 253
+    },
+    "sqwidix_remote-0.1.52-py3-none-any.whl": {
+      "sha256": "e8800d01c48db88bf576f5ce913cb1f8c4897aad79f7ca0bf59ea70fcfceeb5e",
+      "python_files": 22
+    },
+    "dist/main/index.cjs": {
+      "sha256": "4bc55c7f92b371bd1304225a94eb61ea2e1209f37e063ead779e5b556620d019",
+      "bytes": 147597
+    },
+    "dist/preload/index.cjs": {
+      "sha256": "eedb4de182a4b3d4d7ddc32988cf11d642cecbbf7113554f9250311d534c16e3",
+      "bytes": 27078
+    },
+    "dist/renderer/assets/index-B5BgE7Ap.js": {
+      "sha256": "af235f7a2d48ab570e5936a0228e4e57d7cc791fc98bc03537737037c88dc535",
+      "bytes": 187429
+    }
+  },
+  "tests": {
+    "checks/direct_receipts.py": "007a6a093bf9e859bad18b3f579595c993b0e7168cc930da3eb6d81d17553274",
+    "harness-app/e2e-electron/cycle-real-sidecar.spec.ts": "6baaacac9648d88a3647bb7597c48c6d2d52b37d67b73ebc73225b83a9675a49"
+  },
+  "cli": [
+    {
+      "session": "20261231-200439-ac2a78",
+      "status": "finish",
+      "check_exit": 0,
+      "files": [
+        "calc.py: edit (+1 -1)",
+        "test_calc.py: edit (+10 -0)"
+      ],
+      "posts": 5
+    },
+    {
+      "session": "20261231-200449-63880b",
+      "status": "finish",
+      "check_exit": 0,
+      "files": [
+        "calc.py: edit (+1 -1)",
+        "test_calc.py: edit (+10 -0)"
+      ],
+      "posts": 5
+    },
+    {
+      "session": "20261231-200502-5b367b",
+      "status": "partial",
+      "check_exit": 1,
+      "files": [
+        "calc.py: edit (+1 -1)",
+        "test_calc.py: edit (+10 -0)"
+      ],
+      "posts": 5
+    }
+  ],
+  "desktop_ms": {
+    "P001": [
+      [
+        "cycle.started",
+        null,
+        1687
+      ],
+      [
+        "step",
+        "run_start",
+        1771
+      ],
+      [
+        "step",
+        "agent_started",
+        1787
+      ],
+      [
+        "step",
+        "zero_step_preflight",
+        1798
+      ],
+      [
+        "step",
+        "permission_allowed",
+        1836
+      ],
+      [
+        "step",
+        "step",
+        1847
+      ],
+      [
+        "step",
+        "step_done",
+        1852
+      ],
+      [
+        "step",
+        "permission_allowed",
+        2054
+      ],
+      [
+        "step",
+        "step",
+        2059
+      ],
+      [
+        "step",
+        "step_done",
+        2065
+      ],
+      [
+        "step",
+        "permission_ask",
+        2113
+      ],
+      [
+        "permission.request",
+        "write \"calc.py\"",
+        2127
+      ],
+      [
+        "permission.resolved",
+        null,
+        2240
+      ],
+      [
+        "step",
+        "tool_intent",
+        2267
+      ],
+      [
+        "step",
+        "step",
+        2543
+      ],
+      [
+        "step",
+        "tool_intent",
+        2551
+      ],
+      [
+        "step",
+        "step_done",
+        2556
+      ],
+      [
+        "step",
+        "permission_ask",
+        2579
+      ],
+      [
+        "permission.request",
+        "write \"test_calc.py\"",
+        2587
+      ],
+      [
+        "permission.resolved",
+        null,
+        2809
+      ],
+      [
+        "step",
+        "tool_intent",
+        2821
+      ],
+      [
+        "step",
+        "step",
+        2926
+      ],
+      [
+        "step",
+        "tool_intent",
+        2932
+      ],
+      [
+        "step",
+        "step_done",
+        2937
+      ],
+      [
+        "step",
+        "agent_report",
+        3226
+      ],
+      [
+        "step",
+        "summary_card",
+        3275
+      ],
+      [
+        "finished",
+        null,
+        3298
+      ]
+    ],
+    "P010": [
+      [
+        "cycle.started",
+        null,
+        1298
+      ],
+      [
+        "step",
+        "run_start",
+        1526
+      ],
+      [
+        "step",
+        "agent_started",
+        1540
+      ],
+      [
+        "step",
+        "zero_step_preflight",
+        1548
+      ],
+      [
+        "step",
+        "permission_allowed",
+        1590
+      ],
+      [
+        "step",
+        "step",
+        1597
+      ],
+      [
+        "step",
+        "step_done",
+        1603
+      ],
+      [
+        "step",
+        "permission_allowed",
+        1635
+      ],
+      [
+        "step",
+        "step",
+        1646
+      ],
+      [
+        "step",
+        "step_done",
+        1649
+      ],
+      [
+        "step",
+        "permission_ask",
+        1684
+      ],
+      [
+        "permission.request",
+        "write \"calc.py\"",
+        1696
+      ],
+      [
+        "permission.resolved",
+        null,
+        2048
+      ],
+      [
+        "step",
+        "tool_intent",
+        2080
+      ],
+      [
+        "step",
+        "step",
+        2348
+      ],
+      [
+        "step",
+        "tool_intent",
+        2356
+      ],
+      [
+        "step",
+        "step_done",
+        2362
+      ],
+      [
+        "step",
+        "permission_ask",
+        2412
+      ],
+      [
+        "permission.request",
+        "write \"test_calc.py\"",
+        2419
+      ],
+      [
+        "permission.resolved",
+        null,
+        2647
+      ],
+      [
+        "step",
+        "tool_intent",
+        2660
+      ],
+      [
+        "step",
+        "step",
+        2758
+      ],
+      [
+        "step",
+        "tool_intent",
+        2763
+      ],
+      [
+        "step",
+        "step_done",
+        2771
+      ],
+      [
+        "step",
+        "agent_report",
+        3026
+      ],
+      [
+        "step",
+        "summary_card",
+        3064
+      ],
+      [
+        "finished",
+        null,
+        3085
+      ]
+    ],
+    "P009": [
+      [
+        "cycle.started",
+        null,
+        1168
+      ],
+      [
+        "step",
+        "run_start",
+        1221
+      ],
+      [
+        "step",
+        "agent_started",
+        1242
+      ],
+      [
+        "step",
+        "zero_step_preflight",
+        1247
+      ],
+      [
+        "step",
+        "permission_allowed",
+        1288
+      ],
+      [
+        "step",
+        "step",
+        1292
+      ],
+      [
+        "step",
+        "step_done",
+        1297
+      ],
+      [
+        "step",
+        "permission_allowed",
+        1339
+      ],
+      [
+        "step",
+        "step",
+        1345
+      ],
+      [
+        "step",
+        "step_done",
+        1515
+      ],
+      [
+        "step",
+        "permission_ask",
+        1550
+      ],
+      [
+        "permission.request",
+        "write \"calc.py\"",
+        1557
+      ],
+      [
+        "permission.resolved",
+        null,
+        1976
+      ],
+      [
+        "step",
+        "tool_intent",
+        1998
+      ],
+      [
+        "step",
+        "step",
+        2533
+      ],
+      [
+        "step",
+        "tool_intent",
+        2551
+      ],
+      [
+        "step",
+        "step_done",
+        2564
+      ],
+      [
+        "step",
+        "permission_ask",
+        2617
+      ],
+      [
+        "permission.request",
+        "write \"test_calc.py\"",
+        2634
+      ],
+      [
+        "permission.resolved",
+        null,
+        3088
+      ],
+      [
+        "step",
+        "tool_intent",
+        3157
+      ],
+      [
+        "step",
+        "step",
+        3818
+      ],
+      [
+        "step",
+        "tool_intent",
+        4079
+      ],
+      [
+        "step",
+        "step_done",
+        4095
+      ],
+      [
+        "step",
+        "agent_report",
+        4596
+      ],
+      [
+        "step",
+        "summary_card",
+        4708
+      ],
+      [
+        "finished",
+        null,
+        4742
+      ]
+    ]
+  },
+  "desktop_width": 920,
+  "check_source": "external synthetic fixture before model finish; not an automatic command grant",
+  "local": "passed",
+  "ci": "skipped",
+  "external_stand": "skipped",
+  "tag": "not_created",
+  "draft": "not_created",
+  "published": false,
+  "release_done": false
+}

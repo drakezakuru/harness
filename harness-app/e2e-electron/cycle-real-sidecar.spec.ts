@@ -439,16 +439,30 @@ async function verifyArtifacts(session: NativeSession, target: string, cycle: un
   await settings.getByRole("button", { name: /Back to work/ }).click();
 }
 
-async function directS(ownerPort?: number) {
+async function directS(ownerPort?: number, red = false) {
   const s = JSON.parse(await readFile(join(appDir, "../checks/fixtures/direct-s.json"), "utf8"));
   const root = await mkdtemp(join(await realpath(tmpdir()), "direct-s-"));
-  const workspace = join(root, "price");
+  const workspace = join(root, red ? "price-red" : ownerPort ? "price-click" : "price-enter");
+  const source = red ? s.after.replace("// 100", "// 101") : s.after;
+  const opts = { cwd: workspace, env: { HOME: root, PATH: process.env.PATH }, timeout: 5000, stdio: "pipe" as const };
+  const result = finish("S: calc.py + test_calc.py");
+  result.beforeSend = async () => {
+    // The fixture, not the product or a command from the model, runs the known test.
+    expect(await readFile(join(workspace, "calc.py"), "utf8")).toBe(source);
+    expect(await readFile(join(workspace, "test_calc.py"), "utf8")).toBe(s.test + s.boundaries);
+    const { spawnSync } = await import("node:child_process");
+    const check = spawnSync("python3", ["-B", "-m", "unittest", "test_calc"], opts);
+    expect(check.status).toBe(red ? 1 : 0);
+    expect(check.stderr.toString()).toContain(red ? "177 != 179" : "Ran 4 tests");
+    result.params.partial = red;
+    result.params.limitations = `python3 -B -m unittest test_calc: exit ${check.status}${red ? " (177 != 179)" : ""}`;
+  };
   const mock = await localModel([
     { action: "read", params: { path: "calc.py" }, expects: s.goal },
     { action: "read", params: { path: "test_calc.py" }, expects: "amount // 100" },
-    { action: "write", params: { path: "calc.py", content: s.after }, expects: "test_discount" },
+    { action: "write", params: { path: "calc.py", content: source }, expects: "test_discount" },
     { action: "write", params: { path: "test_calc.py", content: s.test + s.boundaries } },
-    finish("S: calc.py + test_calc.py"),
+    result,
   ]);
   let native: NativeSession | undefined;
   try {
@@ -458,6 +472,8 @@ async function directS(ownerPort?: number) {
     native = await launch(root, workspace, mock.profile, undefined, ownerPort);
     const { page } = native;
     await configure(page, workspace, mock.profile);
+    await native.app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setSize(920, 700));
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBeLessThanOrEqual(920);
     if (ownerPort) {
       await page.getByRole("button", { name: /^Access mode:/ }).click();
       await page.getByRole("menuitemradio").filter({ hasText: "Ask before changes" }).click();
@@ -472,14 +488,14 @@ async function directS(ownerPort?: number) {
       await start(page, s.goal, false);
     }
     const cycle = (await observed(native, "cycle.started")).cycle;
-    for (const [name, content] of [["calc.py", s.after], ["test_calc.py", s.test + s.boundaries]]) {
+    for (const [name, content] of [["calc.py", source], ["test_calc.py", s.test + s.boundaries]]) {
       await expect(permission(page)).toContainText(name);
-      await permission(page).getByRole("button", { name: "Allow", exact: true }).click();
+      await permission(page).getByRole("button", { name: "Allow", exact: true }).press("Enter");
       await expect.poll(() => readFile(join(workspace, name), "utf8")).toBe(content);
     }
     const done = await observed(native, "finished", e => e.cycle === cycle);
     expect(done.stop_reason).toBe("finish");
-    expect(done.partial).toBe(false);
+    expect(done.partial).toBe(red);
     expect(mock.calls).toEqual(["read", "read", "write", "write", "finish"]);
     expect(mock.problems).toEqual([]);
     const events = await native.events();
@@ -491,9 +507,25 @@ async function directS(ownerPort?: number) {
     const startMs = await page.evaluate(() => performance.getEntriesByName("direct-send")[0]!.startTime);
     const timeline = events.filter(e => ["cycle.started", "step", "permission.request", "permission.resolved", "finished"].includes(String(e.event)))
       .map(e => [e.event, e.action, Math.round(Number(e.observedMs) - startMs)]);
-    const opts = { cwd: workspace, env: { HOME: root, PATH: process.env.PATH }, timeout: 5000, stdio: "pipe" as const };
-    execFileSync("python3", ["-B", "-m", "unittest", "test_calc"], opts);
-    execFileSync("python3", ["-B", "-c", "from calc import price; assert price(251, 17) == 208 and price(1, 1) == 0"], opts);
+    if (!red) {
+      execFileSync("python3", ["-B", "-m", "unittest", "test_calc"], opts);
+      execFileSync("python3", ["-B", "-c", "from calc import price; assert price(251, 17) == 208 and price(1, 1) == 0"], opts);
+    }
+    const receipt = page.getByRole("region", { name: "Run receipt" });
+    await expect(receipt).toBeVisible();
+    for (const text of [basename(workspace), "Local core", "No check results recorded", "Agent report",
+      `python3 -B -m unittest test_calc: exit ${red ? 1 : 0}`, "calc.py", "test_calc.py"]) {
+      await expect(receipt).toContainText(text);
+    }
+    if (red) {
+      await expect(receipt).toContainText("177 != 179");
+      await expect(receipt).toContainText("Review the changes before retrying");
+    } else await expect(receipt).not.toContainText("Incomplete");
+    expect(await receipt.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBe(true);
+    await receipt.getByRole("button", { name: "2 files changed" }).press("Enter");
+    const changes = page.getByRole("region", { name: "Cycle file changes" });
+    await expect(changes).toContainText("calc.py");
+    await expect(changes).toContainText("test_calc.py");
     expect(events.filter(e => e.event === "step" && e.action === "run_start")).toHaveLength(1);
     expect(events.filter(e => e.event === "finished")).toHaveLength(1);
     if (ownerPort) {
@@ -505,7 +537,7 @@ async function directS(ownerPort?: number) {
       const checkpoints = await textFiles(join(native.userData, "sessions"), "checkpoint.json");
       expect(checkpoints.some(path => basename(dirname(path)) === done.session)).toBe(true);
     }
-    console.log(ownerPort ? "P009 Desktop ms" : "P001 Desktop ms", JSON.stringify(timeline));
+    console.log(red ? "P010 Desktop ms" : ownerPort ? "P009 Desktop ms" : "P001 Desktop ms", JSON.stringify(timeline));
   } finally {
     try { await native?.app.close(); }
     finally {
@@ -516,6 +548,8 @@ async function directS(ownerPort?: number) {
 }
 
 test("P001: direct S through Electron and the installed local sidecar", async () => directS());
+
+test("P010: keyboard receipt distinguishes a failed S test from a completed edit", async () => directS(undefined, true));
 
 test("P009: one Send click starts S without waiting for a stalled owner endpoint", async () => {
   const sockets = new Set<Socket>();
