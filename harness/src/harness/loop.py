@@ -45,7 +45,9 @@ from harness.cycle_protocol import (
 )
 from contextlib import contextmanager
 from harness.hooks import HookEngine
-from harness.saved_approvals import CHOICE_REJECT, SavedApprovals, normalize_choice
+from .saved_approvals import (
+    CHOICE_ALWAYS, CHOICE_ONCE, CHOICE_REJECT, CHOICE_SESSION, SavedApprovals, normalize_choice,
+)
 from harness.stages import StageTracker
 from harness.questions import QuestionError, QuestionStore
 from harness.write_journal import WriteJournal
@@ -3557,11 +3559,13 @@ class AgentLoop:
             return False
         if (book is not None and getattr(reason, "effect", "ask") != "deny"
                 and getattr(reason, "source", "mode") == "mode"):
-            saved = book.match(action)
+            saved = book.match(action, reason=reason)
             if saved is not None:
+                scope = "проект" if saved == CHOICE_ALWAYS else "сеанс"
+                self._line(f"допуск ({scope}): {redact(label)}")
                 self.s.approval_policy.permissions.record_decision(
                     action, effect="allow", source=saved,
-                    reason="сохранённое решение владельца (эпоха совпадает)" if saved == "always"
+                    reason="сохранённое решение владельца (эпоха совпадает)" if saved == CHOICE_ALWAYS
                     else "разрешение на текущую сессию")
                 return True
         if self.s.confirm_action is not None:
@@ -3581,6 +3585,8 @@ class AgentLoop:
         effective = book.choose(choice, action, reason)
         # always может быть отклонён (deny/human_only/пол/нет ресурса): действие
         # всё равно разрешено один раз, сохранения нет — событие approval_save_refused.
+        if choice in (CHOICE_ALWAYS, CHOICE_SESSION) and effective == CHOICE_ONCE:
+            self._line("допуск только на один раз: решение не сохранено")
         if effective != CHOICE_REJECT:
             self._action_announced = None
             return True

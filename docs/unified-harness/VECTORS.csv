@@ -224,10 +224,10 @@ River,TV-LOOP-22,157,U3,,triage,pending,,P015
 River,TV-LOOP-23,158,U3,,triage,pending,,P015
 River,TV-LOOP-24,159,U3,,triage,pending,,P015
 River,TV-LOOP-25,160,U3,,triage,pending,,P015
-River,TV-TOOL-01,183,U3,,triage,pending,,P006
-River,TV-TOOL-02,184,U3,,triage,pending,,P006
-River,TV-TOOL-03,185,U3,,triage,pending,,P006
-River,TV-TOOL-04,186,U3,,triage,pending,,P006
+River,TV-TOOL-01,183,U3,R13,mapped,pass,keep: read_only запрещает запись; чужое количество инструментов не переносим; T/test_intake_cli.py:94 | 0dfdd37 + docs/sqwidix-v0.1.5.8/WORK.md,P006
+River,TV-TOOL-02,184,U3,R13,mapped,not_applicable,na: каталоги провайдеров River не часть политики ядра; H/approvals.py:343 | 0dfdd37 + docs/sqwidix-v0.1.5.8/WORK.md,P006
+River,TV-TOOL-03,185,U3,R13,mapped,pass,keep: локальная матрица режимов не отменяет явный запрос или запрет; T/test_z1a_perm_jev.py:157 | 0dfdd37 + docs/sqwidix-v0.1.5.8/WORK.md,P006
+River,TV-TOOL-04,186,U3,R13,mapped,pass,keep: сохранение только для разрешённой области; T/test_confirm_choices.py:95 | 0dfdd37 + docs/sqwidix-v0.1.5.8/WORK.md,P006
 River,TV-TOOL-05,187,U3,,triage,pending,,P055
 River,TV-TOOL-06,188,U3,,triage,pending,,P055
 River,TV-TOOL-07,189,U3,,triage,pending,,P055

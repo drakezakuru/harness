@@ -99,7 +99,10 @@ EVENT_REJECTED_ALL = "approval_rejected_all"
 EVENT_STORE_ERROR = "approval_store_error"
 EVENT_DURABILITY_UNKNOWN = "approval_durability_unknown"
 
-CONFIRM_PROMPT = "Разрешить: o=один раз, a=всегда, r=отклонить все, n=нет [n]: "
+CONFIRM_PROMPT = (
+    "Только это действие и ресурс, если политика разрешает запомнить выбор.\n"
+    "Разрешить: o=один раз, s=на сеанс, a=сохранить в проекте, r=отклонить все в сеансе, n=нет [n]: "
+)
 
 _ONCE_WORDS = frozenset({"o", "once", "y", "yes", "д", "да", "1", "один"})
 _ALWAYS_WORDS = frozenset({"a", "always", "всегда", "2", "все"})

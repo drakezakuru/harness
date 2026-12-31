@@ -92,6 +92,35 @@ def test_cli_callback_offers_o_a_r_and_keeps_y() -> None:
         assert env.errors and "Подтвердите действие" in env.errors[0]
 
 
+@pytest.mark.parametrize("surface", ["cli", "tui"])
+def test_session_scope_is_visible_and_not_reused_for_another_path(tmp_path, surface):
+    cfg = make_config(tmp_path)
+    env = _Env(["s", "n"])
+    confirm = _confirm_callback(env) if surface == "cli" else _confirm_with(env.input_fn, env.err)
+    _, lines = run_with(cfg, [act("write", path="note.txt", content="first"),
+                              act("write", path="note.txt", content="second"),
+                              act("write", path="other.txt", content="unapproved"),
+                              act("finish", summary="ok")], confirm=confirm)
+    assert len(env.prompts) == 2 and all("s=на сеанс" in p and "ресурс" in p for p in env.prompts)
+    assert "note.txt" in env.errors[0] and "other.txt" in env.errors[1]
+    assert any("допуск" in line and "сеанс" in line and "note.txt" in line for line in lines)
+    assert not any("second" in line for line in lines)
+    assert (Path(cfg.workspace.root) / "note.txt").read_text() == "second"
+    assert not (Path(cfg.workspace.root) / "other.txt").exists()
+    assert not (Path(cfg.workspace.root) / ".harness/approvals.json").exists()
+
+
+def test_session_request_cannot_hide_a_human_only_question(tmp_path):
+    cfg = make_config(tmp_path, approvals={"human_only": ["write"]})
+    env = _Env(["s", "n"])
+    _, lines = run_with(cfg, [act("write", path="note.txt", content="first"),
+                              act("write", path="note.txt", content="second"),
+                              act("finish", summary="ok")], confirm=_confirm_callback(env))
+    assert len(env.prompts) == 2
+    assert any("только на один раз" in line and "не сохранено" in line for line in lines)
+    assert (Path(cfg.workspace.root) / "note.txt").read_text() == "first"
+
+
 def test_cli_callback_does_not_ask_without_a_tty() -> None:
     env = _Env(["a"], tty=False)
     assert _confirm_callback(env)("write note.txt", "режим careful") is False
