@@ -223,6 +223,8 @@ export interface CycleRunSnapshot {
   claims?: readonly import("../shell/fileClaims").FileClaimInfo[];
   suggestions?: readonly import("../components/SuggestionChips").SuggestionChip[];
   cycle: string;
+  /** Opaque host attempt id; unlike session, changes on every resume. */
+  generation?: string;
   folderId: string;
   folderToken: string;
   folderName: string;

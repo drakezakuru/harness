@@ -2291,6 +2291,15 @@ class ChildManager:
         parsed = self._validate_snapshot_v2(state)
         self._commit_snapshot_v2(parsed)
 
+    def close_background(self) -> None:
+        """Join already started background children; never start the pending spawn queue."""
+        with self._lock:
+            threads = list(self._background_threads.values())
+        for thread in threads:
+            if thread is threading.current_thread():
+                raise RuntimeError("cannot join the current child worker")
+            thread.join()
+
     def wait_children(self) -> str:
         with self._lock:
             self._spawns_since_wait = 0

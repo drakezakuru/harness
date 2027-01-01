@@ -618,6 +618,14 @@ class Report:
         return 0 if self.stop_reason == "finish" and not self.partial else 1
 
 
+class _FinishAfterModel(Exception):
+    """Carry a terminal decision out of the shared model lock before joining workers."""
+
+    def __init__(self, args: tuple[Any, ...], kwargs: dict[str, Any]) -> None:
+        self.finish_args, self.finish_kwargs = args, kwargs
+        super().__init__("finish after releasing model turn")
+
+
 @dataclass(frozen=True)
 class SteerItem:
     override_id: str
@@ -1059,6 +1067,7 @@ class AgentLoop:
         self._tool_timeouts = 0
         self._tool_timeouts_total = 0
         self._tools = ToolExecutor()
+        self._inside_model_step = False
         # S136-03: reference (`<line>@<session>`) of the exact model input that produced the current step.
         self._query_ref: str | None = None
         self._query_step = -1
@@ -1998,10 +2007,36 @@ class AgentLoop:
         except Exception as exc:  # noqa: BLE001 — preserve the original fatal exception
             logging.getLogger(__name__).error("death checkpoint/report failed: %s", type(exc).__name__)
 
+    def _drain_owned_workers(self) -> None:
+        """A terminal receipt follows actual exit, including the death-report fallback."""
+        cancelled = self._bg.cancel_all()
+        try:
+            for task_id in cancelled:
+                self.s.session.append_step({
+                    "agent": self.agent_id, "step": self.step, "kind": "background_stop",
+                    "task_id": task_id, "state": "running",
+                })
+        finally:
+            # A journal failure must not skip joining another owned executor.
+            try:
+                if isinstance(self.children, ChildManager):
+                    self.children.close_background()
+            finally:
+                try:
+                    self._bg.close()
+                finally:
+                    self._tools.close()
+        for event in self._bg.drain():
+            self.s.session.append_step({
+                "agent": self.agent_id, "step": self.step, "kind": "background_complete", **event.as_dict(),
+            })
+
     def _emit_death_handoff(self, exc: BaseException, *, cause: str | None = None) -> None:
         """Смерть без штатного отчёта: терминальный статус ``died`` и исход ``unknown``."""
         if self._handoff_attempted:
             return
+        self._stop_heartbeat()
+        self._drain_owned_workers()
         b = self.s.budget
         tokens_in, tokens_out, unknown_calls = b.tokens_in, b.tokens_out, b.unknown_calls
         usage_known = (tokens_in > 0 or tokens_out > 0) and unknown_calls == 0
@@ -2028,7 +2063,13 @@ class AgentLoop:
                 rich_report: str | dict[str, Any] = "",
                 pause_reason: str | None = None,
                 finish_params: Mapping[str, Any] | None = None) -> Report:
+        if self._inside_model_step:
+            raise _FinishAfterModel((reason, summary, partial, limitations), {
+                "aborted": aborted, "abort_effect": abort_effect, "aborted_step": aborted_step,
+                "rich_report": rich_report, "pause_reason": pause_reason, "finish_params": finish_params,
+            })
         self._stop_heartbeat()  # drain an in-flight report before writing the terminal event
+        self._drain_owned_workers()
         self._aborted = bool(aborted)
         self._abort_effect = abort_effect
         b = self.s.budget
@@ -2044,15 +2085,6 @@ class AgentLoop:
         # so a fatal-stop diff still shows what the run changed.
         if self._autocommit is not None:
             self._autocommit.flush("task")
-        # S139-03: background threads cannot be killed; mark them cancelled and journal the stop.
-        for task_id in self._bg.cancel_all():
-            self.s.session.append_step({
-                "agent": self.agent_id, "step": self.step, "kind": "background_stopped", "task_id": task_id,
-            })
-        for event in self._bg.drain():
-            self.s.session.append_step({
-                "agent": self.agent_id, "step": self.step, "kind": "background_complete", **event.as_dict(),
-            })
         rt = self._get_runtime()
         summary = rt.scrub_text(summary)
         rt.capture_trace({"event": "finish", "agent": self.agent_id, "step": self.step, "stop_reason": reason, "partial": bool(partial)})
@@ -2265,6 +2297,16 @@ class AgentLoop:
                 pass
 
     def _model_step(self, *, final: bool = False) -> Action | Report:
+        self._inside_model_step = True
+        try:
+            try:
+                return self._model_step_locked(final=final)
+            finally:
+                self._inside_model_step = False
+        except _FinishAfterModel as terminal:
+            return self._finish(*terminal.finish_args, **terminal.finish_kwargs)
+
+    def _model_step_locked(self, *, final: bool = False) -> Action | Report:
         if self._stop_requested():
             return self._stopped()
         if not final:
@@ -3551,7 +3593,7 @@ class AgentLoop:
         self._line(f"шаг {self.step}  фон {task_id}: остановка ({state})")
         if state == "done":
             return f"фоновая задача {task_id} уже завершилась; её результат придёт событием."
-        return (f"фоновая задача {task_id} остановлена: поток мог ещё выполняться, "
+        return (f"для фоновой задачи {task_id} запрошена остановка: поток ещё может выполняться, "
                 "поздний результат будет отброшен.")
 
     def _deliver_background(self) -> None:

@@ -315,6 +315,7 @@ export function CycleProvider({
   const [busy, setBusy] = useState(false);
   const launchInProgress = useRef(false);
   const launchStreams = useRef(new Map<string, { cycle: string; previous?: CycleRunSnapshot }>());
+  const earlyStartGenerations = useRef(new Map<string, { cycle: string; generation: string }>());
   const earlyStreamEnd = useRef(new Map<string, Extract<BridgeEvent, { kind: "state" }>>());
   const seqDeduper = useRef(new CycleSeqDeduper());
   const gapByCycle = useRef(new Map<string, { folderId: string; through: number; verified: boolean }>());
@@ -424,6 +425,7 @@ export function CycleProvider({
       // A recovery response cannot inject an unrelated active cycle in place of the missing row.
       if (!authoritative && gapByCycle.current.size > 0 && !previous && !gap) return false;
       if (previous && (previous.folderId !== row.folderId || (!authoritative && previous.session && row.session !== previous.session))) return false;
+      if (previous?.generation && row.generation !== undefined && row.generation !== previous.generation) return false;
       if (gap && gap.folderId !== row.folderId) return false;
       const seq = row.last_seq ?? row.lastSeq;
       const verified = typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 0 && typeof row.session === "string" && row.session.length > 0;
@@ -432,6 +434,9 @@ export function CycleProvider({
         || (isTerminalCycle(previous.state) && previous.state !== row.state))) return false;
       if (canApplyCycleStatus(previous, row)) dispatchReal({ type: "statuses", rows: [row] });
       else if (!previous || previous.lastSeq !== seq) return false;
+      if (previous && !previous.generation && typeof row.generation === "string" && UUID_RE.test(row.generation)) {
+        dispatchReal({ type: "generation", cycle: row.cycle, generation: row.generation });
+      }
       if (verified) {
         seqDeduper.current.anchor(row.cycle, seq as number);
         if (gap) {
@@ -471,9 +476,17 @@ export function CycleProvider({
     clearReconnectTimer();
     // One subscription for live traffic and any read-only follow tail; no per-recovery listener.
     const unsubscribe = client.onEvent(event => {
+      if (event.kind === "frame" && event.op === "cycle.start") {
+        const cycle = event.frame.cycle, generation = event.frame.generation;
+        if (typeof cycle === "string" && typeof generation === "string" && UUID_RE.test(generation)) {
+          if (launchStreams.current.get(event.streamId)?.cycle === cycle) dispatchReal({ type: "generation", cycle, generation });
+          else if (launchInProgress.current) earlyStartGenerations.current.set(event.streamId, { cycle, generation });
+        }
+      }
       if (event.kind === "cycle") {
         const previous = realRunsRef.current.find(r => r.cycle === event.cycle);
         if (previous && event.folderId && previous.folderId !== event.folderId) return;
+        if (previous?.generation && event.envelope.generation !== undefined && event.envelope.generation !== previous.generation) return;
         if (event.envelope.cycle !== undefined && event.envelope.cycle !== event.cycle) return;
         if (previous && isTerminalCycle(previous.state) && event.envelope.event !== "checkpoint") return;
         const folder = previous?.folderId ?? event.folderId;
@@ -635,6 +648,9 @@ export function CycleProvider({
             ...params, cycle: cycleId, ...(resume ? { resume: true } : {}),
           }, targetFolder);
           launchStreams.current.set(streamId, { cycle: cycleId, previous: resume ?? undefined });
+          const generation = earlyStartGenerations.current.get(streamId);
+          if (generation?.cycle === cycleId) dispatchReal({ type: "generation", ...generation });
+          earlyStartGenerations.current.delete(streamId);
           const early = earlyStreamEnd.current.get(streamId);
           if (early) {
             settleLaunch(early);
@@ -662,6 +678,7 @@ export function CycleProvider({
       return false;
     } finally {
       launchInProgress.current = false;
+      earlyStartGenerations.current.clear();
       earlyStreamEnd.current.clear();
       setBusy(false);
     }
@@ -739,7 +756,11 @@ export function CycleProvider({
     await runAction(() => engineMode === "real" ? command("cycle.limitsUpdate", id, { limitsJson: JSON.stringify({ minutes }) }) : fakeTransport?.updateLimits(id, extraMinutes));
   };
   const stopCycle: CycleContextValue["stopCycle"] = async (id, mode = "graceful") => {
-    await runAction(() => engineMode === "real" ? command("cycle.stop", id, { stopMode: mode, reason: "user" }) : fakeTransport?.stop(id, mode));
+    // Capture this render's attempt before any async dispatch; never re-target a resumed cycle.
+    const generation = targetFor(id)?.generation;
+    await runAction(() => engineMode === "real" ? command("cycle.stop", id, {
+      stopMode: mode, reason: "user", ...(generation ? { expectedGeneration: generation } : {}),
+    }) : fakeTransport?.stop(id, mode));
   };
   const stopAllCycles: CycleContextValue["stopAllCycles"] = async () => {
     await runAction(() => engineMode === "real" ? client?.confirmedFrame("cycle.stopAll", { reason: "global_stop" }) : fakeTransport?.stopAll());

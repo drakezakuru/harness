@@ -197,6 +197,7 @@ class SidecarServer:
 
         self._rpc_cache: dict[str, dict[str, Any]] = {}
         self._btw_worker: threading.Thread | None = None
+        self._closing_cycle = False
         self._worker: threading.Thread | None = None
         self._shutdown_requested = False
 
@@ -940,16 +941,19 @@ class SidecarServer:
             report = Report(str(exc), True, exc.limit_kind, self.step, 0.0, self.session_id or "", "budget/deadline fuse triggered")
         except SessionError as exc:
             report = None
+            self._drain_side_question()
             self._emit_event("error", {"code": "checkpoint_unreadable", "message": redact(str(exc)), "fatal": True}, step=self.step, partial=True)
             self.exit_code = 1
             return
         except Exception as exc:  # noqa: BLE001
             report = None
+            self._drain_side_question()
             self._log_err(f"sidecar worker error: {type(exc).__name__}: {exc}")
             self._emit_event("error", {"code": "internal", "message": redact(f"{type(exc).__name__}: {exc}"), "fatal": True}, step=self.step, partial=True)
             self.exit_code = 1
             return
         finally:
+            self._drain_side_question()
             if report is not None:
                 stop_reason = self._fatal_limit_reason or report.stop_reason
                 aborted = bool(report.aborted)
@@ -1522,6 +1526,7 @@ class SidecarServer:
                 lim["minutes"] = min(lim.get("minutes", requested_minutes), requested_minutes)
             self.limits_dict = lim
             self._cycle_started_at = self._clock()
+            self._closing_cycle = False
             self._draining = False
             self._clean_close = False
             self._fatal_limit_reason = None
@@ -1607,12 +1612,20 @@ class SidecarServer:
                 self._release_simple_lock()
                 raise
 
+    def _drain_side_question(self) -> None:
+        with self._state_lock:
+            self._closing_cycle = True
+            worker = self._btw_worker
+        if worker is not None and worker is not threading.current_thread():
+            worker.join()
+
     def _handle_btw(self, cmd: dict[str, Any]) -> None:
         request_id = str(cmd["id"])
         with self._state_lock:
             model = getattr(self, "_btw_model", None)
             session_dir = self.session_dir
-            if model is None or session_dir is None or self.state in TERMINAL_CYCLE_STATES or self.state == "idle":
+            if (model is None or session_dir is None or self._closing_cycle or self._should_stop()
+                    or self.state in TERMINAL_CYCLE_STATES or self.state == "idle"):
                 self._rpc_err(request_id, "btw", "cycle_terminal", "no active context")
                 return
             if self._btw_worker is not None and self._btw_worker.is_alive():

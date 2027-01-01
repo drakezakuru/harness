@@ -348,9 +348,10 @@ def test_background_completion_is_journaled_chatted_and_observed(tmp_path: Path)
     assert report.stop_reason == "finish"
     started = _rows(cfg, "background_start")
     completed = _rows(cfg, "background_complete")
-    assert started and started[0]["task_id"] == "bg-1"
-    assert completed and completed[0]["task_id"] == "bg-1" and completed[0]["ok"] is True
-    assert any("фон bg-1: завершён" in line for line in lines)
+    assert started and re.fullmatch(r"bg-[0-9a-f]{32}-1", started[0]["task_id"])
+    task_id = started[0]["task_id"]
+    assert completed and completed[0]["task_id"] == task_id and completed[0]["ok"] is True
+    assert any(f"фон {task_id}: завершён" in line for line in lines)
     assert "содержимое https://example.test/x" in _all_observations(model)
 
 
@@ -365,9 +366,10 @@ def test_background_stop_discards_the_late_result(tmp_path: Path) -> None:
             return _run_background("web_fetch", url="https://example.test/slow")
         if number == 2:
             joined = "\n".join(message["content"] for message in messages)
-            task_id = re.search(r"bg-\d+", joined)
+            task_id = re.search(r"bg-[0-9a-f]{32}-\d+", joined)
             assert task_id is not None
             return act("stop_background", task_id=task_id.group(0))
+        release.set()
         return act("finish", summary="ok")
 
     model = FakeModel(script)
@@ -375,13 +377,13 @@ def test_background_stop_discards_the_late_result(tmp_path: Path) -> None:
     try:
         report = run_task(cfg, deps, "фон", "s1")
     finally:
-        release.set()  # the daemon thread may still be running; let it finish after the assertion
+        release.set()
 
     assert report.stop_reason == "finish"
     stop_rows = _rows(cfg, "background_stop")
     assert stop_rows and stop_rows[0]["state"] == "running"
     assert "поздний результат будет отброшен" in _all_observations(model)
-    assert any("фон bg-1: остановка" in line for line in lines)
+    assert any(f"фон {stop_rows[0]['task_id']}: остановка" in line for line in lines)
     assert not [row for row in _rows(cfg, "background_complete") if row.get("ok")]
 
 

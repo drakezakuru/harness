@@ -208,6 +208,7 @@ class _Lane:
         self.name = name
         self._slot: _Job | None = None
         self._wake = threading.Event()
+        self._closing = False
         self.current: _Job | None = None
         self.thread = threading.Thread(target=self._loop, name=f"harness-tool-lane-{name}", daemon=True)
         self.thread.start()
@@ -219,6 +220,15 @@ class _Lane:
             job, self._slot = self._slot, None
             if job is not None:
                 job.run()
+            if self._closing:
+                return
+
+    def close(self) -> None:
+        self._closing = True
+        self._wake.set()
+        if self.thread is threading.current_thread():
+            raise RuntimeError("cannot join the current tool lane")
+        self.thread.join()
 
     def submit(self, job: _Job) -> None:
         self.current = job
@@ -236,23 +246,33 @@ class ToolExecutor:
 
     def __init__(self) -> None:
         self._lanes: dict[str, _Lane] = {}
+        self._lock = threading.Lock()
+        self._closed = False
+        self._threads: list[threading.Thread] = []
         self.abandoned: list[dict[str, Any]] = []
 
     def call(self, fn: Callable[..., Any], *args: Any, action: str, timeout_s: float | None,
              meta: dict[str, Any] | None = None, **kwargs: Any) -> Any:
+        with self._lock:
+            if self._closed:
+                raise RuntimeError("tool executor is closed")
+            if timeout_s is not None:
+                lane_name = TOOL_LANES.get(action)
+                job = _Job(fn, args, kwargs, meta)
+                if lane_name is None:
+                    thread = threading.Thread(target=job.run, name=f"harness-tool-{action}", daemon=True)
+                    self._threads = [worker for worker in self._threads if worker.is_alive()]
+                    self._threads.append(thread)
+                    thread.start()
+                else:
+                    lane = self._lanes.get(lane_name)
+                    if lane is None:
+                        lane = self._lanes[lane_name] = _Lane(lane_name)
+                    if lane.current is not None and not lane.current.done.is_set():
+                        raise ToolTimeoutError(action, timeout_s, lane=lane_name, busy=True)
+                    lane.submit(job)
         if timeout_s is None:
             return fn(*args, **kwargs)
-        lane_name = TOOL_LANES.get(action)
-        job = _Job(fn, args, kwargs, meta)
-        if lane_name is None:
-            threading.Thread(target=job.run, name=f"harness-tool-{action}", daemon=True).start()
-        else:
-            lane = self._lanes.get(lane_name)
-            if lane is None:
-                lane = self._lanes[lane_name] = _Lane(lane_name)
-            if lane.current is not None and not lane.current.done.is_set():
-                raise ToolTimeoutError(action, timeout_s, lane=lane_name, busy=True)
-            lane.submit(job)
         if not job.done.wait(timeout_s):
             job.abandoned = True
             self.abandoned.append({"action": action, "timeout_s": timeout_s, "lane": lane_name, "at": time.time()})
@@ -260,6 +280,19 @@ class ToolExecutor:
         if job.error is not None:
             raise job.error
         return job.result
+
+    def close(self) -> None:
+        """Reap all calls and lane threads before their owner reports terminal."""
+        with self._lock:
+            self._closed = True
+            threads = list(self._threads)
+            lanes = list(self._lanes.values())
+        for thread in threads:
+            if thread is threading.current_thread():
+                raise RuntimeError("cannot join the current tool worker")
+            thread.join()
+        for lane in lanes:
+            lane.close()
 
 
 # ===========================================================================

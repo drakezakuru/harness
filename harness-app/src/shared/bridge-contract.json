@@ -36,6 +36,7 @@
     "paramsJson": "text:32768",
     "revision": "revision",
     "cycle": "cycleId",
+    "expectedGeneration": "uuid",
     "role": "name",
     "steerKind": [
       "note",
@@ -1091,7 +1092,8 @@
       "optionalParams": [
         "stopTarget",
         "agent",
-        "reason"
+        "reason",
+        "expectedGeneration"
       ],
       "timeoutMs": 10000
     },

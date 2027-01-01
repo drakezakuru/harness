@@ -127,11 +127,13 @@ function childState(value: unknown): CycleSubagent["state"] {
 }
 
 export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRunSnapshot {
+  // Generation is the host attempt, not the engine session (which can change within a plan/build run).
+  if (previous.generation && w.generation !== undefined && w.generation !== previous.generation) return previous;
   const seq = w.seq === undefined ? previous.lastSeq : num(w.seq, -1);
   if (w.seq !== undefined && (!Number.isSafeInteger(seq) || seq <= previous.lastSeq)) return previous;
   // A late lifecycle update cannot reopen a terminal cycle; explicit resume resets the projection.
   if (isTerminalCycle(previous.state) && w.event !== "checkpoint") return previous;
-  const r = { ...previous, lastSeq: seq, step: num(w.step, previous.step) };
+  const r = { ...previous, generation: str(w.generation) || previous.generation, lastSeq: seq, step: num(w.step, previous.step) };
   const end = (state: CycleState, reason: string, partial: boolean) => {
     r.state = state; r.stopReason = reason; r.partial = partial;
     r.pendingPlan = null; r.pendingQuestions = []; r.pendingPermission = null;
@@ -381,10 +383,12 @@ export function canApplyCycleStatus(previous: CycleRunSnapshot | undefined, w: N
   if (seq !== undefined && (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0)) return false;
   if (!previous) return true;
   if (previous.folderId !== w.folderId || isTerminalCycle(previous.state)) return false;
+  if (previous.generation && w.generation !== undefined && w.generation !== previous.generation) return false;
   return num(seq) > previous.lastSeq;
 }
 
 type Action = { type: "launch"; run: CycleRunSnapshot }
+  | { type: "generation"; cycle: string; generation: string }
   | { type: "launchFailed"; cycle: string; previous?: CycleRunSnapshot }
   | { type: "cycleDiff"; cycle: string; entries: NonNullable<CycleRunSnapshot["cycleDiff"]> }
   | { type: "steerSent"; cycle: string; requestId: string }
@@ -407,6 +411,7 @@ export function realCycleReducer(runs: CycleRunSnapshot[], action: Action): Cycl
       const updated = findings ? projectCycleEvent({ ...r, state: "running", lastSeq: -1 }, { ...findings, event: "findings", seq: 0 }) : r;
       const next: CycleRunSnapshot = { ...updated, state: w.state, lastSeq: seq, step: num(w.step), folderToken: str(w.folderToken, r.folderToken),
         session: str(w.session, r.session ?? "") || null,
+        generation: str(w.generation) || r.generation,
         goal: str(w.goal, r.goal), partial: w.partial === true, stopReason: str(w.stop_reason ?? w.stopReason) || r.stopReason,
         permission: isPermissionMode(w.permission) ? w.permission : r.permission, network: w.network === "gate" || w.network === "denied" ? w.network : r.network,
         role: str(w.role) || r.role, planBeforeEdit: typeof w.plan_before_edit === "boolean" ? w.plan_before_edit : r.planBeforeEdit,
@@ -422,6 +427,8 @@ export function realCycleReducer(runs: CycleRunSnapshot[], action: Action): Cycl
     }, runs);
   }
   if (action.type === "launch") return [action.run, ...runs.filter(r => r.cycle !== action.run.cycle)];
+  if (action.type === "generation") return runs.map(run => run.cycle === action.cycle && !run.generation
+    ? { ...run, generation: action.generation } : run);
   if (action.type === "cycleDiff") return runs.map(run => run.cycle === action.cycle ? { ...run, cycleDiff: action.entries } : run);
   if (action.type === "steerSent" || action.type === "steerFailed") return runs.map(run => {
     if (run.cycle !== action.cycle) return run;

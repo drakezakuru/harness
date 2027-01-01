@@ -12,6 +12,7 @@ from __future__ import annotations
 import json
 import threading
 import time
+import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import Any
@@ -109,6 +110,8 @@ class BackgroundTasks:
         self._auto_background_timeout_ms = validate_auto_background_timeout_ms(auto_background_timeout_ms)
         self._tasks: dict[str, _Task] = {}
         self._events: list[BackgroundEvent] = []
+        self._owner_id = uuid.uuid4().hex
+        self._closed = False
         self._seq = 0
 
     @property
@@ -121,6 +124,8 @@ class BackgroundTasks:
 
     def start(self, action: str, params: dict[str, Any], invoke: Callable[[], str]) -> str:
         with self._lock:
+            if self._closed:
+                raise BackgroundLimitError("владелец фоновых задач уже закрыт")
             live = sum(1 for task in self._tasks.values() if task.thread is not None and task.thread.is_alive())
             if live >= self._max_tasks:
                 raise BackgroundLimitError(
@@ -128,7 +133,7 @@ class BackgroundTasks:
                     "дождись события завершения или останови задачу"
                 )
             self._seq += 1
-            task_id = f"bg-{self._seq}"
+            task_id = f"bg-{self._owner_id}-{self._seq}"
             task = _Task(task_id=task_id, action=action, params=dict(params))
             thread = threading.Thread(target=self._run, args=(task, invoke), name=f"sqwidix-{task_id}", daemon=True)
             task.thread = thread
@@ -268,6 +273,21 @@ class BackgroundTasks:
                 task_id=task_id, action=task.action, ok=task.ok and not task.cancelled, result=task.result,
                 error=task.error, elapsed_s=task.elapsed_s, cancelled=task.cancelled,
             )
+
+    def close(self) -> None:
+        """Cancel delivery, then join this owner's calls; terminal is not a stop request."""
+        with self._lock:
+            self._closed = True
+            threads = []
+            for task in self._tasks.values():
+                if not task.done:
+                    task.cancelled = True
+                if task.thread is not None:
+                    threads.append(task.thread)
+        for thread in threads:
+            if thread is threading.current_thread():
+                raise RuntimeError("cannot join the current background worker")
+            thread.join()
 
     def cancel_all(self) -> list[str]:
         with self._lock:

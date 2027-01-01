@@ -807,9 +807,10 @@ export class LocalFolderBridge {
         ...(value === "ended" ? { exitCode: 0 } : {}), ...(error ? { error, exitCode: error.exitCode } : {}) });
 
     const handshake = this.run("cycle.start", request.params ?? {}, folder.id, request.confirmationId).then((result) => {
-      const cycle = result.frames.find((frame) => frame.type === "cycle.start")?.["cycle"];
-      if (!result.ok || typeof cycle !== "string") {
-        throw result.error ?? bridgeError("protocol", "sidecar_protocol", "Missing cycle identifier in start response");
+      const frame = result.frames.find((item) => item.type === "cycle.start");
+      const cycle = frame?.["cycle"], generation = frame?.["generation"];
+      if (!result.ok || typeof cycle !== "string" || typeof generation !== "string") {
+        throw result.error ?? bridgeError("protocol", "sidecar_protocol", "Missing cycle attempt in start response");
       }
       if (!closed) {
         this.opts.emit?.({ kind: "frame", streamId, op: "cycle.start", frame: result.frames[0]! });
@@ -829,7 +830,7 @@ export class LocalFolderBridge {
         });
         if (closed) unsubscribe(); // Handles a synchronous terminal replay as well.
       }
-      return cycle;
+      return { cycle, generation };
     }).catch((err: unknown) => {
       if (!closed) {
         state("failed", this.streamError(err));
@@ -841,15 +842,15 @@ export class LocalFolderBridge {
     this.streams.set(streamId, {
       close,
       stop: () => stopTask ??= (async () => {
-        const cycle = await handshake;
-        if (!cycle || closed || this.lifetime.signal.aborted) return;
+        const attempt = await handshake;
+        if (!attempt || closed || this.lifetime.signal.aborted) return;
         try {
           await this.supervisor.forwardCommand({
             op: "cycle.stop", folderId: folder.id,
-            params: { cycle, stopMode: "graceful", stopTarget: "cycle", reason: "stream_stop" },
+            params: { cycle: attempt.cycle, expectedGeneration: attempt.generation, stopMode: "graceful", stopTarget: "cycle", reason: "stream_stop" },
           });
         } catch (err) {
-          if (!isBridgeError(err) || err.code !== "cycle_terminal") throw err;
+          if (!isBridgeError(err) || !["cycle_terminal", "stale_generation"].includes(err.code)) throw err;
         }
         // Remain attached until the terminal event, not just until the stop acknowledgement.
       })().catch((err: unknown) => {

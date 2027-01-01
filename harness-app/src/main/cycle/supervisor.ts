@@ -53,6 +53,9 @@ export type SidecarFactory = (
 
 interface CycleSession {
   cycle: string;
+  /** Host attempt identity: independent of the resumable engine session. */
+  generation: string;
+  requiresGeneration: boolean;
   folderId: string;
   folderPath: string;
   folderToken: string;
@@ -137,6 +140,7 @@ export class CycleSupervisor {
   private snapshotFor(s: CycleSession): Record<string, unknown> {
     return {
       cycle: s.cycle,
+      generation: s.generation,
       folderId: s.folderId,
       folderToken: s.folderToken,
       state: s.state,
@@ -210,6 +214,8 @@ export class CycleSupervisor {
   private handleCycleEvent(cycleId: string, envelope: Record<string, unknown>): void {
     const s = this.cycles.get(cycleId);
     if (!s) return;
+    // Stamp only after the callback's attempt identity check; never trust a wire generation.
+    envelope = { ...envelope, generation: s.generation };
     const ev = String(envelope["event"]);
     if (typeof envelope["cycle"] === "string" && envelope["cycle"] !== cycleId) return;
     if (typeof envelope["seq"] === "number" && envelope["seq"] <= s.lastSeq) return;
@@ -442,6 +448,8 @@ export class CycleSupervisor {
 
     const session: CycleSession = {
       cycle: cycleId,
+      generation: randomUUID(),
+      requiresGeneration: resume,
       folderId: args.folderId,
       folderPath: args.folderPath,
       folderToken,
@@ -544,7 +552,7 @@ export class CycleSupervisor {
         ok: true,
         op: "cycle.start",
         exitCode: 0,
-        frames: [{ type: "cycle.start", cycle: cycleId, session: reply.result?.["session"] ?? null, folderToken }],
+        frames: [{ type: "cycle.start", cycle: cycleId, generation: session.generation, session: reply.result?.["session"] ?? null, folderToken }],
         text: "",
       };
     } catch (err) {
@@ -572,6 +580,13 @@ export class CycleSupervisor {
   }): Promise<InvokeResult> {
     const cycleId = String(args.params["cycle"]);
     const s = this.requireCycleForFolder(cycleId, args.folderId);
+    if (args.op === "cycle.stop") {
+      const expected = args.params["expectedGeneration"];
+      // Old clients may stop a first launch, but can never select a replacement after resume.
+      if ((expected === undefined && s.requiresGeneration) || (expected !== undefined && expected !== s.generation)) {
+        throw bridgeError("conflict", "stale_generation", "stop does not belong to the current cycle attempt");
+      }
+    }
     if (this.isTerminal(s.state) && !(args.op === "cycle.findingsTriage" && args.params["triageAction"] !== "fix" && !s.closed)) {
       throw bridgeError("conflict", "cycle_terminal", `cycle ${cycleId} is already in terminal state ${s.state}`);
     }
