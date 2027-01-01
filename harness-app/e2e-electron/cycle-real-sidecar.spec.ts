@@ -1193,6 +1193,45 @@ test("P020: live background question does not consume the foreground decision", 
   }
 });
 
+for (const kind of ["quota", "stale"] as const) test(`P021: ${kind} resource observation stops the real sidecar before a provider call`, async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "resource-gate-"));
+  const workspace = join(root, "resource-project");
+  const installedCli = process.env.SQWIDIX_CLI;
+  if (!installedCli) throw new Error("Set an absolute installed SQWIDIX_CLI for resource fixtures");
+  const wrapper = join(root, "resource-sqwidix");
+  await writeFile(wrapper, `#!${join(dirname(installedCli), "python")} -I\nimport errno, os, sys, tempfile\nif sys.argv[1:2] == ["sidecar"]:\n    if ${JSON.stringify(kind)} == "quota":\n        def refuse(*_args, **_kwargs):\n            raise OSError(errno.EDQUOT, "synthetic temporary user quota")\n        tempfile.TemporaryFile = refuse\n    else:\n        from dataclasses import replace\n        from sqwidix import loop\n        measure = loop.measure_resources\n        loop.measure_resources = lambda workspace: replace(measure(workspace), observed_at=0.0)\n    from sqwidix.cli import main\n    raise SystemExit(main(sys.argv[1:]))\nos.execv(${JSON.stringify(installedCli)}, [${JSON.stringify(installedCli)}, *sys.argv[1:]])\n`, { mode: 0o700 });
+  const mock = await localModel([]);
+  let native: NativeSession | undefined;
+  try {
+    await mkdir(workspace);
+    await writeFile(join(workspace, "message.txt"), initial);
+    process.env.SQWIDIX_CLI = wrapper;
+    try { native = await launch(root, workspace, mock.profile); }
+    finally { process.env.SQWIDIX_CLI = installedCli; }
+    const { page } = native;
+    await configure(page, workspace, mock.profile);
+    await start(page, "Read message.txt without changing the project", false);
+    const done = await observed(native, "finished");
+    const expected = kind === "quota" ? "temporary_quota_exceeded" : "resource_observation_stale";
+    expect(done).toMatchObject({ partial: true, stop_reason: "error" });
+    await expect(page.getByRole("region", { name: "Run receipt" })).toContainText(expected);
+    const journal = (await readFile(join(native.userData, "sessions", String(done.session), "session.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line) as Frame);
+    const passport = journal.find(row => row.kind === "resource_passport")!.resources as Frame;
+    expect(passport.launch_blocker).toBe(expected);
+    expect(passport.temp_free_bytes).toBeGreaterThan(0);
+    expect(passport.project_write_tested).toBe(false);
+    expect(journal.filter(row => row.kind === "tool_intent")).toHaveLength(0);
+    expect(mock.calls).toEqual([]);
+    expect(mock.problems).toEqual([]);
+    expect(await readFile(join(workspace, "message.txt"), "utf8")).toBe(initial);
+    console.log("P021 Desktop resource gate", JSON.stringify({ kind, providerCalls: mock.calls.length, blocker: expected, tempFreePositive: Number(passport.temp_free_bytes) > 0 }));
+  } finally {
+    process.env.SQWIDIX_CLI = installedCli;
+    try { await native?.app.close(); }
+    finally { await mock.close(); await rm(root, { recursive: true, force: true }); }
+  }
+});
+
 test("P001: direct S through Electron and the installed local sidecar", async () => directS());
 
 test("P010: keyboard receipt distinguishes a failed S test from a completed edit", async () => directS(undefined, true));

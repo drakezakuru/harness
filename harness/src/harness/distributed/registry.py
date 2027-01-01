@@ -7,6 +7,7 @@ reader with an explicit TTL, so a silently dead node becomes stale, not free.
 
 from __future__ import annotations
 
+import math
 import os
 import threading
 import time
@@ -52,7 +53,7 @@ class NodeRegistry:
     """Thread-safe in-memory registry. Heartbeats are idempotent observations."""
 
     def __init__(self, *, ttl_s: float = DEFAULT_TTL_S) -> None:
-        if type(ttl_s) not in (int, float) or isinstance(ttl_s, bool) or not ttl_s > 0:
+        if type(ttl_s) not in (int, float) or isinstance(ttl_s, bool) or not math.isfinite(ttl_s) or not ttl_s > 0:
             raise RegistryError("ttl_s:invalid")
         self._ttl_s = float(ttl_s)
         self._lock = threading.RLock()
@@ -88,18 +89,22 @@ class NodeRegistry:
         with self._lock:
             return self._nodes.pop(node_id, None) is not None
 
+    def _fresh_at(self, observation: NodeObservation, now: float) -> bool:
+        return (type(now) in (int, float) and math.isfinite(now)
+                and 0 <= now - observation.observed_at <= self._ttl_s)
+
     def fresh(self, node_id: str, *, now: float) -> NodeObservation | None:
         """Observation only if it is within the TTL; otherwise None (not capacity)."""
         with self._lock:
             observation = self._nodes.get(node_id)
         if observation is None:
             return None
-        return observation if now - observation.observed_at <= self._ttl_s else None
+        return observation if self._fresh_at(observation, now) else None
 
     def is_stale(self, node_id: str, *, now: float) -> bool:
         with self._lock:
             observation = self._nodes.get(node_id)
-        return observation is None or now - observation.observed_at > self._ttl_s
+        return observation is None or not self._fresh_at(observation, now)
 
     def fresh_observations(self, *, now: float, roles: Iterable[str] | None = None) -> dict[str, NodeObservation]:
         wanted = None if roles is None else set(roles)
@@ -107,7 +112,7 @@ class NodeRegistry:
             items = list(self._nodes.items())
         result: dict[str, NodeObservation] = {}
         for node_id, observation in items:
-            if now - observation.observed_at > self._ttl_s:
+            if not self._fresh_at(observation, now):
                 continue
             if wanted is not None and not (observation.roles & wanted):
                 continue

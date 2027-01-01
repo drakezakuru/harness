@@ -29,6 +29,7 @@ import re
 import shlex
 import stat
 import subprocess
+import time
 import uuid
 import warnings
 from collections.abc import Callable, Mapping, Sequence
@@ -2383,10 +2384,20 @@ def _cmd_doctor(env: _Env) -> int:
                 return CompletedProcess(argv, 126, "", "")
         sandbox = verify_sandbox_boundaries(cfg.workspace.root, backend="exec_sandbox", command_runner=isolated)
         doc.checks.append(DoctorCheck("sandbox", sandbox.ok, str(sandbox.completeness)))
+    resources = None
+    if not env.server_mode:
+        from .resource_passport import measure_resources
+
+        resources = measure_resources(cfg.workspace.root).to_dict(now=time.time())
+        blocker = resources["launch_blocker"]
+        doc.checks.append(DoctorCheck("resources", blocker is None,
+                                      str(blocker or "свежий снимок ресурсов; пробная запись во временную область выполнена")))
     choice = getattr(args, "config_choice", None)
     if args.json:
         payload = doc.to_dict()
         payload.update(keymap_conflicts=keymap, endpoints=endpoints)
+        if resources is not None:
+            payload["resources"] = resources
         if choice is not None:
             payload["config_source"] = choice.to_dict()
         if sandbox is not None:

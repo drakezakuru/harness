@@ -160,6 +160,7 @@ from .crash_recovery import recover_interrupted_session
 from .edit_hints import edit_hint
 from .file_claims import FileClaimStore
 from .preflight import detect as detect_preflight
+from .resource_passport import measure_resources
 from .sprint_mode import SprintPacer
 from .safety import DestructiveRefusalGuard, SHELL_ACTION_TYPES
 from .secret_paths import assert_write_path_allowed
@@ -2578,6 +2579,14 @@ class AgentLoop:
                 return self._finish("permission_required",
                                     TRUST_REQUIRED_TEXT.format(workspace=self.s.workspace), True,
                                     "автономный режим не начат: нет отметки доверия")
+            if self.is_root and not getattr(self.s.session, "ephemeral", False):
+                resources = measure_resources(self.s.workspace)
+                measured = resources.to_dict(now=time.time())
+                self.s.session.append_step({"agent": self.agent_id, "step": self.step,
+                                            "kind": "resource_passport", "resources": measured})
+                if measured["launch_blocker"] is not None:
+                    return self._finish("error", "Запуск приостановлен: временная область или снимок ресурсов недоступны.",
+                                        True, str(measured["launch_blocker"]))
             self._start_heartbeat()
             self._prepare_context()  # Phase G: @-ссылки задачи, инструкции проекта, условные навыки
             if self.is_root and self.step == 0:
