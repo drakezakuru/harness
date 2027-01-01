@@ -112,6 +112,7 @@ from .session import (
     SessionError,
     new_session_id,
     validate_session_path,
+    set_session_archived,
 )
 from .stdout_guard import take_over_stdout, takeOverStdout
 from .summary_cards import (
@@ -1624,7 +1625,7 @@ def _human(obj: dict) -> str:
 
 
 def _newest_local(base: Path) -> str | None:
-    items = list_sessions(base)
+    items = [item for item in list_sessions(base) if not item.get("archived", False)]
     return items[-1]["session_id"] if items else None
 
 
@@ -1957,6 +1958,27 @@ def _cmd_sessions_local(env: _Env) -> int:
     base = Path(cfg.session.dir)
     cmd = args.sessions_cmd
     try:
+        if cmd in ("archive", "unarchive"):
+            from .loop import _handoff_support
+
+            directory = validate_session_path(base, args.session_id)
+            if not directory.is_dir():
+                raise SessionError("сессия не найдена")
+            hm = _handoff_support()
+            if getattr(hm, "RUN_LOCK_FILE", None) is None:
+                return _unavailable(env, "локальный архив требует поддержки блокировки сессии", args.json)
+            try:
+                with hm.HandoffStore(directory).claim():
+                    state = set_session_archived(directory, cmd == "archive")
+            except hm.HandoffError as exc:
+                env.err(f"ошибка сессии: {exc}")
+                return EXIT_CONFLICT
+            result = {"type": "sessions." + cmd, "session_id": args.session_id, "archived": state["archived"]}
+            if args.json:
+                _emit(result, env.stdout)
+            else:
+                env.out(f"{args.session_id}: " + ("в архиве" if state["archived"] else "архив снят"))
+            return EXIT_OK
         if cmd in ("rewind", "restore"):
             return _cmd_sessions_rewind(env, base)
         if cmd == "card":
@@ -1977,7 +1999,8 @@ def _cmd_sessions_local(env: _Env) -> int:
                 return EXIT_OK
             for item in items:
                 env.out(
-                    f"{item['session_id']}  фаза={item['phase']}  шагов={item['steps']}  "
+                    f"{item['session_id']}  " + ("[архив]  " if item.get("archived") else "") +
+                    f"фаза={item['phase']}  шагов={item['steps']}  "
                     f"агентов={item['agents_count']}  usd={item['usd']:.4f}  цель={item['goal']}"
                 )
             return EXIT_OK
@@ -2028,7 +2051,7 @@ def _cmd_sessions_local(env: _Env) -> int:
                                              "output_last_message": None, "offline": True, "detach": False, "poll_interval": 1.0,
                                              "command_id": None, "role": "coder", "important": False, "mode": "careful"})
             return _cmd_run(env)
-        if cmd in ("fork", "archive", "unarchive", "status", "events", "steer", "pause", "unpause", "cancel"):
+        if cmd in ("fork", "status", "events", "steer", "pause", "unpause", "cancel"):
             return _unavailable(env, f"sessions {cmd} требует серверного режима ([server]+[owner]); локальная имитация не предоставляется",
                                 getattr(args, "json", False))
     except SessionExportGuardError as exc:

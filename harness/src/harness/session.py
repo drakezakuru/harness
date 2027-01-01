@@ -12,6 +12,7 @@ import threading
 import time
 import uuid
 from collections.abc import Callable, Mapping, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from typing import IO, Any
@@ -146,6 +147,9 @@ SESSION_METADATA_FILES = (
     "transcript.jsonl",
     "dead_end_notes.jsonl",
     "bookmarks.jsonl",
+    "lifecycle.json",
+    ".lifecycle.lock",
+    ".handoff-run.lock",
 )
 
 
@@ -257,6 +261,71 @@ def _count_regular_file_lines(session_dir: Path | str, name: str) -> int:
 
 def new_session_id() -> str:
     return time.strftime("%Y%m%d-%H%M%S") + "-" + uuid.uuid4().hex[:6]
+
+
+def read_session_lifecycle(session_dir: Path | str) -> dict[str, Any]:
+    try:
+        raw = safe_read_optional_metadata_bytes(session_dir, "lifecycle.json", max_bytes=4096)
+        if raw is None:
+            return {"version": 1, "archived": False, "generation": ""}
+        state = json.loads(raw)
+        if (not isinstance(state, dict) or type(state.get("version")) is not int or state["version"] != 1
+                or type(state.get("archived")) is not bool or not isinstance(state.get("generation"), str)
+                or not re.fullmatch(r"[0-9a-f]{32}", state["generation"])):
+            raise ValueError
+        return state
+    except (OSError, ToolError, ValueError) as exc:
+        raise SessionError("повреждено состояние архива сессии") from exc
+
+
+@contextmanager
+def session_lifecycle_lock(session_dir: Path | str):
+    """Serialize archive and question answers; do not share the long-lived run claim."""
+    root = Path(session_dir)
+    validate_session_path(root.parent, root.name)
+    root_fd, dev = _open_dir_chain(root, ())
+    try:
+        fd = os.open(".lifecycle.lock", os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+                     | getattr(os, "O_NONBLOCK", 0), 0o600, dir_fd=root_fd)
+    finally:
+        os.close(root_fd)
+    try:
+        _check_regular_stat(os.fstat(fd), dev)
+        if os.name == "nt":
+            import msvcrt
+
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"\0")
+            os.lseek(fd, 0, os.SEEK_SET)
+            msvcrt.locking(fd, msvcrt.LK_LOCK, 1)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+        yield
+    finally:
+        os.close(fd)
+
+
+def set_session_archived(session_dir: Path | str, archived: bool) -> dict[str, Any]:
+    """Caller holds the run claim. Archive is reversible metadata, never deletion."""
+    root = Path(session_dir)
+    try:
+        with session_lifecycle_lock(root):
+            state = read_session_lifecycle(root)
+            if state["archived"] != archived:
+                state = {"version": 1, "archived": archived, "generation": uuid.uuid4().hex}
+                atomic_write_bytes(root / "lifecycle.json", json.dumps(state).encode(), mode=0o600)
+            return state
+    except (OSError, ToolError) as exc:
+        raise SessionError("не записано состояние архива сессии") from exc
+
+
+def reset_fork_authority(checkpoint: dict[str, Any]) -> None:
+    """Copy context, not another session's live questions or session-scoped grants."""
+    for key in ("saved_approvals", "input_question_id", "handoff_attempt_id", "children", "session_generation"):
+        checkpoint.pop(key, None)
+    checkpoint.update({"finished": False, "pending_questions": [], "background_answered": []})
 
 
 class Session:
@@ -1784,6 +1853,7 @@ def fork_session_at_turn(
 
     fork_dir = parent_dir.parent / fork_id
     child_cp = copy.deepcopy(cp)
+    reset_fork_authority(child_cp)
     child_cp["messages"] = child_messages
     child_cp["step"] = target.step
     if target.write_seq is not None:

@@ -275,9 +275,9 @@ def _build_parser() -> SqwidixParser:
         sp.add_argument("prompt", nargs="?", help="resume: указание задаче; fork: цель новой задачи")
         _add_ssh(sp)
     sess("archive", positional="session_id",
-         help="Недоступно: у серверного контракта нет операции архивации; локальная имитация не предоставляется")
+         help="Архивировать локальную неработающую сессию без удаления истории (--offline); сервером не поддерживается")
     sess("unarchive", positional="session_id",
-         help="Недоступно: у серверного контракта нет обратной операции; локальная имитация не предоставляется")
+         help="Снять локальный архив; старые запросы решений недействительны; сервером не поддерживается")
     sess("status", positional="session_id", help="Статус серверной задачи владельца (локально недоступно)")
     ev = sess("events", positional="session_id", help="Поток событий серверной задачи (--follow, --from-start)")
     ev.add_argument("--follow", action="store_true")

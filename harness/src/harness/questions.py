@@ -12,11 +12,13 @@ import json
 import os
 import threading
 import uuid
+from contextlib import contextmanager
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 from typing import Any
 
 from harness.safety import redact
+from .session import read_session_lifecycle, session_lifecycle_lock
 
 MAX_QUESTIONS = 6
 MAX_OPTIONS = 4
@@ -52,6 +54,7 @@ class Question:
     background: bool = False
     notes: str | None = None
     questions: list[dict[str, Any]] = field(default_factory=list)
+    generation: str = ""
 
     def to_public_dict(self) -> dict[str, Any]:
         return {
@@ -187,6 +190,7 @@ class QuestionStore:
             elif obj.get("kind", "ask") == "ask" and qid not in self._by_id:
                 q = Question(
                     question_id=qid,
+                    generation=str(obj.get("generation") or ""),
                     text=str(obj.get("text") or ""),
                     step=int(obj.get("step") or 0),
                     branch=str(obj.get("branch") or "main"),
@@ -205,6 +209,39 @@ class QuestionStore:
                 )
                 self._ordered.append(q)
                 self._by_id[qid] = q
+
+    @contextmanager
+    def _lifecycle(self):
+        if not self.durable:
+            yield {"archived": False, "generation": ""}
+            return
+        self.store_dir.mkdir(parents=True, exist_ok=True)
+        with session_lifecycle_lock(self.store_dir):
+            state = read_session_lifecycle(self.store_dir)
+            if state["archived"]:
+                raise QuestionError("session archived; ask a new question after unarchive")
+            yield state
+
+    def _expire_stale(self) -> None:
+        if self.durable:
+            state = read_session_lifecycle(self.store_dir)
+            for question in self._ordered:
+                if question.status in ("pending", "answered") and (state["archived"] or question.generation != state["generation"]):
+                    question.status = "cancelled"
+
+    def reissue_stale(self, question: Question) -> Question:
+        state = read_session_lifecycle(self.store_dir) if self.durable else {"generation": ""}
+        if question.generation == state["generation"]:
+            return question
+        # Stable within this generation: a crash before the checkpoint cannot
+        # create a second pending replacement for the same historical question.
+        qid = "q-" + uuid.uuid5(uuid.NAMESPACE_URL, question.question_id + state["generation"]).hex[:10]
+        return self.ask(
+            text=question.text, step=question.step, branch=question.branch, stage_id=question.stage_id,
+            options=question.options, default=question.default, why=question.why, question_id=qid,
+            header=question.header, multiple=question.multiple, custom=question.custom,
+            background=question.background, notes=question.notes, questions=question.questions,
+        )
 
     def _append_raw(self, obj: dict[str, Any]) -> None:
         if not self.durable:
@@ -253,11 +290,14 @@ class QuestionStore:
         if clean_questions and (clean_options or default is not None):
             raise QuestionError("batch questions cannot also carry top-level options/default")
         qid = question_id or f"q-{uuid.uuid4().hex[:10]}"
-        with self._lock:
+        with self._lock, self._lifecycle() as state:
             if qid in self._by_id:
+                if self._by_id[qid].generation != state["generation"]:
+                    raise QuestionError("stale question; ask a new question")
                 return self._by_id[qid]
             q = Question(
                 question_id=qid,
+                generation=state["generation"],
                 text=clean_text,
                 step=int(step),
                 branch=branch,
@@ -281,15 +321,18 @@ class QuestionStore:
 
     def pending(self) -> list[Question]:
         with self._lock:
+            self._expire_stale()
             return [q for q in self._ordered if q.status == "pending"]
 
     def answered_background(self) -> list[Question]:
         """Answered background questions not yet observed by the loop (S133-08)."""
         with self._lock:
+            self._expire_stale()
             return [q for q in self._ordered if q.background and q.status == "answered"]
 
     def head(self) -> Question | None:
         with self._lock:
+            self._expire_stale()
             for q in self._ordered:
                 if q.status == "pending":
                     return q
@@ -297,6 +340,7 @@ class QuestionStore:
 
     def get(self, question_id: str) -> Question | None:
         with self._lock:
+            self._expire_stale()
             return self._by_id.get(question_id)
 
     def cancel(self, question_id: str) -> None:
@@ -323,10 +367,12 @@ class QuestionStore:
         has_txt = bool(text is not None and str(text).strip())
         if has_opt == has_txt:
             raise QuestionError("provide exactly one of option_id or text")
-        with self._lock:
+        with self._lock, self._lifecycle() as state:
             q = self._by_id.get(question_id)
             if q is None:
                 raise QuestionError(f"unknown question_id: {question_id!r}")
+            if q.generation != state["generation"]:
+                raise QuestionError("stale question; ask a new question")
             if q.status == "cancelled":
                 raise QuestionError("question is no longer pending")
             if q.status == "answered":

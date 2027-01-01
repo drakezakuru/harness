@@ -35,6 +35,7 @@ from .session import (
     list_user_turns,
     read_rewind_history,
     resolve_bookmark,
+    reset_fork_authority,
     save_bookmark,
     validate_bookmark_tag,
     validate_session_path,
@@ -412,6 +413,7 @@ class SessionRewind:
         journal = "".join(line + "\n" for line in source_lines[:keep]) + json.dumps(marker, ensure_ascii=False) + "\n"
         transcript = self._fork_transcript(step)
         checkpoint = copy.deepcopy(dict(snapshot["checkpoint"]))
+        reset_fork_authority(checkpoint)
         if formatted_dead_end_note and isinstance(checkpoint.get("messages"), list):
             checkpoint["messages"].append({"role": "system", "content": formatted_dead_end_note})
         checkpoint.update({"rewound_from": self.session_dir.name, "restore_mode": mode,

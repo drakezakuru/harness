@@ -507,7 +507,7 @@ def test_local_sessions_fork_and_cancel_are_unavailable_without_server(tmp_path)
     work.mkdir()
     cfg = tmp_path / "c.toml"
     cfg.write_text(f'[workspace]\nroot = "{work}"\n[session]\ndir = "{tmp_path / "s"}"\n')
-    for argv in (["sessions", "fork", "x", "p"], ["sessions", "cancel", "x"], ["sessions", "archive", "x"]):
+    for argv in (["sessions", "fork", "x", "p"], ["sessions", "cancel", "x"]):
         out, err = io.StringIO(), io.StringIO()
         assert cli.main([*argv, "--config", str(cfg)], stdout=out, stderr=err) == EXIT_UNAVAILABLE and "недоступно" in err.getvalue()
 

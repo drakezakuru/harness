@@ -33,6 +33,8 @@ from sqwidix.proc_identity import (
     is_pid_reused,
     is_same_process_alive,
 )
+from sqwidix.atomic_write import _check_regular_stat, _open_dir_chain
+from sqwidix.port import ToolError
 from sqwidix.safety import redact
 from sqwidix.session import SessionError, _clean
 
@@ -53,7 +55,20 @@ class HandoffBusy(HandoffError):
 
 @contextmanager
 def _lock(path: Path, *, blocking: bool = False, record_owner: bool = False) -> Iterator[None]:
-    with path.open("a+b") as fd:
+    root_fd = lock_fd = -1
+    try:
+        root_fd, dev = _open_dir_chain(path.parent, ())
+        lock_fd = os.open(path.name, os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
+                          | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0), 0o600, dir_fd=root_fd)
+        _check_regular_stat(os.fstat(lock_fd), dev)
+    except (OSError, ToolError) as exc:
+        if lock_fd >= 0:
+            os.close(lock_fd)
+        raise HandoffError("небезопасная блокировка сессии") from exc
+    finally:
+        if root_fd >= 0:
+            os.close(root_fd)
+    with os.fdopen(lock_fd, "r+b") as fd:
         if os.name == "nt":
             import msvcrt
 

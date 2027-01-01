@@ -8,7 +8,7 @@ from typing import Any
 from . import format_agent_tree, format_step_line
 from ..observability import agent_summaries
 from ..safety import redact
-from ..session import SESSION_ID
+from ..session import SESSION_ID, read_session_lifecycle
 from ..session_export_guard import (
     SourceChangedDuringRead,
     read_session_journal,
@@ -53,6 +53,7 @@ def list_sessions(base_dir: Path) -> list[dict[str, Any]]:
         items.append(
             {
                 "session_id": entry.name,
+                "archived": read_session_lifecycle(entry)["archived"],
                 "goal": (root_view or {}).get("goal") or next((r.get("task") for r in records if r.get("kind") == "start"), ""),
                 "phase": (root_view or {}).get("phase", "unknown"),
                 "steps": (root_view or {}).get("steps", 0),

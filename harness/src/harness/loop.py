@@ -110,6 +110,7 @@ from harness.session import (
     validate_session_path,
 )
 from harness.stop import CancelToken
+from .session import read_session_lifecycle
 from .summary_cards import SUMMARY_CARD_FILENAME, card_from_finish, card_to_json, changes_from_write_journal
 from harness.subagent_registry import (
     RoleNotFoundError,
@@ -1082,6 +1083,8 @@ class AgentLoop:
         self._handoff_attempted = False
         self._write_seq = 0
         self._recovery_review = False
+        self._session_generation = ("" if getattr(shared.session, "ephemeral", False)
+                                    else read_session_lifecycle(shared.session.dir)["generation"])
         self._last_checkpoint_reason = "cadence"
         self._background_answered: list[str] = []
         # S133-04: completed background children queue their event here; the main
@@ -1475,7 +1478,7 @@ class AgentLoop:
     # --- состояние для чекпоинта ---
     def state(self) -> dict[str, Any]:
         return {"role": self.role, "goal": self.goal, "step": self.step, "protocol_errors": self.protocol_errors,
-                "permission_mode": self.s.permission_mode,
+                "permission_mode": self.s.permission_mode, "session_generation": self._session_generation,
                 **({"sprint": self.s.sprint_pacer.to_dict()}
                    if self.is_root and self.s.sprint_pacer is not None else {}),
                 **({"folder_token": self.s.folder_token} if self.s.folder_token is not None else {}),
@@ -1578,7 +1581,7 @@ class AgentLoop:
                         if self.phase == PHASE_PLAN else self._build_allowed)
         # S133-03: reject и allow_session — свойства сессии; в новой эпохе они не действуют.
         book = getattr(self.s, "saved_approvals", None)
-        if book is not None and self.is_root:
+        if book is not None and self.is_root and cp.get("session_generation", "") == self._session_generation:
             book.restore(cp.get("saved_approvals"))
         # S137-01: a goal survives resume unless the caller supplied a new one.
         if self._goal is None:
@@ -2590,6 +2593,12 @@ class AgentLoop:
     def _resume_input(self) -> Report | None:
         store = self._question_store
         question = store.get(self._input_question_id) if store is not None and self._input_question_id else None
+        if question is not None and store is not None:
+            replacement = store.reissue_stale(question)
+            if replacement.question_id != question.question_id:
+                question = replacement
+                self._input_question_id = replacement.question_id
+                self._checkpoint()
         if question is None or question.status == "cancelled":
             return self._finish("input_required", "не найден сохранённый вопрос для продолжения", True)
         if self._stop_requested():
@@ -4719,6 +4728,8 @@ def run_task(cfg: Config, deps: Deps, task: str, session_id: str, *, role: str =
 
 
 def _run_claimed(cfg: Config, deps: Deps, task: str, session: Session, role: str) -> Report:
+    if not getattr(session, "ephemeral", False) and read_session_lifecycle(session.dir)["archived"]:
+        raise SessionError("сессия в архиве; сначала выполните sessions unarchive")
     session.observer = deps.observer
     Path(cfg.workspace.root).mkdir(parents=True, exist_ok=True)
     loop = _build(cfg, deps, session, role=role)
@@ -4821,6 +4832,8 @@ def _resume_profile_selection(cfg: Config, deps: Deps,
 
 
 def _resume_claimed(cfg: Config, deps: Deps, session: Session, store: Any, hm: Any) -> Report:
+    if read_session_lifecycle(session.dir)["archived"]:
+        raise SessionError("сессия в архиве; сначала выполните sessions unarchive")
     session_id = session.id
     session.observer = deps.observer
     receipt = store.load()
