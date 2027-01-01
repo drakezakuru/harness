@@ -75,9 +75,9 @@ Hermes,MEM-009,259,U6,,triage,pending,,P072
 Hermes,MEM-010,260,U6,,triage,pending,,P074
 Hermes,MEM-011,261,U6,H6,mapped,pending,,P072
 Hermes,MEM-012,262,U6,,triage,pending,,P070
-Hermes,WARP-GW-001,268,U2,,triage,pending,,P019
-Hermes,WARP-GW-002,269,U2,,triage,pending,,P019
-Hermes,WARP-GW-003,270,U2,,triage,pending,,P019
+Hermes,WARP-GW-001,268,U2,H18,mapped,pass,adapt: local folder/cycle/session/question IDs isolate two same-name files and drafts; native2projects+wrongIDs at docs/sqwidix-v0.1.7.1/WORK.md | Hermes build_session_key Slack/Matrix/JID byte namespace not copied | 0f6bf11,P019
+Hermes,WARP-GW-002,269,U2,H18,mapped,not_applicable,na: Hermes launch authority sticky multiplexed registry and for_home fallback are not LocalFolderBridge per-folder dispatch | docs/sqwidix-v0.1.7.1/WORK.md | source268-270 reviewed | 0f6bf11,P019
+Hermes,WARP-GW-003,270,U2,H18,mapped,pass,adapt: actual foreign folder/cycle/question/permission rejected before effect in native C03 | docs/sqwidix-v0.1.7.1/WORK.md | no claim of full actor capability or RESTORED_IDLE_S authority contract | 0f6bf11,P019
 Hermes,WARP-GW-004,271,U2,H9,mapped,pending,,P033
 Hermes,WARP-GW-005,272,U2,H9,mapped,pending,,P033
 Hermes,WARP-GW-006,273,U2,,triage,pending,,P033
@@ -93,10 +93,10 @@ Hermes,WARP-GW-015,282,U2,H17,mapped,not_applicable,na: Hermes compression-lock 
 Hermes,WARP-GW-016,283,U2,H17,mapped,not_applicable,different: свои отдельные follow-up и durable steer; photo debounce и restart-drain Hermes не переносились | H/loop.py:2206; T/test_midflight_control.py; D/tests/ui/steer-receipt.test.tsx | dbdd468 docs/sqwidix-v0.1.6.7/WORK.md,P015
 Hermes,WARP-GW-017,284,U2,H17,mapped,not_applicable,different: root safe-boundary ACK вместо fan-out активным субагентам и fallback interrupt queue | H/loop.py:2206; T/test_midflight_control.py; D/tests/ui/steer-receipt.test.tsx | dbdd468 docs/sqwidix-v0.1.6.7/WORK.md,P015
 Hermes,WARP-GW-018,285,U2,H17,mapped,pass,adapt: явное разделение busy /btw и steer; горячие клавиши не превращают btw в мутацию; не вся таблица slash Hermes | H/loop.py:2206; T/test_midflight_control.py; D/tests/ui/steer-receipt.test.tsx | dbdd468 docs/sqwidix-v0.1.6.7/WORK.md,P015
-Hermes,WARP-GW-019,286,U2,,triage,pending,,P019
-Hermes,WARP-GW-020,287,U2,,triage,pending,,P019
-Hermes,WARP-GW-021,288,U2,,triage,pending,,P019
-Hermes,WARP-GW-022,289,U2,,triage,pending,,P019
+Hermes,WARP-GW-019,286,U2,H18,mapped,not_applicable,na: Hermes LocalSessionPolicy follow/create fields live config reload deferred model picks and policy ExitStack are not project-answer routing P019 | bound workspace tested without claiming full policy reload | docs/sqwidix-v0.1.7.1/WORK.md | 0f6bf11,P019
+Hermes,WARP-GW-020,287,U2,H18,mapped,not_applicable,na: multiplex Telegram allowlist secret-env first-profile-wins contract is not local Desktop; incoming live bot not enabled | docs/sqwidix-v0.1.7.1/WORK.md | source287 reviewed | 0f6bf11,P019
+Hermes,WARP-GW-021,288,U2,H18,mapped,pass,adapt: scoped answer/permission RPC reaches existing handler without new turn and rejects foreign IDs in native C03 | docs/sqwidix-v0.1.7.1/WORK.md | not Hermes two message guards or slash approve/deny | 0f6bf11,P019
+Hermes,WARP-GW-022,289,U2,H18,mapped,not_applicable,na: unserved secondary platform credentials SharedRouteAdapters and profile_gate_env are not Desktop folder selection | docs/sqwidix-v0.1.7.1/WORK.md | no new gateway transport claimed | 0f6bf11,P019
 Hermes,PROV-001,295,U3,,triage,pending,,P051
 Hermes,PROV-002,296,U3,,triage,pending,,P051
 Hermes,PROV-003,297,U3,,triage,pending,,P051

@@ -1,0 +1,68 @@
+{
+  "schema": 1,
+  "card": "P019",
+  "product": "0f6bf11f4f3c13343d7ecb081d6303727da3c9af",
+  "base": "8433f5a8e3b26c872f002646ac550e7eca996282",
+  "profile": "Linux Electron45 synthetic loopback; private HOME; current branch bundle; installed engine matched",
+  "red": {
+    "test": "tests/ui/cycle-project-scope.test.tsx",
+    "failed": 1,
+    "case_ms": 296,
+    "actual": "custom answer from first question remained on second same-title question"
+  },
+  "native": {
+    "passed": 3,
+    "elapsed_s": 25.5,
+    "cases": [
+      "sequential same-title owner questions preserve distinct IDs",
+      "two projects with same filename isolate drafts, owner questions, permissions and writes",
+      "P001 direct S"
+    ],
+    "projects": 2,
+    "starts": 2,
+    "answeredQuestions": 2,
+    "approvedWrites": 2,
+    "rejectedForeignDecisions": 4
+  },
+  "ui": {
+    "passed": 78,
+    "files": 8,
+    "elapsed_s": 18.16
+  },
+  "python": {
+    "passed": 30,
+    "elapsed_s": 9.96
+  },
+  "typechecks": {
+    "renderer_exit": 0,
+    "main_exit": 0
+  },
+  "installed_sources_compared": {
+    "harness": 252,
+    "sqwidix": 1,
+    "harness_remote": 22
+  },
+  "build_artifacts": [
+    {
+      "file": "main/index.cjs",
+      "bytes": 155765,
+      "sha256": "c6382bd6d6c4adadc168e3f4253372564e031af0cdcb28e051e8e06d9ef7987f"
+    },
+    {
+      "file": "preload/index.cjs",
+      "bytes": 27125,
+      "sha256": "ec269c3654d035df0551f38f8febb7c074ae406609914824db27e31826343a59"
+    },
+    {
+      "file": "renderer/assets/index-Br3uSLBp.js",
+      "bytes": 187965,
+      "sha256": "a882dc5a34ed6f1e92af14bfac0fe76d8f47f02fbd687b2c356e4364f94a0ac0"
+    }
+  ],
+  "limitations": [
+    "Multiple pending question pager regression uses the public status DTO and real CycleProvider/QuestionCard, not native multi-background delivery",
+    "Background ask_user is durable but does not emit live question events; P020 must account for snapshot discovery",
+    "No Telegram multiplex bot/authz implementation or live provider call",
+    "No CI/full-suite/Windows/macOS/stress/release gate"
+  ]
+}

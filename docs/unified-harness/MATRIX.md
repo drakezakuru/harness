@@ -110,6 +110,11 @@ R18 `TV-PERS-19` — keep-awake через OS inhibition; `TV-PERS-20` — token
 
 [Свой C03](../sqwidix-v0.1.7.0/WORK.md) · `616f810`: существующие Desktop per-folder launch и SidecarServer command/worker paths проверены настоящими CLI subprocess и Electron composer. Ответ B приходит до снятия fixture gate A, без изменения checkpoint A; overlap start отклоняется. Новых продуктов/очередей не добавлено, `client_session.py` остаётся owner/server слоем. [Машинный профиль](../sqwidix-v0.1.7.0/responsive-profile.json) — отдельные observations, не performance gate. У карточки нет назначенных VECTORS/REUSE. Более общий scope реплик/решений продолжает P019.
 
+<a id="p019"></a>
+## P019 · ID проекта, сессии и owner-решения
+
+H18 `WARP-GW-001,003,021` — [локальные аналоги C03](../sqwidix-v0.1.7.1/WORK.md) · `0f6bf11`: folder/cycle/session/question/permission ID, два проекта с одинаковым файлом и четыре отвергнутых foreign решения. Один исправленный UI boundary — форма ответа keyed by selected question ID вместо title. Это не байтовые namespace, capability actor или два gateway message guards Hermes. `WARP-GW-002,019,020,022` — registry multiplex, policy reload/session pins, Telegram allowlists и unserved route/credential scope не являются Desktop folder switch; индивидуальные основания — [VECTORS](VECTORS.csv). Источник после переезда `infra/lore/reverse/hermes-full-reverse/cleanroom/12-conformance-tests.md:268–270,286–289`, код не переносился. Background pending виден в status, отдельное live discovery остаётся P020; native проверил sequential same-title questions, не искусственную инъекцию background событий.
+
 ## Полнота и порядок разбора
 
 `review_card` задаёт конкретную карточку P001–P135 для чтения, а не статус выполнения. Раскладка по темам остаётся ориентиром. Сначала разобрать оригинал и область применимости; при ошибке распределения перенести ID в нужную карточку с основанием. Сохранённые решения прежнего обзора находятся в [REUSE.csv](REUSE.csv); порядок проверки лицензий — в [SOURCES.md](SOURCES.md).
