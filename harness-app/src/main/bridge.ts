@@ -56,6 +56,7 @@ export interface DesktopBridgeOptions {
   knownHosts?: string;
   version?: string;
   emit?: (event: BridgeEvent) => void;
+  onIdle?: () => void;
   confirm?: NativeConfirmHandler;
   unlockPrompt?: () => Promise<string | null>;
   sidecarFactory?: SidecarFactory;
@@ -174,6 +175,7 @@ export class LocalFolderBridge {
       sessionDir: opts.sessionDir,
       configForFolder: (fid, fpath, model) => this.configFor({ id: fid, path: fpath, name: fid }, model),
       emit: opts.emit,
+      onIdle: opts.onIdle,
       grants: this.grants,
       sidecarFactory: opts.sidecarFactory ?? ((cli, argv, cwd, callbacks) => {
         const keyFile = opts.store.modelProfile().keyFile;
@@ -507,6 +509,7 @@ export class LocalFolderBridge {
         return await running;
       } finally {
         this.cliRuns.delete(running);
+        this.opts.onIdle?.();
       }
     }
 
@@ -585,6 +588,7 @@ export class LocalFolderBridge {
         result = await invocation;
       } finally {
         this.cliRuns.delete(invocation);
+        this.opts.onIdle?.();
       }
 
       if (result.ok && folder && spec.issuesGrant && spec.issuesGrant !== "cycle") {
@@ -631,7 +635,11 @@ export class LocalFolderBridge {
           try { return [{ id, path: assertBoundFolder(path) }]; } catch { return []; }
         }) : undefined;
         await this.supervisor.recoverStatus({ folderId, params });
-        return this.supervisor.status({ folderId, folderPath, params, folders });
+        const status = this.supervisor.status({ folderId, folderPath, params, folders });
+        const names = new Map(this.opts.store.folders().map(folder => [folder.id, folder.name]));
+        const label = (row: Record<string, unknown>) => ({ ...row, folderName: names.get(String(row["folderId"])) ?? "" });
+        return { ...status, frames: status.frames.map(frame => Array.isArray(frame["cycles"])
+          ? { ...frame, cycles: frame["cycles"].map(label) } : label(frame)) };
       }
       case "cycle.stopAll":
         return this.supervisor.stopAll(typeof params["reason"] === "string" ? params["reason"] : "global_stop");
@@ -764,6 +772,10 @@ export class LocalFolderBridge {
     } catch (err) {
       fail(isBridgeError(err) ? err : bridgeError("protocol", "flow_error", err instanceof Error ? err.message : String(err)));
     }
+  }
+
+  hasBackgroundWork(): boolean {
+    return this.supervisor.hasBackgroundWork() || this.cliRuns.size > 0;
   }
 
   shutdown(opts?: { timeoutMs?: number }): Promise<void> {

@@ -1,8 +1,9 @@
 import { _electron, expect, test, type ElectronApplication, type Page } from "@playwright/test";
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
 import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
 import { createServer as tcpServer, type Socket } from "node:net";
@@ -32,7 +33,7 @@ const pauseGoal = "Ask the owner to confirm the fixture wording before continuin
 type Profile = { baseUrl: string; model: string; keyFile?: string; paste?: string };
 type Frame = Record<string, unknown>;
 type Reply = { action: string; params: Frame; expects?: string; beforeSend?: () => Promise<void> };
-type NativeSession = { app: ElectronApplication; page: Page; userData: string; events: () => Promise<Frame[]> };
+type NativeSession = { app: ElectronApplication; page: Page; userData: string; events: () => Promise<Frame[]>; launchAgain: () => Promise<void> };
 
 declare global {
   interface Window { __sqwidixObservedCycleEvents?: Frame[] }
@@ -213,7 +214,13 @@ async function launch(root: string, workspace: string, profile: Profile, extraWo
         if (event.kind === "shutdown") recorded.push({ event: "app.shutdown" });
       });
     });
-    return { app, page, userData, events: () => page.evaluate(() => window.__sqwidixObservedCycleEvents ?? []) };
+    return {
+      app, page, userData, events: () => page.evaluate(() => window.__sqwidixObservedCycleEvents ?? []),
+      launchAgain: () => new Promise<void>((ok, fail) => {
+        execFile(executablePath, ["--lang=en-US", "--disable-background-networking", "--disable-setuid-sandbox", entry],
+          { cwd: appDir, env, timeout: 10_000, maxBuffer: 64 * 1024 }, error => error ? fail(error) : ok());
+      }),
+    };
   } catch (error) {
     await app.close();
     throw error;
@@ -546,6 +553,210 @@ async function directS(ownerPort?: number, red = false) {
     }
   }
 }
+
+test("P017: close a real window mid-S and reopen the same executor without replay", async () => {
+  test.skip(process.platform !== "linux", "Linux process and memory observations");
+  test.setTimeout(85_000);
+  const s = JSON.parse(await readFile(join(appDir, "../checks/fixtures/direct-s.json"), "utf8"));
+  const root = await mkdtemp(join(await realpath(tmpdir()), "window-s-"));
+  const workspace = join(root, "price-window");
+  let release!: () => void;
+  let reached = false;
+  const gate = new Promise<void>(done => { release = done; });
+  const mock = await localModel([
+    { action: "read", params: { path: "calc.py" }, expects: s.goal },
+    { action: "read", params: { path: "test_calc.py" }, expects: "amount // 100" },
+    { action: "write", params: { path: "calc.py", content: s.after }, beforeSend: async () => { reached = true; await gate; } },
+    { action: "write", params: { path: "test_calc.py", content: s.test + s.boundaries } },
+    finish("S completed once after window reconnect"),
+  ]);
+  let native: NativeSession | undefined;
+  let closed = false;
+  const samples: Frame[] = [];
+  const processInfo = async (pid: number) => {
+    try {
+      const text = await readFile(`/proc/${pid}/status`, "utf8");
+      const memory = await readFile(`/proc/${pid}/smaps_rollup`, "utf8").catch(() => "");
+      return { pid, present: true, state: /^State:\s+(\S+)/m.exec(text)?.[1],
+        rssKiB: Number(/^VmRSS:\s+(\d+)/m.exec(text)?.[1] ?? 0),
+        pssKiB: Number(/^Pss:\s+(\d+)/m.exec(memory)?.[1] ?? 0),
+        fds: (await readdir(`/proc/${pid}/fd`)).length };
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === "ENOENT") return { pid, present: false };
+      throw error;
+    }
+  };
+  const children = async (pid: number): Promise<number[]> => {
+    const raw = await readFile(`/proc/${pid}/task/${pid}/children`, "utf8").catch(() => "");
+    return raw.trim().split(/\s+/).filter(Boolean).map(Number);
+  };
+  try {
+    await mkdir(workspace);
+    await writeFile(join(workspace, "calc.py"), s.before);
+    await writeFile(join(workspace, "test_calc.py"), s.test);
+    native = await launch(root, workspace, mock.profile);
+    const { app, page } = native;
+    const main = app.process();
+    const mainPid = main.pid!;
+    const lifetimeFile = join(root, "lifetime.jsonl");
+    await app.evaluate(({ app: electronApp }, path) => {
+      for (const event of ["before-quit", "will-quit"]) electronApp.on(event, () => {
+        process.getBuiltinModule("fs").appendFileSync(path, `${event}\n`, { mode: 0o600 });
+      });
+    }, lifetimeFile);
+    await configure(page, workspace, mock.profile);
+    await start(page, s.goal, false);
+    const started = await observed(native, "cycle.started");
+    await expect.poll(() => reached).toBe(true);
+    const rendererPid = await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.getOSProcessId());
+    const ownChildren = await children(mainPid);
+    const sidecarPids: number[] = [];
+    for (const pid of ownChildren) {
+      const cmd = await readFile(`/proc/${pid}/cmdline`, "utf8").catch(() => "");
+      if (cmd.split("\0").includes("sidecar")) sidecarPids.push(pid);
+    }
+    expect(sidecarPids).toHaveLength(1);
+    samples.push({ phase: "open-running", main: await processInfo(mainPid), renderer: await processInfo(rendererPid), sidecar: await processInfo(sidecarPids[0]!) });
+    const closing = page.waitForEvent("close");
+    await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]!.close(); });
+    await closing;
+    await delay(300);
+    expect(main.exitCode, "closing a window must not quit its active executor").toBeNull();
+    expect(main.signalCode).toBeNull();
+    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(0);
+    await expect.poll(async () => (await processInfo(rendererPid)).present).toBe(false);
+    samples.push({ phase: "closed-running", main: await processInfo(mainPid), renderer: await processInfo(rendererPid), sidecar: await processInfo(sidecarPids[0]!) });
+    release();
+    await expect.poll(() => mock.calls).toEqual(["read", "read", "write"]);
+    // No window means no permission UI, not an implicit owner approval.
+    expect(await readFile(join(workspace, "calc.py"), "utf8")).toBe(s.before);
+    const reopened = app.waitForEvent("window");
+    await native.launchAgain();
+    const next = await reopened;
+    await next.waitForLoadState("domcontentloaded");
+    next.setDefaultTimeout(8_000);
+    await expect(permission(next)).toContainText("calc.py");
+    const expandTools = next.locator('.hc-feed button[aria-expanded="false"]').filter({ hasText: /^Used .*tools/ });
+    if (await expandTools.count()) await expandTools.first().click();
+    await expect(next.locator(".hc-feed")).toContainText("шаг 1: read ok");
+    await expect(next.locator(".hc-feed")).toContainText("шаг 2: read ok");
+    const folders = await next.evaluate(async () => {
+      const api = (window as Window & { harnessDesktop: HarnessDesktopApi }).harnessDesktop;
+      const result = await api.rpc({ type: "invoke", op: "cycle.status", params: {} });
+      if (!result.ok) throw new Error(result.error.code);
+      return (result.data as { frames: Frame[] }).frames[0]!;
+    });
+    const same = (folders.cycles as Frame[]).find(row => row.cycle === started.cycle)!;
+    expect(same).toMatchObject({ cycle: started.cycle, generation: started.generation, session: started.session });
+    await permission(next).getByRole("button", { name: "Allow", exact: true }).click();
+    await expect.poll(() => readFile(join(workspace, "calc.py"), "utf8")).toBe(s.after);
+    await expect(permission(next)).toContainText("test_calc.py");
+    await permission(next).getByRole("button", { name: "Allow", exact: true }).click();
+    await expect(next.getByText("S completed once after window reconnect", { exact: true })).toBeVisible();
+    await expect(next.getByRole("region", { name: "Run receipt" })).toContainText("price-window");
+    expect(await readFile(join(workspace, "test_calc.py"), "utf8")).toBe(s.test + s.boundaries);
+    execFileSync("python3", ["-B", "-m", "unittest", "test_calc"], { cwd: workspace, env: { HOME: root, PATH: process.env.PATH }, timeout: 5000, stdio: "pipe" });
+    expect(mock.calls).toEqual(["read", "read", "write", "write", "finish"]);
+    expect(mock.problems).toEqual([]);
+    const journal = await readFile(join(native.userData, "sessions", String(started.session), "session.jsonl"), "utf8");
+    const rows = journal.trim().split("\n").map(line => JSON.parse(line) as Frame);
+    expect(rows.filter(row => row.kind === "start")).toHaveLength(1);
+    expect(rows.filter(row => row.kind === "resume")).toHaveLength(0);
+    expect(rows.filter(row => row.kind === "tool_intent" && row.status === "completed" && row.tool === "intent:write")).toHaveLength(2);
+    await expect.poll(async () => (await processInfo(sidecarPids[0]!)).present).toBe(false);
+    samples.push({ phase: "reopened-finished", main: await processInfo(mainPid), renderer: await processInfo(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.webContents.getOSProcessId())), sidecar: await processInfo(sidecarPids[0]!) });
+    await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]!.close(); });
+    await expect.poll(async () => (await readFile(lifetimeFile, "utf8").catch(() => "")).includes("will-quit"), { timeout: 12_000 }).toBe(true);
+    // Playwright's inspector can hold the already-quit Node process until transport cleanup.
+    await app.close();
+    closed = true;
+    await expect.poll(() => main.exitCode, { timeout: 12_000 }).toBe(0);
+    await expect.poll(async () => (await processInfo(sidecarPids[0]!)).present).toBe(false);
+    samples.push({ phase: "closed-finished", main: await processInfo(mainPid), sidecar: await processInfo(sidecarPids[0]!) });
+    console.log("P017 native observations", JSON.stringify(samples));
+    if (process.env.SQWIDIX_WINDOW_PROFILE) await writeFile(process.env.SQWIDIX_WINDOW_PROFILE, `${JSON.stringify({ schema: 1, samples }, null, 2)}\n`, { mode: 0o600, flag: "wx" });
+  } finally {
+    release();
+    try { if (native && !closed) await native.app.close(); }
+    finally { await mock.close(); await rm(root, { recursive: true, force: true }); }
+  }
+});
+
+test("P017: finish while no window is open releases the executor and retains its receipt", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "window-final-"));
+  const workspace = join(root, "finish-headless");
+  let release!: () => void;
+  let waiting = false;
+  const gate = new Promise<void>(done => { release = done; });
+  const result = finish("Completed with no window");
+  result.params.partial = true;
+  result.params.limitations = "Synthetic integration check was not run";
+  result.beforeSend = async () => { waiting = true; await gate; };
+  const mock = await localModel([{ action: "read", params: { path: "message.txt" } }, result]);
+  let native: NativeSession | undefined;
+  let closed = false;
+  try {
+    await mkdir(workspace);
+    await writeFile(join(workspace, "message.txt"), initial);
+    native = await launch(root, workspace, mock.profile);
+    const { app, page, userData } = native;
+    const lifetime = join(root, "quit.jsonl");
+    await app.evaluate(({ app: main }, path) => { main.once("will-quit", () => {
+      process.getBuiltinModule("fs").appendFileSync(path, "quit\n", { mode: 0o600 });
+    }); }, lifetime);
+    await configure(page, workspace, mock.profile);
+    await start(page, "Read message.txt then finish", false);
+    const started = await observed(native, "cycle.started");
+    await expect.poll(() => waiting).toBe(true);
+    const windowClosed = page.waitForEvent("close");
+    await app.evaluate(({ BrowserWindow }) => { BrowserWindow.getAllWindows()[0]!.close(); });
+    await windowClosed;
+    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(0);
+    release();
+    await expect.poll(() => readFile(lifetime, "utf8").catch(() => ""), { timeout: 12_000 }).toBe("quit\n");
+    await app.close();
+    closed = true;
+    const history = JSON.parse(await readFile(join(userData, "sessions", "desktop-closed-cycles.json"), "utf8")) as Frame[];
+    expect(history).toHaveLength(1);
+    expect(history[0]).toMatchObject({ cycle: started.cycle, generation: started.generation, session: started.session,
+      summary: "Completed with no window", limitations: "Synthetic integration check was not run", partial: true, stop_reason: "finish" });
+    // Relaunch after complete host exit: inspect the saved receipt, never Resume or start again.
+    native = await launch(root, workspace, mock.profile);
+    closed = false;
+    await expect(native.page.getByText("Completed with no window", { exact: true })).toBeVisible();
+    await expect(native.page.getByRole("region", { name: "Run receipt" })).toContainText("Synthetic integration check was not run");
+    expect(mock.calls).toEqual(["read", "finish"]);
+    expect(mock.problems).toEqual([]);
+  } finally {
+    release();
+    try { if (native && !closed) await native.app.close(); }
+    finally { await mock.close(); await rm(root, { recursive: true, force: true }); }
+  }
+});
+
+test("P017: explicit Quit still stops a waiting task instead of keeping a windowless host", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "window-quit-"));
+  const workspace = join(root, "explicit-quit");
+  const mock = await localModel([question("Wait for owner before finishing")]);
+  let native: NativeSession | undefined;
+  try {
+    await mkdir(workspace);
+    await writeFile(join(workspace, "message.txt"), initial);
+    native = await launch(root, workspace, mock.profile);
+    await configure(native.page, workspace, mock.profile);
+    await start(native.page, pauseGoal, false, "read_only");
+    const asked = await observed(native, "question");
+    await native.app.close();
+    const checkpoint = JSON.parse(await readFile(join(native.userData, "sessions", String(asked.session), "checkpoint.json"), "utf8"));
+    expect(checkpoint).toMatchObject({ clean_close: true, finished: false });
+    expect(mock.calls).toEqual(["ask_user"]);
+    expect(mock.problems).toEqual([]);
+    native = undefined;
+  } finally {
+    try { await native?.app.close(); }
+    finally { await mock.close(); await rm(root, { recursive: true, force: true }); }
+  }
+});
 
 test("P001: direct S through Electron and the installed local sidecar", async () => directS());
 

@@ -28,10 +28,10 @@ function mockDesktop(handle: (r: RpcRequest) => RpcResponse | Promise<RpcRespons
 
 afterEach(() => { cleanup(); localStorage.clear(); });
 
-function renderStoppedCycle() {
+async function renderStoppedCycle() {
   const desktop = mockDesktop(r => {
     if (r.type === "invoke" && r.op === "cycle.status") return invokeFrame(r.op, { cycles: [{ cycle: "cycle-unk", folderId: folder.id,
-      folderToken: token, state: "running", goal: "Guarded action", resumable: true, last_seq: 40, step: 4, role: "lead", permission: "ask" }] });
+      folderToken: token, session: "same-session", state: "running", goal: "Guarded action", resumable: true, last_seq: 40, step: 4, role: "lead", permission: "ask" }] });
     if (r.type === "invoke" && r.op === "cycle.grant") return invokeFrame(r.op, { folderToken: token });
     throw new Error(`unexpected ${r.type}`);
   });
@@ -43,6 +43,7 @@ function renderStoppedCycle() {
       </CycleProvider>
     </LanguageProvider>,
   );
+  await screen.findByRole("region", { name: /^(Cycle status|Статус цикла)$/ });
   desktop.dispatch("cycle-unk", 41, "stopped", {
     reason: "interrupt", partial: true, aborted: true, effect: "unknown", aborted_step: 4,
     last_checkpoint: { step: 3 },
@@ -51,7 +52,7 @@ function renderStoppedCycle() {
 }
 
 it("shows the unknown-effect cause and asks for a decision before repeating (en)", async () => {
-  renderStoppedCycle();
+  await renderStoppedCycle();
   const banner = await screen.findByTestId("unknown-effect-banner");
   expect(banner.getAttribute("role")).toBe("alert");
   expect(banner.textContent).toContain("Outcome of the stopped action is unknown");
@@ -64,7 +65,7 @@ it("shows the unknown-effect cause and asks for a decision before repeating (en)
 
 it("показывает причину неизвестного исхода и запрашивает решение (ru)", async () => {
   localStorage.setItem("harness.studio.language.v1", "ru");
-  renderStoppedCycle();
+  await renderStoppedCycle();
   const banner = await screen.findByTestId("unknown-effect-banner");
   expect(banner.textContent).toContain("Исход остановленного действия неизвестен");
   expect(banner.textContent).toContain("причина: interrupt");
@@ -72,6 +73,21 @@ it("показывает причину неизвестного исхода и
   expect(banner.textContent).toContain("прежде чем повторять");
   expect((await screen.findByTestId("checkpoint-status")).textContent)
     .toContain("Контрольная точка доступна");
+});
+
+it("P017 restores the unknown-effect warning from status without replay or automatic resume", async () => {
+  const desktop = mockDesktop(r => {
+    if (r.type === "invoke" && r.op === "cycle.status") return invokeFrame(r.op, { cycles: [{ cycle: "cycle-unk", folderId: folder.id,
+      folderToken: token, state: "stopped", session: "same-session", goal: "Guarded action", resumable: true,
+      last_seq: 41, step: 4, role: "lead", permission: "ask", partial: true, stop_reason: "interrupt",
+      effect: "unknown", aborted: true, aborted_step: 4, last_checkpoint: { step: 3 }, budget: { steps: 7 } }] });
+    throw new Error(`unexpected ${r.type}`);
+  });
+  render(<LanguageProvider><CycleProvider client={new DesktopClient(desktop)} folderId={folder.id} initialEngineMode="real">
+    <CycleInspectorPanel />
+  </CycleProvider></LanguageProvider>);
+  expect((await screen.findByTestId("unknown-effect-banner")).textContent).toContain("reason: interrupt");
+  expect(desktop.rpc.mock.calls.filter(([r]) => "op" in r && (r.op === "cycle.start" || r.op === "cycle.grant"))).toHaveLength(0);
 });
 
 it("repeated resume clicks launch exactly one stream", async () => {

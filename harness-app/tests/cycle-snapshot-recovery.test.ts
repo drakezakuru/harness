@@ -53,6 +53,17 @@ async function fixture() {
 }
 
 describe("P014 read-only snapshot recovery", () => {
+  it("P017 closes an executor whose missed terminal arrives through a verified snapshot", async () => {
+    const f = await fixture();
+    f.setStatusFields({ state: "completed", partial: false, pending_questions: [], findings: null,
+      summary: "Finished while detached", stop_reason: "finish" });
+    f.callbacks.onProtocolError("unexpected seq 3 after 1");
+    await expect.poll(() => f.commands.filter(c => c === "shutdown").length).toBe(1);
+    expect(f.supervisor.status({ folderId: "folder", folderPath: f.workspace, params: {} }).frames[0]!.cycles)
+      .toMatchObject([{ state: "completed", summary: "Finished while detached", stop_reason: "finish" }]);
+    expect(f.commands.filter(c => c === "start")).toHaveLength(1);
+  });
+
   it("refreshes once after a sequence gap without starting another cycle", async () => {
     const f = await fixture();
     f.callbacks.onProtocolError("unexpected seq 3 after 1");

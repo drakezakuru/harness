@@ -16,6 +16,9 @@ if (process.platform !== "win32") process.umask(process.umask() | 0o022);
 app.setName("Sqwidix");
 if (process.platform === "win32") app.setAppUserModelId("com.drakuru.sqwidix");
 
+const primaryInstance = app.requestSingleInstanceLock();
+if (!primaryInstance) app.quit();
+
 function ownerApiBase(dataDir: string): string {
   const fromEnv = desktopEnv("OWNER_API_BASE");
   if (fromEnv) return fromEnv;
@@ -217,9 +220,26 @@ function createWindow(): void {
     if (quitRequested) {
       quitRequested = false;
       beginBridgeShutdown();
-    }
+    } else setImmediate(quitWhenIdle);
   });
 }
+
+function quitWhenIdle(): void {
+  if (liveWindow() || quitting || shutdownComplete || bridge?.hasBackgroundWork()) return;
+  if (process.platform !== "darwin") app.quit();
+}
+
+function showMainWindow(): void {
+  if (quitting || shutdownComplete) return;
+  const win = liveWindow();
+  if (win) {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  } else createWindow();
+}
+
+app.on("second-instance", () => { if (app.isReady()) showMainWindow(); });
 
 function shutdownBridge(bridge: LocalFolderBridge): Promise<void> {
   return bridge.shutdown({ timeoutMs: 7000 });
@@ -241,7 +261,7 @@ function beginBridgeShutdown(): void {
   });
 }
 
-app.whenReady().then(() => {
+if (primaryInstance) app.whenReady().then(() => {
   if (["no-sandbox", "disable-sandbox", "disable-namespace-sandbox"].some(flag => app.commandLine.hasSwitch(flag)) || process.env.ELECTRON_DISABLE_SANDBOX === "1") {
     process.stderr.write("Sqwidix refuses to start without the renderer sandbox.\n");
     app.exit(1);
@@ -275,6 +295,7 @@ app.whenReady().then(() => {
     keyFile: existsSync(keyFile) ? keyFile : undefined,
     knownHosts: existsSync(knownHosts) ? knownHosts : undefined,
     version: app.getVersion(),
+    onIdle: () => setImmediate(quitWhenIdle),
     picker: {
       selectDirectory: () => pickPath({ title: "Выберите рабочую папку проекта", properties: ["openDirectory"] }),
       selectModelKeyFile: () => pickPath({ title: "Choose a model API key file (0600)", properties: ["openFile", "noResolveAliases"] }),
@@ -302,6 +323,7 @@ app.whenReady().then(() => {
     emit: (event) => {
       const win = liveWindow();
       if (win) win.webContents.send(EVENT_CHANNEL, event);
+      if (!win) setImmediate(quitWhenIdle);
     },
   });
 
@@ -324,9 +346,7 @@ app.whenReady().then(() => {
   });
 
   createWindow();
-  app.on("activate", () => {
-    if (!quitting && !liveWindow()) createWindow();
-  });
+  app.on("activate", showMainWindow);
 });
 
 app.on("before-quit", (event) => {
@@ -345,6 +365,4 @@ app.on("before-quit", (event) => {
   win.close();
 });
 
-app.on("window-all-closed", () => {
-  if (process.platform !== "darwin") app.quit();
-});
+app.on("window-all-closed", quitWhenIdle);

@@ -1,5 +1,5 @@
 import { isPermissionMode } from "../../shared/permissions";
-import { isApprovalMode, isCyclePhase, permissionForLaunch } from "../../shared/cycle-launch";
+import { isApprovalMode, isCyclePhase, parseCycleBudget, permissionForLaunch } from "../../shared/cycle-launch";
 import { isSubagentColor } from "../../shared/subagents";
 import type { CycleLaunch, CycleRunSnapshot, CycleState, CycleSubagent, CycleSubagentStep, CycleTaskItem } from "./types";
 
@@ -13,6 +13,7 @@ const obj = (value: unknown): Wire | null => value && typeof value === "object" 
 const str = (value: unknown, fallback = "") => typeof value === "string" ? value : fallback;
 const num = (value: unknown, fallback = 0) => typeof value === "number" && Number.isFinite(value) ? value : fallback;
 const strings = (value: unknown) => Array.isArray(value) ? value.filter((v): v is string => typeof v === "string") : [];
+const limitations = (value: unknown) => typeof value === "string" && value.trim() ? [value] : strings(value);
 const objects = (value: unknown): Wire[] => Array.isArray(value) ? value.map(obj).filter((v): v is Wire => v !== null) : [];
 const upsert = <T,>(list: T[], value: T, same: (item: T) => boolean): T[] => list.some(same) ? list.map(item => same(item) ? value : item) : [...list, value];
 
@@ -358,7 +359,7 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       r.idle = "active";
       r.suggestions = objects(w.suggestions).filter(c => typeof c.label === "string" && typeof c.prompt === "string")
         .slice(0, 2).map(c => ({ label: str(c.label), prompt: str(c.prompt), description: str(c.description) }));
-      r.limitations = typeof w.limitations === "string" && w.limitations.trim() ? [w.limitations] : strings(w.limitations);
+      r.limitations = limitations(w.limitations);
       r.modelsUsed = strings(w.models_used); addEvidence(r, w); break;
     }
     case "error":
@@ -404,12 +405,26 @@ export function realCycleReducer(runs: CycleRunSnapshot[], action: Action): Cycl
       const p = list.find(r => r.cycle === w.cycle);
       const seq = num(w.last_seq ?? w.lastSeq);
       if (!canApplyCycleStatus(p, w)) return list;
-      const r = p ?? newRealRun(w.cycle, w.folderId);
+      let r = p ?? newRealRun(w.cycle, w.folderId);
+      if (!p) {
+        for (const event of objects(w.recent_events)) {
+          if (!Number.isSafeInteger(event.seq) || num(event.seq) > seq ||
+              (event.cycle !== undefined && event.cycle !== w.cycle) ||
+              (event.generation !== undefined && event.generation !== w.generation)) continue;
+          r = projectCycleEvent(r, event);
+        }
+        if (w.history_truncated === true) r.recoveredWarning = "Only the recent event history is shown; earlier entries remain in the session journal.";
+      }
       const pending = obj(w.pending_permission), pendingPlan = obj(w.pending_plan);
       // The host snapshot wraps findings in the same envelope used for live events.
       const findings = obj(w.findings);
       const updated = findings ? projectCycleEvent({ ...r, state: "running", lastSeq: -1 }, { ...findings, event: "findings", seq: 0 }) : r;
+      let budget = r.budget;
+      if (w.budget !== undefined) {
+        try { budget = parseCycleBudget(w.budget); } catch { /* Preserve the last valid budget. */ }
+      }
       const next: CycleRunSnapshot = { ...updated, state: w.state, lastSeq: seq, step: num(w.step), folderToken: str(w.folderToken, r.folderToken),
+        folderName: str(w.folderName, r.folderName),
         session: str(w.session, r.session ?? "") || null,
         generation: str(w.generation) || r.generation,
         goal: str(w.goal, r.goal), partial: w.partial === true, stopReason: str(w.stop_reason ?? w.stopReason) || r.stopReason,
@@ -420,9 +435,15 @@ export function realCycleReducer(runs: CycleRunSnapshot[], action: Action): Cycl
         pendingPermission: !isTerminalCycle(w.state) && pending ? permission(pending) : null, pendingPlan: !isTerminalCycle(w.state) && pendingPlan ? plan(pendingPlan) : null,
         plan: pendingPlan ? plan(pendingPlan) : r.plan,
         summary: str(w.summary) || r.summary,
-        limitations: Array.isArray(w.limitations) ? strings(w.limitations) : r.limitations,
+        budget,
+        effect: w.effect === "none" || w.effect === "applied" || w.effect === "unknown" ? w.effect : r.effect,
+        aborted: typeof w.aborted === "boolean" ? w.aborted : r.aborted,
+        abortedStep: typeof w.aborted_step === "number" ? w.aborted_step : r.abortedStep,
+        modelsUsed: Array.isArray(w.models_used) ? strings(w.models_used) : r.modelsUsed,
+        limitations: w.limitations !== undefined ? limitations(w.limitations) : r.limitations,
         checkpointStep: typeof obj(w.last_checkpoint)?.step === "number" ? num(obj(w.last_checkpoint)?.step) : r.checkpointStep,
         isPausedWithCheckpoint: hasCheckpoint(w, r.isPausedWithCheckpoint) };
+      addEvidence(next, w);
       return upsert(list, next, item => item.cycle === w.cycle);
     }, runs);
   }

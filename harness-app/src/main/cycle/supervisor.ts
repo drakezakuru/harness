@@ -82,6 +82,7 @@ interface CycleSession {
   closed: boolean;
   summary?: string;
   limitations?: unknown;
+  result?: Record<string, unknown>;
   recovering?: Promise<void>;
   snapshotSeq?: number;
   needsSnapshot?: boolean;
@@ -122,6 +123,7 @@ export class CycleSupervisor {
       sessionDir: string;
       configForFolder: (folderId: string, folderPath: string, model?: string) => string;
       emit?: (event: BridgeEvent) => void;
+      onIdle?: () => void;
       grants: GrantLedger;
       sidecarFactory?: SidecarFactory;
     },
@@ -137,8 +139,13 @@ export class CycleSupervisor {
     return TERMINAL_CYCLE_STATES.has(state);
   }
 
-  private snapshotFor(s: CycleSession): Record<string, unknown> {
+  hasBackgroundWork(): boolean {
+    return [...this.cycles.values()].some(s => !this.isTerminal(s.state)) || this.hostRuns.size > 0 || this.mutations.size > 0 || this.resumingFolders.size > 0;
+  }
+
+  private snapshotFor(s: CycleSession, includeHistory = false): Record<string, unknown> {
     return {
+      ...(includeHistory ? { recent_events: s.events, history_truncated: Number(s.events[0]?.["seq"] ?? 1) > 1 } : {}),
       cycle: s.cycle,
       generation: s.generation,
       folderId: s.folderId,
@@ -164,6 +171,7 @@ export class CycleSupervisor {
       model: s.model ?? null,
       ...(s.summary ? { summary: s.summary } : {}),
       ...(s.limitations ? { limitations: s.limitations } : {}),
+      ...s.result,
       resumable: (s.state === "stopped" || s.state === "crashed") && Boolean(s.session && s.lastCheckpoint),
     };
   }
@@ -211,6 +219,15 @@ export class CycleSupervisor {
     });
   }
 
+  private rememberResult(s: CycleSession, row: Record<string, unknown>): void {
+    const result = { ...s.result };
+    for (const field of ["stop_reason", "effect", "aborted", "aborted_step", "evidence", "not_checked", "models_used"]) {
+      if (row[field] !== undefined) result[field] = row[field];
+    }
+    if (row["event"] === "stopped") result["stop_reason"] = row["reason"];
+    s.result = result;
+  }
+
   private handleCycleEvent(cycleId: string, envelope: Record<string, unknown>): void {
     const s = this.cycles.get(cycleId);
     if (!s) return;
@@ -243,6 +260,7 @@ export class CycleSupervisor {
 
     if (ev === "finished" && typeof envelope["summary"] === "string") s.summary = envelope["summary"];
     if (ev === "finished" && envelope["limitations"] !== undefined) s.limitations = envelope["limitations"];
+    this.rememberResult(s, envelope);
     const next = reduceCycleState(s.state, envelope);
     s.state = next.state;
     if (next.partial) s.partial = true;
@@ -265,6 +283,16 @@ export class CycleSupervisor {
         if (this.isTerminal(s.state)) sub.terminal = envelope;
         this.enqueueToSubscriber(sub, envelope);
       }
+    }
+    this.closeFinishedExecutor(s);
+  }
+
+  private closeFinishedExecutor(s: CycleSession): void {
+    const findings = s.findings?.["findings"];
+    if (this.isTerminal(s.state) && !s.closed && (!Array.isArray(findings) || findings.length === 0)) {
+      void this.closeSidecar(s, 7000).catch(() => {
+        this.opts.emit?.({ kind: "protocol", streamId: s.cycle, op: "cycle.start", message: "Finished executor cleanup unavailable." });
+      });
     }
   }
 
@@ -334,6 +362,7 @@ export class CycleSupervisor {
       if (record(row["findings"])) s.findings = row["findings"];
       if (typeof row["summary"] === "string") s.summary = row["summary"];
       if (row["limitations"] !== undefined) s.limitations = row["limitations"];
+      this.rememberResult(s, row);
       this.syncRegistry(s);
       this.opts.emit?.({ kind: "cycleSnapshot", cycle: s.cycle, folderId: s.folderId, snapshot: this.snapshotFor(s) });
       const remainingGap = s.sidecar.recoverSequence?.(seq) === true;
@@ -343,6 +372,7 @@ export class CycleSupervisor {
           sub.terminal = { event: "snapshot", ...this.snapshotFor(s) };
           this.enqueueToSubscriber(sub);
         }
+        this.closeFinishedExecutor(s);
       }
     }).catch(() => {
       if (this.cycles.get(s.cycle) !== s) return;
@@ -688,7 +718,7 @@ export class CycleSupervisor {
     const target = typeof args.params["cycle"] === "string" ? args.params["cycle"] : undefined;
     if (target) {
       const live = this.cycles.get(target);
-      const row = live ? this.snapshotFor(live) : retained.find((item) => item.cycle === target);
+      const row = live ? this.snapshotFor(live, true) : retained.find((item) => item.cycle === target);
       if (!row) throw bridgeError("invalid_request", "cycle_not_found", "cycle not found");
       if (args.folderId && row["folderId"] !== args.folderId) {
         throw bridgeError("forbidden", "unknown_folder", "cycle does not belong to folder");
@@ -698,7 +728,7 @@ export class CycleSupervisor {
     const rows = [...this.cycles.values()]
       .filter((s) => !args.folderId || s.folderId === args.folderId)
       .reverse()
-      .map((s) => this.snapshotFor(s));
+      .map((s) => this.snapshotFor(s, true));
     const ids = new Set(rows.map((row) => row["cycle"]));
     rows.push(...retained.filter((row) => !ids.has(row.cycle) && (!args.folderId || row.folderId === args.folderId)));
     return { ok: true, op: "cycle.status", exitCode: 0, frames: [{ type: "cycle.status", cycles: rows }], text: "" };
@@ -814,6 +844,7 @@ export class CycleSupervisor {
       return await run;
     } finally {
       this.hostRuns.delete(run);
+      this.opts.onIdle?.();
     }
   }
 
