@@ -1,0 +1,185 @@
+{
+  "schema": "sqwidix.a25.local-process-profile.v1",
+  "cases": [
+    {
+      "case": "success",
+      "status": "pass",
+      "exit_code": 0,
+      "elapsed_ms": 85.702,
+      "cancel_requested_to_return_ms": null,
+      "termination_started_to_return_ms": null,
+      "trigger_observed": false,
+      "process_states_at_return": [
+        {
+          "pid": 1935638,
+          "state": "absent",
+          "running": false
+        },
+        {
+          "pid": 1935639,
+          "state": "absent",
+          "running": false
+        }
+      ],
+      "process_states_after_200ms": [
+        {
+          "pid": 1935638,
+          "state": "absent",
+          "running": false
+        },
+        {
+          "pid": 1935639,
+          "state": "absent",
+          "running": false
+        }
+      ],
+      "resources_before": {
+        "fds": 12,
+        "threads": 1,
+        "rss_kib": 30116,
+        "pss_kib": 19956
+      },
+      "resources_after_reap": {
+        "fds": 12,
+        "threads": 1,
+        "rss_kib": 30256,
+        "pss_kib": 19989
+      },
+      "resources_after_200ms": {
+        "fds": 12,
+        "threads": 1,
+        "rss_kib": 30260,
+        "pss_kib": 19993
+      },
+      "output_bytes": 31,
+      "artifact_bytes": 31,
+      "artifact_count": 1
+    },
+    {
+      "case": "cancel",
+      "status": "real_fail",
+      "exit_code": null,
+      "elapsed_ms": 205.378,
+      "cancel_requested_to_return_ms": 157.114,
+      "termination_started_to_return_ms": 157.05,
+      "trigger_observed": true,
+      "process_states_at_return": [
+        {
+          "pid": 1935640,
+          "state": "absent",
+          "running": false
+        },
+        {
+          "pid": 1935641,
+          "state": "Z",
+          "start_ticks": "13436372",
+          "running": false
+        }
+      ],
+      "process_states_after_200ms": [
+        {
+          "pid": 1935640,
+          "state": "absent",
+          "running": false
+        },
+        {
+          "pid": 1935641,
+          "state": "absent",
+          "running": false
+        }
+      ],
+      "resources_before": {
+        "fds": 12,
+        "threads": 1,
+        "rss_kib": 30324,
+        "pss_kib": 20003
+      },
+      "resources_after_reap": {
+        "fds": 12,
+        "threads": 1,
+        "rss_kib": 30396,
+        "pss_kib": 20027
+      },
+      "resources_after_200ms": {
+        "fds": 12,
+        "threads": 1,
+        "rss_kib": 30396,
+        "pss_kib": 20027
+      },
+      "output_bytes": 14,
+      "artifact_bytes": 14,
+      "artifact_count": 1
+    },
+    {
+      "case": "timeout",
+      "status": "timeout",
+      "exit_code": null,
+      "elapsed_ms": 559.359,
+      "cancel_requested_to_return_ms": null,
+      "termination_started_to_return_ms": 157.644,
+      "trigger_observed": true,
+      "process_states_at_return": [
+        {
+          "pid": 1935646,
+          "state": "absent",
+          "running": false
+        },
+        {
+          "pid": 1935647,
+          "state": "Z",
+          "start_ticks": "13436413",
+          "running": false
+        }
+      ],
+      "process_states_after_200ms": [
+        {
+          "pid": 1935646,
+          "state": "absent",
+          "running": false
+        },
+        {
+          "pid": 1935647,
+          "state": "absent",
+          "running": false
+        }
+      ],
+      "resources_before": {
+        "fds": 12,
+        "threads": 1,
+        "rss_kib": 30396,
+        "pss_kib": 20027
+      },
+      "resources_after_reap": {
+        "fds": 12,
+        "threads": 1,
+        "rss_kib": 30396,
+        "pss_kib": 20027
+      },
+      "resources_after_200ms": {
+        "fds": 12,
+        "threads": 1,
+        "rss_kib": 30396,
+        "pss_kib": 20027
+      },
+      "output_bytes": 14,
+      "artifact_bytes": 14,
+      "artifact_count": 1
+    }
+  ],
+  "resources_before_series": {
+    "fds": 12,
+    "threads": 1,
+    "rss_kib": 30052,
+    "pss_kib": 19952
+  },
+  "resources_after_series": {
+    "fds": 12,
+    "threads": 1,
+    "rss_kib": 30396,
+    "pss_kib": 20027
+  },
+  "scope": "three synthetic VerificationRunner commands; Linux process-local subreaper; no network or model",
+  "limits": "200ms is an observation interval; PSS/RSS are for this profiling process, not Desktop or peak tree memory",
+  "journal_bytes": 0,
+  "artifact_bytes": 59
+}
