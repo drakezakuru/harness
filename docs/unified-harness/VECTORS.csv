@@ -85,9 +85,9 @@ Hermes,WARP-GW-007,274,U2,,triage,pending,,P033
 Hermes,WARP-GW-008,275,U2,H9,mapped,pending,,P033
 Hermes,WARP-GW-009,276,U2,,triage,pending,,P033
 Hermes,WARP-GW-010,277,U2,,triage,pending,,P033
-Hermes,WARP-GW-011,278,U2,,triage,pending,,P014
+Hermes,WARP-GW-011,278,U2,H16,mapped,not_applicable,na: native bootstrap tickets и finite unattended Hermes не являются порядком локальных cycle events | D/main/cycle/supervisor.ts; D/tests/ui/cycle-event-order.test.tsx | 0a1a768 docs/sqwidix-v0.1.6.6/WORK.md,P014
 Hermes,WARP-GW-012,279,U2,H9,mapped,pending,,P033
-Hermes,WARP-GW-013,280,U2,,triage,pending,,P014
+Hermes,WARP-GW-013,280,U2,H16,mapped,not_applicable,na: нет asyncio SessionTurnLeaseRegistry с eviction и rebind; текущая попытка ограждена sidecar object | D/main/cycle/supervisor.ts; D/tests/ui/cycle-event-order.test.tsx | 0a1a768 docs/sqwidix-v0.1.6.6/WORK.md,P014
 Hermes,WARP-GW-014,281,U2,,triage,pending,,P015
 Hermes,WARP-GW-015,282,U2,,triage,pending,,P015
 Hermes,WARP-GW-016,283,U2,,triage,pending,,P015
@@ -244,11 +244,11 @@ River,TV-TOOL-17,199,U3,,triage,pending,,P083
 River,TV-TOOL-18,200,U3,,triage,pending,,P083
 River,TV-TOOL-19,201,U3,,triage,pending,,P083
 River,TV-TOOL-20,202,U3,,triage,pending,,P083
-River,TV-STORE-01,295,U2,,triage,pending,,P014
-River,TV-STORE-02,296,U2,,triage,pending,,P014
-River,TV-STORE-03,297,U2,,triage,pending,,P014
-River,TV-STORE-04,298,U2,R3,mapped,pending,,P014
-River,TV-STORE-05,299,U2,,triage,pending,,P014
+River,TV-STORE-01,295,U2,R16,mapped,not_applicable,na: количество и состав полей Thread/Item River не является нашим контрактом | D/main/cycle/supervisor.ts; D/tests/ui/cycle-event-order.test.tsx | 0a1a768 docs/sqwidix-v0.1.6.6/WORK.md,P014
+River,TV-STORE-02,296,U2,R16,mapped,not_applicable,na: перечни и количество enum River не переносились | D/main/cycle/supervisor.ts; D/tests/ui/cycle-event-order.test.tsx | 0a1a768 docs/sqwidix-v0.1.6.6/WORK.md,P014
+River,TV-STORE-03,297,U2,R16,mapped,not_applicable,na: нет River набора из 96 SQL таблиц и user_version fence | D/main/cycle/supervisor.ts; D/tests/ui/cycle-event-order.test.tsx | 0a1a768 docs/sqwidix-v0.1.6.6/WORK.md,P014
+River,TV-STORE-04,298,U2,R3,mapped,pass,adapt: собственные значимые cycle events и cursor; 1/3/3/2 с одним актуальным вопросом и финалом; число вариантов River не цель | D/main/cycle/supervisor.ts; D/tests/ui/cycle-event-order.test.tsx | 0a1a768 docs/sqwidix-v0.1.6.6/WORK.md,P014
+River,TV-STORE-05,299,U2,R16,mapped,not_applicable,different: свой JSONL ledger и свои типы вместо ровно 39 journal kinds River | D/main/cycle/supervisor.ts; D/tests/ui/cycle-event-order.test.tsx | 0a1a768 docs/sqwidix-v0.1.6.6/WORK.md,P014
 River,TV-STORE-06,300,U2,R15,mapped,not_applicable,na: локальный lifecycle не использует River archive schema 4/5 и flags | T/test_local_session_archive.py:29; H/session.py | 9f2f451 docs/sqwidix-v0.1.6.5/WORK.md,P013
 River,TV-STORE-07,301,U2,R15,mapped,not_applicable,na: нет hosted-history manifest и его режима импорта | T/test_local_session_archive.py:29; H/session.py | 9f2f451 docs/sqwidix-v0.1.6.5/WORK.md,P013
 River,TV-STORE-08,302,U2,R15,mapped,not_applicable,different: локальная история без River API страниц 100/250 и latestReplyId | T/test_local_session_archive.py:29; H/session.py | 9f2f451 docs/sqwidix-v0.1.6.5/WORK.md,P013
@@ -334,9 +334,9 @@ River,TV-IPC-13,508,U5,,triage,pending,,P060
 River,TV-IPC-14,509,U5,,triage,pending,,P060
 River,TV-IPC-15,510,U2,R4,mapped,pending,,P041
 River,TV-IPC-16,511,U5,,triage,pending,,P041
-River,TV-IPC-17,512,U5,,triage,pending,,P014
-River,TV-IPC-18,513,U5,,triage,pending,,P014
-River,TV-IPC-19,514,U5,,triage,pending,,P014
+River,TV-IPC-17,512,U5,R16,mapped,not_applicable,na: Focus/SelectThread River не является IPC интерфейсом Desktop | D/main/cycle/supervisor.ts; D/tests/ui/cycle-event-order.test.tsx | 0a1a768 docs/sqwidix-v0.1.6.6/WORK.md,P014
+River,TV-IPC-18,513,U5,R16,mapped,not_applicable,different: ограниченный main tail и свой status/follow; DATA_CALLS и peer-window River не переносились | D/main/cycle/supervisor.ts; D/tests/ui/cycle-event-order.test.tsx | 0a1a768 docs/sqwidix-v0.1.6.6/WORK.md,P014
+River,TV-IPC-19,514,U5,R16,mapped,not_applicable,different: свой cycleSnapshot вместо River TRANSCRIPT_STALE и Read::Batch | D/main/cycle/supervisor.ts; D/tests/ui/cycle-event-order.test.tsx | 0a1a768 docs/sqwidix-v0.1.6.6/WORK.md,P014
 River,TV-IPC-20,515,U5,,triage,pending,,P089
 River,TV-IPC-21,516,U5,,triage,pending,,P089
 River,TV-IPC-22,517,U5,,triage,pending,,P089
