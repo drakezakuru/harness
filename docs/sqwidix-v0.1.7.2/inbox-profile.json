@@ -1,0 +1,117 @@
+{
+  "schema": 1,
+  "card": "P020",
+  "product": "8004c04fd30b29609ebf6e4a1809291b99fd7c42",
+  "base": "5c9698069bf845fcaac3e41cde636edc2bd41382",
+  "profile": "Linux Electron45/Node24/Python3.14; synthetic loopback provider; private HOME/XDG/TMP; current installed non-editable engine",
+  "red": {
+    "stale_stores": {
+      "failed": 3,
+      "elapsed_s": 0.17
+    },
+    "external_answer_wait": {
+      "failed": 1,
+      "elapsed_s": 2.58
+    },
+    "background_not_announced": {
+      "failed": 1,
+      "elapsed_s": 0.79
+    },
+    "mixed_background_foreground": {
+      "failed": 1,
+      "elapsed_s": 0.61
+    },
+    "closed_rpc_owner_idle": {
+      "failed": 1,
+      "case_s": 2.4,
+      "unexpected_before_quit": true
+    }
+  },
+  "python": {
+    "passed": 75,
+    "elapsed_s": 12.03
+  },
+  "desktop_unit": {
+    "passed": 70,
+    "files": 13,
+    "elapsed_s": 14.02
+  },
+  "native_current": {
+    "passed": 4,
+    "elapsed_s": 24.0,
+    "cases": [
+      "P019 sequential questions",
+      "P020 3 task inbox and stale answer from first window",
+      "closed RPC owner with live sibling",
+      "live background plus foreground question"
+    ],
+    "tasks": 3,
+    "beforeAnswerQuestions": 1,
+    "beforeAnswerReceipts": 2,
+    "finalReceipts": 3,
+    "answerRows": 1,
+    "starts": 3,
+    "secondWindow": true,
+    "replayedFinals": 0,
+    "multiwindowStayKeepsBridge": true
+  },
+  "native_compatibility": {
+    "passed": 4,
+    "elapsed_s": 18.3,
+    "cases": [
+      "P017 mid-S close/relaunch",
+      "P017 final without window",
+      "P017 explicit Quit",
+      "P001 direct S"
+    ]
+  },
+  "native_unsent_draft": {
+    "passed": 1,
+    "elapsed_s": 3.1
+  },
+  "typechecks": {
+    "renderer_exit": 0,
+    "main_exit": 0
+  },
+  "installed_sources_compared": {
+    "harness": 252,
+    "sqwidix": 1,
+    "harness_remote": 22
+  },
+  "wheel_artifacts": [
+    {
+      "file": "sqwidix-0.1.52-py3-none-any.whl",
+      "bytes": 1485976,
+      "sha256": "46313f21cff2c0f9870a1e04a55d4ff7409ccb8d7f358dabbabc7c6ccef741c7"
+    },
+    {
+      "file": "sqwidix_remote-0.1.52-py3-none-any.whl",
+      "bytes": 187114,
+      "sha256": "12b96777f66562ed6d194bcbd3e51ecb5ecadbcd3627080e7a0e921db38b5bac"
+    }
+  ],
+  "build_artifacts": [
+    {
+      "file": "main/index.cjs",
+      "bytes": 156596,
+      "sha256": "d37bad68922469626031ecf17d595ce6c5c891450bdf9193facb1fb393ce5ebe"
+    },
+    {
+      "file": "preload/index.cjs",
+      "bytes": 27125,
+      "sha256": "ec269c3654d035df0551f38f8febb7c074ae406609914824db27e31826343a59"
+    },
+    {
+      "file": "renderer/assets/index-CEtj9vBE.js",
+      "bytes": 189852,
+      "sha256": "f9547b4999bae2b8d9f810e5a487fbea41556219516c61f718bb0c5fb0c73876"
+    }
+  ],
+  "limitations": [
+    "Native New window uses production File menu item; OS accelerator synthesis in Xvfb did not fire",
+    "question.answered optional background marker requires matching updated main/engine; older strict readers reject it",
+    "QuestionStore refresh replays its durable journal under an existing lock; no long-history performance claim",
+    "Read-only reviewer hit provider outages; two concrete findings were reproduced and fixed by parent, no final independent clean bill claimed",
+    "No Windows/macOS/full suite/CI/stress/installer/release/production validation"
+  ]
+}

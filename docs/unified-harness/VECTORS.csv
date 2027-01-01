@@ -383,16 +383,16 @@ River,TV-SEC-22,621,U1,,triage,pending,,P058
 River,TV-SEC-23,622,U1,,triage,pending,,P058
 River,TV-SEC-24,623,U1,,triage,pending,,P058
 River,TV-SEC-25,624,U1,,triage,pending,,P058
-River,TV-CHIEF-01,652,U5,R9,mapped,pending,,P020
+River,TV-CHIEF-01,652,U5,R9,mapped,pass,adapt: local needs-owner action + live nonblocking background question + exactly one accepted decision from second trusted window | docs/sqwidix-v0.1.7.2/WORK.md | not River delegate-only state or notify recipient fields | 8004c04,P020
 River,TV-CHIEF-02,653,U5,,triage,pending,,P074
 River,TV-CHIEF-03,654,U5,,triage,pending,,P074
 River,TV-CHIEF-04,655,U5,,triage,pending,,P074
 River,TV-CHIEF-05,656,U5,,triage,pending,,P074
-River,TV-CHIEF-06,657,U5,,triage,pending,,P020
-River,TV-CHIEF-07,658,U5,,triage,pending,,P020
-River,TV-CHIEF-08,659,U5,,triage,pending,,P020
-River,TV-CHIEF-09,660,U5,,triage,pending,,P020
-River,TV-CHIEF-10,661,U5,,triage,pending,,P020
+River,TV-CHIEF-06,657,U5,R19,mapped,pass,adapt: existing local runs aggregate3tasks1question2receipts and restored unique cycles tested native | docs/sqwidix-v0.1.7.2/WORK.md | no claim of peer2s SQL filters hosts pagination cursor contract | 8004c04,P020
+River,TV-CHIEF-07,658,U5,R19,mapped,not_applicable,na: River NeedKind/DeclaredKind/DecisionPriority counts declaration_version and USER_COMPLETED are foreign schema not local cycle-inbox DTO | docs/sqwidix-v0.1.7.2/WORK.md | source658 reviewed | 8004c04,P020
+River,TV-CHIEF-08,659,U5,R19,mapped,not_applicable,na: River mutable board add/update/resolve/list URL context and merge/decision API not the read-only existing cycle aggregate | docs/sqwidix-v0.1.7.2/WORK.md | source659 reviewed | 8004c04,P020
+River,TV-CHIEF-09,660,U5,R19,mapped,pass,adapt: durable two-client/process answer winner + stale decision visible + one model observation and one native final | docs/sqwidix-v0.1.7.2/WORK.md | not River resolve-by-title or four request_outcome values | 8004c04,P020
+River,TV-CHIEF-10,661,U5,R19,mapped,not_applicable,na: relayed/published external notification priority needs owner_alert fields are another surface; no live external delivery enabled | docs/sqwidix-v0.1.7.2/WORK.md | source661 reviewed | 8004c04,P020
 River,TV-CHIEF-11,662,U5,,triage,pending,,P087
 River,TV-CHIEF-12,663,U5,,triage,pending,,P087
 River,TV-CHIEF-13,664,U5,,triage,pending,,P087
