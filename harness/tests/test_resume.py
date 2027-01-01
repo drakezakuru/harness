@@ -1,4 +1,4 @@
-"""Чекпоинт каждые 10 шагов, `--resume`, уведомление при фатальной остановке (T-34)."""
+"""Сохранение границы хода, `--resume`, уведомление при фатальной остановке (T-34)."""
 
 from __future__ import annotations
 
@@ -29,7 +29,7 @@ def _read_parts(cfg, count):
     return [act("read", path=f"part-{i}.txt") for i in range(count)]
 
 
-def test_checkpoint_written_every_ten_steps_not_before(tmp_path, monkeypatch):
+def test_checkpoint_written_at_each_completed_turn_with_legacy_cadence(tmp_path, monkeypatch):
     cfg = make_config(tmp_path, limits={"no_progress_steps": 40})
     written: list[int] = []
     orig = Session.write_checkpoint
@@ -37,7 +37,7 @@ def test_checkpoint_written_every_ten_steps_not_before(tmp_path, monkeypatch):
     model = FakeModel(_read_parts(cfg, 25) + [act("finish", summary="ok")])
     deps, _ = make_deps(model, FakeBridge())
     run_task(cfg, deps, "t", "s1")
-    assert written == [10, 20, 26]  # 10, 20 и финальный при остановке
+    assert written == list(range(1, 27))  # 25 completed reads and the terminal checkpoint
     assert cp(cfg)["finished"] is True
 
 
@@ -66,12 +66,17 @@ def test_resume_continues_from_last_checkpoint_with_counters(tmp_path):
 
 def test_resume_keeps_near_no_streak_and_metrics(tmp_path):
     # Мост включён явно: с 0.1.4.0 JEV по умолчанию off (решение владельца 2026-12-11).
-    cfg = make_config(tmp_path, jev={"mode": "on"})
-    model = FakeModel([act("write", path="../a.txt", content="1")] * 2 + [ModelError("обрыв")])
+    cfg = make_config(tmp_path, jev={"mode": "on", "every_n_steps": 1})
+    root = Path(cfg.workspace.root)
+    root.mkdir(parents=True)
+    (root / "a.txt").write_text("unchanged")
+    rejected_edit = act("edit", path="a.txt", search="missing", replace="1")
+    # A proven pre-mutation failure tests JEV state without an uncertain external write.
+    model = FakeModel([rejected_edit] * 2 + [ModelError("обрыв")])
     deps, _ = make_deps(model, FakeBridge([0.5, 0.5, 0.5]), confirm=lambda *_: True)
     run_task(cfg, deps, "t", "s1")
     assert cp(cfg)["jev"]["streak"] == 2
-    model2 = FakeModel([act("write", path="../a.txt", content="1"), act("finish", summary="x", partial=True)])
+    model2 = FakeModel([rejected_edit, act("finish", summary="x", partial=True)])
     bridge2 = FakeBridge([0.5])
     deps2, _ = make_deps(model2, bridge2, confirm=lambda *_: True)
     resume_task(cfg, deps2, "s1")
@@ -99,6 +104,85 @@ def test_checkpoint_is_atomic_and_redacts_secrets(cfg):
     raw = s.checkpoint_path.read_text(encoding="utf-8")
     assert "sk-ABCDEF" not in raw and "hunter22" not in raw
     assert not s.checkpoint_path.with_suffix(".tmp").exists()
+
+
+def test_checkpoint_owns_version_and_history_cursor(cfg):
+    session = Session(Path(cfg.session.dir), "version-owner").create()
+    session.append_step({"kind": "fixture", "step": 1})
+    session.write_checkpoint({"version": 99, "session_seq": 999, "step": 1})
+    saved = session.read_checkpoint()
+    assert saved["version"] == 3 and saved["session_seq"] == 1
+    assert session.checkpoint_path.stat().st_mode & 0o777 == 0o600
+
+
+@pytest.mark.parametrize("version", [True, 3.0, "3", 99, None])
+def test_resume_rejects_invalid_version_before_model(cfg, version):
+    session = Session(Path(cfg.session.dir), "bad-version").create()
+    session.checkpoint_path.write_text(json.dumps({
+        "version": version, "role": "lead", "goal": "keep", "step": 0,
+        "protocol_errors": 0, "messages": [], "finished": False,
+    }))
+    model = FakeModel([act("finish", summary="not called")])
+    deps, _ = make_deps(model, FakeBridge())
+    before = session.checkpoint_path.read_bytes()
+    with pytest.raises(SessionError, match="неизвестной версии"):
+        resume_task(cfg, deps, session.id)
+    assert model.calls == [] and session.checkpoint_path.read_bytes() == before
+
+
+def test_checkpoint_failed_publication_keeps_whole_state(cfg, monkeypatch):
+    from sqwidix import atomic_write
+    from sqwidix.port import ToolError
+
+    session = Session(Path(cfg.session.dir), "atomic-cp").create()
+    session.write_checkpoint({"step": 1, "goal": "keep"})
+    before = session.checkpoint_path.read_bytes()
+    replace = atomic_write.os.replace
+
+    def refuse(src, dst, *args, **kwargs):
+        if Path(dst).name == "checkpoint.json":
+            raise OSError("synthetic interrupted publication")
+        return replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(atomic_write.os, "replace", refuse)
+    with pytest.raises(ToolError):
+        session.write_checkpoint({"step": 2, "goal": "new"})
+    assert session.checkpoint_path.read_bytes() == before
+    assert Session(Path(cfg.session.dir), session.id).read_checkpoint()["step"] == 1
+
+
+def test_resume_restores_goal_decisions_todos_and_pending_question(tmp_path, monkeypatch, trusted_tmp_workspace):
+    from sqwidix.goal import GoalSpec, parse_checks
+    from sqwidix.loop import AgentLoop
+
+    cfg = make_config(tmp_path)
+    spec = GoalSpec("проверить marker", parse_checks(["contains:marker"]))
+    items = [{"content": "проверить файл", "status": "in_progress", "priority": "high"}]
+    first = FakeModel([
+        act("todo_write", items=items), act("write", path="note.txt", content="marker"),
+        act("ask_user", text="Какой следующий шаг?", background=True), ModelError("synthetic pause"),
+    ])
+    deps, _ = make_deps(first, FakeBridge(), goal=spec, approval_mode="careful", confirm=lambda *_: "session")
+    assert run_task(cfg, deps, spec.objective, "state-cp").partial
+    saved = cp(cfg, "state-cp")
+    assert saved["todos"] == items and saved["pending_questions"]
+    assert saved["saved_approvals"]["session"]
+    assert saved["goal_spec"] == spec.to_dict()
+    restored = []
+    model_step = AgentLoop._model_step
+
+    def inspect(self, **kwargs):
+        restored.append(self.state())
+        return model_step(self, **kwargs)
+
+    monkeypatch.setattr(AgentLoop, "_model_step", inspect)
+    again = FakeModel([act("read", path="note.txt"), act("finish", summary="проверено")])
+    resumed, _ = make_deps(again, FakeBridge(), approval_mode="careful", confirm=lambda *_: "session")
+    report = resume_task(cfg, resumed, "state-cp")
+    assert report.stop_reason == "finish" and report.goal_verified is True
+    for field in ("goal", "goal_spec", "saved_approvals", "todos", "pending_questions", "write_seq"):
+        assert restored[0][field] == saved[field]
+    assert report.steps == saved["step"] + 2 and len(again.calls) == 2
 
 
 def test_notification_for_each_fatal_kind_but_not_for_clean_finish(tmp_path):

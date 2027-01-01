@@ -396,7 +396,7 @@ class Session:
 
     def write_checkpoint(self, state: dict[str, Any]) -> None:
         """Атомарно: O_EXCL temp + fsync + os.replace + fsync(dir), чтобы обрыв не оставил половину."""
-        data = _clean({"version": CHECKPOINT_VERSION, **state})
+        data = _clean({**state, "version": CHECKPOINT_VERSION, "session_seq": self._observed_seq})
         payload = json.dumps(data, ensure_ascii=False, default=str).encode("utf-8")
         atomic_write_bytes(self.checkpoint_path, payload, mode=0o600, create_parents=True)
         try:
@@ -453,7 +453,8 @@ class Session:
             data = json.loads(raw.decode("utf-8"))
         except ValueError as exc:
             raise SessionError(f"чекпоинт сессии {self.id} повреждён: {exc}") from exc
-        if not isinstance(data, dict) or data.get("version") not in READABLE_VERSIONS:
+        if (not isinstance(data, dict) or type(data.get("version")) is not int
+                or data["version"] not in READABLE_VERSIONS):
             raise SessionError(f"чекпоинт сессии {self.id} неизвестной версии")
         return data
 

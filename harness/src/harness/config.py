@@ -95,7 +95,7 @@ class WorkspaceConfig:
 @dataclass(frozen=True)
 class SessionConfig:
     dir: str = "./sessions"
-    checkpoint_every: int = 10
+    checkpoint_every: int = 10  # Legacy setting; completed turns are always saved before the next call.
 
 
 @dataclass(frozen=True)

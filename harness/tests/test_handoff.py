@@ -414,10 +414,11 @@ def test_legacy_terminal_report_is_not_mislabeled_as_death(cfg):
 
 @pytest.mark.skipif(not hasattr(signal, "SIGKILL"), reason="requires POSIX SIGKILL")
 @pytest.mark.parametrize(("checkpoint_every", "expected_step", "checkpoint"), [
-    (1, 1, "checkpoint.json"), (10, 0, "handoff-attempt.json"),
+    (1, 1, "checkpoint.json"), (10, 1, "checkpoint.json"),
 ])
 def test_cli_sigkill_recovers_latest_attempt_and_resumes(tmp_path, checkpoint_every, expected_step, checkpoint):
     in_call, release = threading.Event(), threading.Event()
+    posts = []
     replies = iter([act("finish", summary="first"), act("read", path="input.txt"), None,
                     act("finish", summary="resumed")])
 
@@ -426,7 +427,9 @@ def test_cli_sigkill_recovers_latest_attempt_and_resumes(tmp_path, checkpoint_ev
             self.reply({})
 
         def do_POST(self):
-            self.rfile.read(int(self.headers["Content-Length"]))
+            request = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+            assert not {"max_tokens", "max_completion_tokens", "max_output_tokens"}.intersection(request)
+            posts.append(request)
             action = next(replies)
             if action is None:
                 in_call.set()
@@ -477,8 +480,13 @@ def test_cli_sigkill_recovers_latest_attempt_and_resumes(tmp_path, checkpoint_ev
                     proc.kill()
                     assert proc.wait(timeout=15) == -signal.SIGKILL
 
+            checkpoint_bytes = (session / "checkpoint.json").read_bytes() if (session / "checkpoint.json").exists() else None
+            with (session / "session.jsonl").open("ab") as journal:
+                journal.write(b'{"kind":')  # an incomplete event cannot replace a whole checkpoint
             recovered = cli("handoff", "existing", "--json")
             assert recovered.returncode == 0, recovered.stderr
+            if checkpoint_bytes is not None:
+                assert (session / "checkpoint.json").read_bytes() == checkpoint_bytes
             receipt = json.loads(recovered.stdout)
             assert (receipt["status"], receipt["outcome"], receipt["continuation"]["from_step"]) == (
                 "died", "unknown", expected_step)
@@ -487,6 +495,10 @@ def test_cli_sigkill_recovers_latest_attempt_and_resumes(tmp_path, checkpoint_ev
             assert json.loads(cli("handoff", "existing", "--json").stdout)["receipt_id"] == receipt["receipt_id"]
             resumed = cli("run", "--resume", "existing", "--offline", "--mode", "ultra", "--json")
             assert resumed.returncode == 0, resumed.stderr
+            assert len(posts) == 4
+            assert any(m["role"] == "user" and "fixture" in m["content"] for m in posts[-1]["messages"])
+            final_checkpoint = Session(session.parent, session.name).read_checkpoint()
+            assert final_checkpoint["session_seq"] <= len((session / "session.jsonl").read_bytes().splitlines())
             history = [r.status for r in HandoffStore(session).history()]
             assert history == [TerminalStatus.finished, TerminalStatus.died, TerminalStatus.finished]
             print(f"SIGKILL={proc.returncode}; live CLI={busy.returncode}; recovery CLI={recovered.returncode}; "

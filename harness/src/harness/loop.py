@@ -2739,7 +2739,9 @@ class AgentLoop:
                 outcome = self._execute(result)  # type: ignore[arg-type]
                 if isinstance(outcome, Report):
                     return outcome
-                if self.is_root and self.step % s.cfg.session.checkpoint_every == 0:
+                if self.is_root:
+                    # A completed turn must survive before the next provider call,
+                    # even when the legacy periodic cadence is greater than one.
                     self._checkpoint()
 
     def _final_turn(self, kind: str, detail: str) -> Report:
