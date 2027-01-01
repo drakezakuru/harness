@@ -1,0 +1,67 @@
+{
+  "schema": 1,
+  "card": "P018",
+  "base": "43e693ccbe0b8daf1191ef41eaea6a9d99eea782",
+  "product_change": false,
+  "profile": "Linux synthetic loopback, two independent projects, no live owner/provider",
+  "core": {
+    "profile": "P018-loopback-two-sidecars",
+    "status_ms": 0.619,
+    "urgent_before_release_ms": 318.979,
+    "main_post": 2,
+    "urgent_post": 2,
+    "btw_post": 1,
+    "passed": 9,
+    "elapsed_s": 9.94,
+    "same_sidecar_overlap": "cycle_active; no provider POST",
+    "checkpoint_first_unchanged": true
+  },
+  "desktop": {
+    "answeredMs": 1128,
+    "cycles": 2,
+    "starts": 2,
+    "writes": 0,
+    "providerCalls": 5,
+    "passed": 2,
+    "elapsed_s": 11.2,
+    "other_test": "P001 direct S, 4 unittest and independent examples",
+    "checkpoint_first_unchanged": true
+  },
+  "vitest": {
+    "passed": 56,
+    "files": 7,
+    "elapsed_s": 11.75
+  },
+  "typechecks": {
+    "renderer_exit": 0,
+    "main_exit": 0
+  },
+  "installed_sources_compared": {
+    "harness": 252,
+    "sqwidix": 1,
+    "harness_remote": 22
+  },
+  "build_artifacts": [
+    {
+      "file": "main/index.cjs",
+      "bytes": 155765,
+      "sha256": "c6382bd6d6c4adadc168e3f4253372564e031af0cdcb28e051e8e06d9ef7987f"
+    },
+    {
+      "file": "preload/index.cjs",
+      "bytes": 27125,
+      "sha256": "ec269c3654d035df0551f38f8febb7c074ae406609914824db27e31826343a59"
+    },
+    {
+      "file": "renderer/assets/index-CpG0TYw2.js",
+      "bytes": 187935,
+      "sha256": "c5877c3b18a8aeaf1707be6fdc275e922459724bdb6bf66f77b3868bf9db1208"
+    }
+  ],
+  "limitations": [
+    "Single observations, not latency percentiles or an acceleration claim",
+    "Same-project ordinary messages remain follow-ups; /btw is a separate ephemeral path",
+    "No standalone chief daemon or new routing implementation",
+    "No Windows/macOS/CI/full suite/performance gate/release"
+  ]
+}

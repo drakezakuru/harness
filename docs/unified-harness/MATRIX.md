@@ -105,6 +105,11 @@ H17 `WARP-GW-014…018`: [локальный сценарий](../sqwidix-v0.1.6
 
 R18 `TV-PERS-19` — keep-awake через OS inhibition; `TV-PERS-20` — token-triggered persistent compaction River. Ни один не является контрактом закрытия окна, а токенный trigger/ceiling не переносится в A20. Оба индивидуально `na/not_applicable` в [VECTORS](VECTORS.csv), не выдаются за исполненные внешние тесты. [Свой A07](../sqwidix-v0.1.6.9/WORK.md) · `38caf6a`: настоящий Linux Electron close/relaunch возвращает прежний cycle/session/generation и recent history, без нового start/Resume. Финал без findings освобождает executor; findings сохраняет существующий owner triage. [Ресурсный JSON](../sqwidix-v0.1.6.9/window-profile.json) — отдельные PID/PSS/RSS/fd, не полный performance-гейт. Источник после переезда: `infra/lore/reverse/river-full-reverse/cleanroom/12-conformance-tests.md:365–366`; старый путь `infra/projects/reversea/` в реестре ниже исторический, сторонний код не переносился.
 
+<a id="p018"></a>
+## P018 · приём независимого запроса не ждёт исполнителя
+
+[Свой C03](../sqwidix-v0.1.7.0/WORK.md) · `616f810`: существующие Desktop per-folder launch и SidecarServer command/worker paths проверены настоящими CLI subprocess и Electron composer. Ответ B приходит до снятия fixture gate A, без изменения checkpoint A; overlap start отклоняется. Новых продуктов/очередей не добавлено, `client_session.py` остаётся owner/server слоем. [Машинный профиль](../sqwidix-v0.1.7.0/responsive-profile.json) — отдельные observations, не performance gate. У карточки нет назначенных VECTORS/REUSE. Более общий scope реплик/решений продолжает P019.
+
 ## Полнота и порядок разбора
 
 `review_card` задаёт конкретную карточку P001–P135 для чтения, а не статус выполнения. Раскладка по темам остаётся ориентиром. Сначала разобрать оригинал и область применимости; при ошибке распределения перенести ID в нужную карточку с основанием. Сохранённые решения прежнего обзора находятся в [REUSE.csv](REUSE.csv); порядок проверки лицензий — в [SOURCES.md](SOURCES.md).
