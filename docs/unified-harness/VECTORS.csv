@@ -249,16 +249,16 @@ River,TV-STORE-02,296,U2,,triage,pending,,P014
 River,TV-STORE-03,297,U2,,triage,pending,,P014
 River,TV-STORE-04,298,U2,R3,mapped,pending,,P014
 River,TV-STORE-05,299,U2,,triage,pending,,P014
-River,TV-STORE-06,300,U2,,triage,pending,,P013
-River,TV-STORE-07,301,U2,,triage,pending,,P013
-River,TV-STORE-08,302,U2,,triage,pending,,P013
-River,TV-STORE-09,303,U2,,triage,pending,,P013
+River,TV-STORE-06,300,U2,R15,mapped,not_applicable,na: локальный lifecycle не использует River archive schema 4/5 и flags | T/test_local_session_archive.py:29; H/session.py | 9f2f451 docs/sqwidix-v0.1.6.5/WORK.md,P013
+River,TV-STORE-07,301,U2,R15,mapped,not_applicable,na: нет hosted-history manifest и его режима импорта | T/test_local_session_archive.py:29; H/session.py | 9f2f451 docs/sqwidix-v0.1.6.5/WORK.md,P013
+River,TV-STORE-08,302,U2,R15,mapped,not_applicable,different: локальная история без River API страниц 100/250 и latestReplyId | T/test_local_session_archive.py:29; H/session.py | 9f2f451 docs/sqwidix-v0.1.6.5/WORK.md,P013
+River,TV-STORE-09,303,U2,R15,mapped,not_applicable,na: нет River fork-preview с пределами 150/2000/100 | T/test_local_session_archive.py:29; H/session.py | 9f2f451 docs/sqwidix-v0.1.6.5/WORK.md,P013
 River,TV-STORE-10,304,U2,,triage,pending,,P060
 River,TV-STORE-11,305,U2,,triage,pending,,P060
 River,TV-STORE-12,306,U2,,triage,pending,,P098
 River,TV-STORE-13,307,U2,,triage,pending,,P098
 River,TV-STORE-14,308,U2,,triage,pending,,P098
-River,TV-STORE-15,309,U2,R2,mapped,pending,,P013
+River,TV-STORE-15,309,U2,R2,mapped,pass,adapt: независимая ветка и свежие решения; SQL fence/chunking/materialize не переносились | T/test_local_session_archive.py:29; H/session.py | 9f2f451 docs/sqwidix-v0.1.6.5/WORK.md,P013
 River,TV-STORE-16,310,U2,,triage,pending,,P098
 River,TV-STORE-17,311,U2,,triage,pending,,P065
 River,TV-STORE-18,312,U2,,triage,pending,,P065
