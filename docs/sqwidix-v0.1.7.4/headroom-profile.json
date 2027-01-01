@@ -1,0 +1,263 @@
+{
+  "schema": 1,
+  "card": "P022",
+  "version_candidate": "0.1.7.4",
+  "product_commit": "c39cba9f177c33fb68dc4989791b422e854fa9ad",
+  "base_commit": "1325c6685e4dc511539db96a26c7b2c621893989",
+  "scope": "C04 action-level admission only; gradual recovery and hysteresis are P023",
+  "environment": {
+    "python": "3.14.6",
+    "node": "v24.22.3",
+    "os": "Linux",
+    "provider": "127.0.0.1 synthetic only"
+  },
+  "costs": {
+    "read": {
+      "profile": "read",
+      "ram_mb": 0,
+      "cpu_millicores": 0
+    },
+    "process": {
+      "profile": "process",
+      "ram_mb": 256,
+      "cpu_millicores": 250
+    },
+    "build": {
+      "profile": "build",
+      "ram_mb": 1024,
+      "cpu_millicores": 1000
+    },
+    "browser": {
+      "profile": "browser",
+      "ram_mb": 512,
+      "cpu_millicores": 250
+    },
+    "verification": {
+      "profile": "verification",
+      "ram_mb": 256,
+      "cpu_millicores": 250
+    },
+    "child": {
+      "profile": "child",
+      "ram_mb": 256,
+      "cpu_millicores": 250
+    }
+  },
+  "owner_reserve_mib": 512,
+  "owner_cpu_headroom_cores": 0.25,
+  "cost_semantics": "conservative host estimates; not measured workload peaks, cgroup limits, atomic reservations, or guarantees",
+  "red": {
+    "action-red.out": {
+      "log": "stand/p022/action-red.out",
+      "summary": "4 failed in 0.65s",
+      "sha256": "8e2d17bb2a15a3ecca8e896949ca7d3d588ba67bd1251c9dba23cf55555e0208"
+    },
+    "verification-red.out": {
+      "log": "stand/p022/verification-red.out",
+      "summary": "3 failed in 0.29s",
+      "sha256": "d8001754d77a65720bf4d0034406de54720fa6c1472c456f203c11675681411b"
+    },
+    "refusal-resume-red.out": {
+      "log": "stand/p022/refusal-resume-red.out",
+      "summary": "1 failed, 1 passed, 4 deselected in 0.83s",
+      "sha256": "6af9725433341e081e8ba6f6e6ebcf4c41ff1a773c55ad9bd54fb2b2ea609fbd"
+    },
+    "queued-child-red.out": {
+      "log": "stand/p022/queued-child-red.out",
+      "summary": "1 failed, 6 deselected in 0.40s",
+      "sha256": "d00ad518b9c18294714058094ad550d0021c0d131494b7c8959fe47d7e798e34"
+    },
+    "cost-red.out": {
+      "log": "stand/p022/cost-red.out",
+      "summary": "9 failed, 15 passed in 0.31s",
+      "sha256": "de8adf39954a7b59dd423214d8b00edf8835bef0d762af24156a228f8a1ab871"
+    },
+    "review-red.out": {
+      "log": "stand/p022/review-red.out",
+      "summary": "5 failed, 10 deselected in 0.87s",
+      "sha256": "fa6571cdd1cdb41e088cc0469ea793aedcc53fd5f652fbb8ff0fa84303585203"
+    },
+    "review-brief-red.out": {
+      "log": "stand/p022/review-brief-red.out",
+      "summary": "1 failed, 17 deselected in 0.40s",
+      "sha256": "42cc886d2d4323dcedc10d06eb69d19899e9e017e1f49254b867c60872b0891b"
+    }
+  },
+  "python_selected": {
+    "log": "stand/p022/python-final2.out",
+    "summary": "181 passed in 17.15s",
+    "sha256": "bcd3f8230acba03af44a5d71ae367ebdb439e03ccd246dcda63111428dd3cafd"
+  },
+  "ui_selected": {
+    "files": 7,
+    "tests": 78,
+    "duration_s": 8.47,
+    "log_sha256": "92b8b8bc4f46f73ab641563a45e60ba7c0203f0a01a095900d139c19f1817372"
+  },
+  "ui_metadata_red": {
+    "failed": 1,
+    "skipped": 24,
+    "duration_s": 2.77,
+    "log_sha256": "7cfb9fe951b1b7361833ae3f60c30bf81f47cd1fda0a7d6c9485a78f1a11b321"
+  },
+  "native": {
+    "passed": 5,
+    "duration_s": 28.8,
+    "cases": [
+      "P017 close/reopen",
+      "P021 quota",
+      "P021 stale",
+      "P022 late pressure and real Allow",
+      "P001 S"
+    ],
+    "headroom": {
+      "startup_mib": 8192,
+      "action_mib": 16,
+      "heavy_granted": false,
+      "child_spawned_events": 0,
+      "provider_posts": 3,
+      "light_read_observed": true,
+      "partial": true
+    },
+    "log_sha256": "83bc5166c20adee768ce95045e289630ae47a00443bb46f77aef85c38915043e"
+  },
+  "installed_sidecar": {
+    "schema": 1,
+    "card": "P022",
+    "python": "3.14.6",
+    "profiles": [
+      {
+        "case": "low",
+        "provider_posts": 2,
+        "light_read_observed": true,
+        "trusted_marker_present": false,
+        "finished_partial": true,
+        "stop_reason": "verification_failed",
+        "verification": {
+          "check_id": "build",
+          "status": "infra",
+          "exit_code": null,
+          "error_code": "resource_ram_headroom",
+          "artifact_id": "verify-91035ab81e.log"
+        },
+        "synthetic_available_mib": 16,
+        "events": 17
+      },
+      {
+        "case": "unknown",
+        "provider_posts": 2,
+        "light_read_observed": true,
+        "trusted_marker_present": false,
+        "finished_partial": true,
+        "stop_reason": "verification_failed",
+        "verification": {
+          "check_id": "build",
+          "status": "infra",
+          "exit_code": null,
+          "error_code": "resource_measurement_unavailable",
+          "artifact_id": "verify-a50ea17695.log"
+        },
+        "synthetic_available_mib": null,
+        "events": 17
+      },
+      {
+        "case": "build_floor",
+        "provider_posts": 2,
+        "light_read_observed": true,
+        "trusted_marker_present": false,
+        "finished_partial": true,
+        "stop_reason": "verification_failed",
+        "verification": {
+          "check_id": "build",
+          "status": "infra",
+          "exit_code": null,
+          "error_code": "resource_ram_headroom",
+          "artifact_id": "verify-e4ac8f409d.log"
+        },
+        "synthetic_available_mib": 1024,
+        "events": 17
+      },
+      {
+        "case": "healthy",
+        "provider_posts": 2,
+        "light_read_observed": true,
+        "trusted_marker_present": true,
+        "finished_partial": false,
+        "stop_reason": "finish",
+        "verification": {
+          "check_id": "build",
+          "status": "pass",
+          "exit_code": 0,
+          "error_code": "ok",
+          "artifact_id": "verify-2ee3f7eabd.log"
+        },
+        "synthetic_available_mib": 8192,
+        "events": 17
+      }
+    ],
+    "entry": "installed cli.main sidecar; ordinary start through JSONL and loopback HTTP",
+    "fault_scope": "process-local synthetic RAM/CPU; no real exhaustion or browser/build workload",
+    "trusted_build_fixture_sha256": "74f9fb9de27f888a6c956d39f3aa163f0b2c286010f9a52bd15b65993186cace"
+  },
+  "installed_source_comparison": {
+    "harness": 253,
+    "sqwidix": 1,
+    "harness_remote": 22
+  },
+  "precommit_guards": {
+    "check-docs": 0,
+    "secret_scan": 0,
+    "rename_guard": 0,
+    "gen_secret_paths": 0,
+    "unwired_guard": 0
+  },
+  "secret_scan": {
+    "attested_findings": 179,
+    "scanned_files": 5366,
+    "status": "passed",
+    "unapproved_findings": 0
+  },
+  "artifacts": {
+    "wheels-final2/sqwidix-0.1.52-py3-none-any.whl": {
+      "sha256": "9d11b8994fb0ce25c57040b085ffa4e57fe84f1f44a9f87b9a34140d00043890",
+      "bytes": 1491363
+    },
+    "wheels/sqwidix_remote-0.1.52-py3-none-any.whl": {
+      "sha256": "06a175eba4754b961ab0b22caf9835341dca1e3231158cbb3036ce4c6774b8bf",
+      "bytes": 187114
+    },
+    "app-dist/main/index.cjs": {
+      "sha256": "d37bad68922469626031ecf17d595ce6c5c891450bdf9193facb1fb393ce5ebe",
+      "bytes": 156596
+    },
+    "app-dist/preload/index.cjs": {
+      "sha256": "ec269c3654d035df0551f38f8febb7c074ae406609914824db27e31826343a59",
+      "bytes": 27125
+    },
+    "app-dist/renderer/assets/index-oi0-MH9j.js": {
+      "sha256": "e75ee0fe2b318933535bd4889baeed3cb2cc0ed343f77e71fc63c61c3b920a3b",
+      "bytes": 189852
+    },
+    "checks/direct_headroom.py": {
+      "sha256": "03233a931f60ac90194fb6276fcb321ee908fffff78d5b4f28ef9466cc277cbf",
+      "bytes": 10222
+    }
+  },
+  "assignments": {
+    "VECTORS": 0,
+    "REUSE": 0
+  },
+  "review": {
+    "method": "narrow static review and one follow-up; parent reproduced 5 failures plus invalid-brief crash and fixed them",
+    "reviewer_tests_run": false,
+    "final_fix_independently_rereviewed": false
+  },
+  "limitations": [
+    "No CI/full suite, Windows/macOS, true memory exhaustion, heavy build, sustained load or peak/energy benchmark",
+    "No global atomic resource reservation; OS snapshot can change after admission",
+    "Unknown wrapped commands use generic verification estimate",
+    "No automatic replay of refused work; full C04 hysteresis/recovery not claimed",
+    "Child state schema 2 with resource refusals requires a new reader; binary rollback of unresolved state is not supported",
+    "No tag, release, package publication, main push or production deployment"
+  ]
+}
