@@ -119,7 +119,7 @@ export const EVENT_SPECIFIC_FIELDS: Record<string, ReadonlySet<string>> = {
   "permission.resolved": new Set(["permission_id", "decision", "by"]),
   question: new Set(["question_id", "text", "options", "default", "why", "step", "stage_id", "branch", "source",
     "header", "multiple", "custom", "background", "notes", "questions"]),
-  "question.answered": new Set(["question_id", "answer", "by"]),
+  "question.answered": new Set(["question_id", "answer", "by", "background"]),
   "steer.accepted": new Set(["request_id", "kind"]),
   "steer.applied": new Set(["request_id", "step"]),
   checkpoint: new Set(["step", "path", "reason", "durable"]),
@@ -257,8 +257,8 @@ export function reduceCycleState(
     if (currentState === "running" && event["awaiting_triage"] === true) return { state: "waiting_review", partial: false };
     if (currentState === "waiting_review" && event["awaiting_triage"] === false) return { state: "running", partial: false };
   }
-  if (ev === "question") return { state: "waiting_user", partial: false };
-  if (ev === "question.answered" && currentState === "waiting_user") return { state: "running", partial: false };
+  if (ev === "question") return { state: event["background"] === true ? currentState : "waiting_user", partial: false };
+  if (ev === "question.answered" && currentState === "waiting_user" && event["background"] !== true) return { state: "running", partial: false };
   if (ev === "permission.request") return { state: "waiting_permission", partial: false };
   if (ev === "permission.resolved" && currentState === "waiting_permission") return { state: "running", partial: false };
   if (ev === "stopping") return { state: "stopping", partial: false };

@@ -2,7 +2,7 @@ import { _electron, expect, test, type ElectronApplication, type Page } from "@p
 import { execFile, execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:fs";
-import { access, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
+import { access, chmod, mkdir, mkdtemp, readFile, readdir, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { setTimeout as delay } from "node:timers/promises";
 import { createServer, type IncomingMessage, type ServerResponse } from "node:http";
 import { createRequire } from "node:module";
@@ -144,7 +144,7 @@ async function localModel(initialReplies?: Reply[]) {
   };
 }
 
-async function launch(root: string, workspace: string, profile: Profile, extraWorkspace?: string, ownerPort = 1): Promise<NativeSession> {
+async function launch(root: string, workspace: string, profile: Profile, extraWorkspace?: string | string[], ownerPort = 1): Promise<NativeSession> {
   const env: Record<string, string> = {};
   for (const name of ["PATH", "DISPLAY", "XAUTHORITY", "LANG", "LC_ALL", "USER", "LOGNAME", "SYSTEMROOT", "WINDIR"]) {
     const value = process.env[name];
@@ -178,7 +178,7 @@ async function launch(root: string, workspace: string, profile: Profile, extraWo
     }
     // Only replace the test's native selections/consent; keep the renderer, preload and bridge real.
     await app.evaluate(({ dialog }, paths) => {
-      const folders = [paths.workspace, paths.extraWorkspace].filter((path): path is string => Boolean(path));
+      const folders = [paths.workspace, ...(Array.isArray(paths.extraWorkspace) ? paths.extraWorkspace : [paths.extraWorkspace])].filter((path): path is string => Boolean(path));
       dialog.showOpenDialog = (async (...args: unknown[]) => {
         const opts = args.at(-1) as { properties?: string[] };
         const selected = opts?.properties?.includes("openDirectory") ? folders.shift()
@@ -960,6 +960,233 @@ test("P019: identical filenames, questions and permissions remain in their selec
     expect(mock.calls).toEqual(["read", "ask_user", "read", "ask_user", "write", "finish", "write", "finish"]);
     expect(mock.problems).toEqual([]);
     console.log("P019 project scope", JSON.stringify({ projects: 2, starts: 2, answeredQuestions: 2, approvedWrites: 2, rejectedForeignDecisions: 4 }));
+  } finally {
+    try { await native?.app.close(); }
+    finally { await mock.close(); await rm(root, { recursive: true, force: true }); }
+  }
+});
+
+test("P020: one inbox shows three tasks and a second window cannot apply a stale answer", async () => {
+  test.setTimeout(80_000);
+  const root = await mkdtemp(join(await realpath(tmpdir()), "task-inbox-"));
+  const a = join(root, "inbox-alpha"), b = join(root, "inbox-beta"), c = join(root, "inbox-gamma");
+  let releaseWorkers!: () => void, releaseFinal!: () => void;
+  const workerGate = new Promise<void>(done => { releaseWorkers = done; });
+  const finalGate = new Promise<void>(done => { releaseFinal = done; });
+  let waiting = 0;
+  const afterQuestion = finish("Alpha accepted one owner answer");
+  afterQuestion.beforeSend = () => finalGate;
+  const beta = finish("Beta completed receipt");
+  beta.beforeSend = async () => { waiting++; await workerGate; };
+  const gamma = finish("Gamma incomplete receipt");
+  gamma.params.partial = true;
+  gamma.params.limitations = "Synthetic integration check not run";
+  gamma.beforeSend = async () => { waiting++; await workerGate; };
+  const mock = await localModel([question("Which alpha branch?"), beta, gamma, afterQuestion]);
+  let native: NativeSession | undefined;
+  try {
+    for (const folder of [a, b, c]) { await mkdir(folder); await writeFile(join(folder, "message.txt"), `${basename(folder)}\n`); }
+    native = await launch(root, a, mock.profile, [b, c]);
+    const { app, page } = native;
+    await configure(page, a, mock.profile);
+    await start(page, "Alpha asks for one owner decision", false);
+    const asked = await observed(native, "question");
+    await chooseWorkspace(page, b);
+    await start(page, "Beta finishes independently", false);
+    await chooseWorkspace(page, c);
+    await start(page, "Gamma reports an incomplete check independently", false);
+    await expect.poll(() => waiting).toBe(2);
+    const started = (await native.events()).filter(row => row.event === "cycle.started");
+    expect(started).toHaveLength(3);
+    releaseWorkers();
+    await expect.poll(async () => (await native!.events()).filter(row => row.event === "finished").length).toBe(2);
+    await openCycleDetails(page);
+    const inbox = page.getByRole("complementary", { name: "Active cycles across folders" });
+    await expect(inbox.locator('li[data-cycle]')).toHaveCount(3);
+    await expect(inbox.getByRole("region", { name: /^Task receipt:/ })).toHaveCount(2);
+    await expect(inbox).toContainText("Which alpha branch?");
+    await expect(inbox).toContainText("Beta completed receipt");
+    await expect(inbox).toContainText("Gamma incomplete receipt");
+    await expect(inbox).toContainText("Synthetic integration check not run");
+    await inbox.getByRole("button", { name: "Open decision", exact: true }).click();
+    await expect(ownerQuestion(page)).toContainText("Which alpha branch?");
+    await expect(page.getByRole("region", { name: "Projects", exact: true }).getByRole("button", { name: "inbox-alpha", exact: true })).toHaveAttribute("aria-pressed", "true");
+    const otherWindow = app.waitForEvent("window");
+    await app.evaluate(({ Menu }) => {
+      const item = Menu.getApplicationMenu()?.items.flatMap(entry => entry.submenu?.items ?? []).find(entry => entry.label === "New window");
+      if (!item || item.accelerator !== "CmdOrCtrl+Shift+N") throw new Error("New window menu command unavailable");
+      item.click();
+    });
+    const second = await otherWindow;
+    await second.waitForLoadState("domcontentloaded");
+    await expect(ownerQuestion(second)).toContainText("Which alpha branch?");
+    const target = await second.evaluate(async (cycle) => {
+      const api = (window as Window & { harnessDesktop: HarnessDesktopApi }).harnessDesktop;
+      const reply = await api.rpc({ type: "invoke", op: "cycle.status", params: { cycle } });
+      if (!reply.ok) throw new Error(reply.error.code);
+      return (reply.data as { frames: Frame[] }).frames[0]!;
+    }, asked.cycle);
+    await ownerQuestion(second).getByRole("textbox", { name: "Custom answer…" }).fill("Accepted from second window");
+    await ownerQuestion(second).getByRole("button", { name: "Send answer", exact: true }).click();
+    await expect.poll(async () => (await native!.events()).filter(row => row.event === "question.answered").length).toBe(1);
+    const stale = await page.evaluate(async ({ cycle, questionId, folderId }) => {
+      const api = (window as Window & { harnessDesktop: HarnessDesktopApi }).harnessDesktop;
+      const result = await api.rpc({ type: "invoke", op: "cycle.answer", folderId: String(folderId), params: { cycle, questionId, text: "Late stale answer" } });
+      return result.ok ? "accepted" : result.error.code;
+    }, { cycle: asked.cycle, questionId: asked.question_id, folderId: target.folderId });
+    expect(stale).toBe("question_already_answered");
+    releaseFinal();
+    await observed(native, "finished", row => row.cycle === asked.cycle);
+    await openCycleDetails(second);
+    const secondInbox = second.getByRole("complementary", { name: "Active cycles across folders" });
+    await expect(secondInbox.locator('li[data-cycle]')).toHaveCount(3);
+    await expect(secondInbox.getByRole("region", { name: /^Task receipt:/ })).toHaveCount(3);
+    const beforeIds = await secondInbox.locator('li[data-cycle]').evaluateAll(rows => rows.map(row => row.getAttribute("data-cycle")));
+    await second.reload();
+    await openCycleDetails(second);
+    const restoredInbox = second.getByRole("complementary", { name: "Active cycles across folders" });
+    await expect(restoredInbox.getByRole("region", { name: /^Task receipt:/ })).toHaveCount(3);
+    expect(await restoredInbox.locator('li[data-cycle]').evaluateAll(rows => rows.map(row => row.getAttribute("data-cycle")))).toEqual(beforeIds);
+    const journal = (await readFile(join(native.userData, "sessions", String(asked.session), "questions.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line) as Frame);
+    expect(journal.filter(row => row.kind === "answer")).toHaveLength(1);
+    const events = await native.events();
+    expect(events.filter(row => row.event === "cycle.started")).toHaveLength(3);
+    expect(events.filter(row => row.event === "question.answered")).toHaveLength(1);
+    expect(events.filter(row => row.event === "finished")).toHaveLength(3);
+    expect(mock.calls).toEqual(["ask_user", "finish", "finish", "finish"]);
+    expect(mock.problems).toEqual([]);
+    await page.getByRole("textbox", { name: "Message", exact: true }).fill("Keep the first window draft on Stay");
+    await second.getByRole("textbox", { name: "Message", exact: true }).fill("Leave the second window draft");
+    await app.evaluate(({ dialog }) => {
+      const choices = ["Leave", "Stay"];
+      dialog.showMessageBoxSync = ((...args: unknown[]) => {
+        const options = args.at(-1) as { buttons?: string[]; cancelId?: number };
+        const at = options.buttons?.indexOf(choices.shift() ?? "Stay") ?? -1;
+        return at < 0 ? options.cancelId ?? 0 : at;
+      }) as typeof dialog.showMessageBoxSync;
+    });
+    const secondClosed = second.waitForEvent("close");
+    await app.evaluate(({ app: main }) => { main.quit(); });
+    await secondClosed;
+    await expect(page.getByRole("textbox", { name: "Message", exact: true })).toHaveValue("Keep the first window draft on Stay");
+    expect(await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows().length)).toBe(1);
+    const stillOpen = await page.evaluate(async () => {
+      const api = (window as Window & { harnessDesktop: HarnessDesktopApi }).harnessDesktop;
+      return (await api.rpc({ type: "folder.list" })).ok;
+    });
+    expect(stillOpen).toBe(true);
+    await page.getByRole("textbox", { name: "Message", exact: true }).fill("");
+    console.log("P020 inbox evidence", JSON.stringify({ tasks: 3, beforeAnswerQuestions: 1, beforeAnswerReceipts: 2, finalReceipts: 3, answerRows: 1, starts: 3, secondWindow: true, replayedFinals: 0, multiwindowStayKeepsBridge: true }));
+  } finally {
+    releaseWorkers(); releaseFinal();
+    try { await native?.app.close(); }
+    finally { await mock.close(); await rm(root, { recursive: true, force: true }); }
+  }
+});
+
+test("P020: finishing an RPC from a closed window never quits its live sibling", async () => {
+  test.setTimeout(45_000);
+  const root = await mkdtemp(join(await realpath(tmpdir()), "window-rpc-"));
+  const workspace = join(root, "rpc-project");
+  const originalCli = process.env.SQWIDIX_CLI;
+  if (!originalCli) throw new Error("An installed CLI is required for the native fixture");
+  const wrapper = join(root, "delayed-sqwidix");
+  const ready = join(root, "rpc-ready"), release = join(root, "rpc-release"), finished = join(root, "rpc-finished");
+  const quits = join(root, "unexpected-quits");
+  await writeFile(wrapper, `#!${join(dirname(originalCli), "python")} -I\nimport os, subprocess, sys, time\nfrom pathlib import Path\nif sys.argv[1:3] == ["presets", "list"]:\n    Path(${JSON.stringify(ready)}).write_text("ready")\n    deadline = time.monotonic() + 15\n    while not Path(${JSON.stringify(release)}).exists() and time.monotonic() < deadline:\n        time.sleep(0.02)\n    result = subprocess.run([${JSON.stringify(originalCli)}, *sys.argv[1:]])\n    Path(${JSON.stringify(finished)}).write_text("finished")\n    sys.exit(result.returncode)\nos.execv(${JSON.stringify(originalCli)}, [${JSON.stringify(originalCli)}, *sys.argv[1:]])\n`, { mode: 0o700 });
+  await chmod(wrapper, 0o700);
+  const mock = await localModel([]);
+  let native: NativeSession | undefined;
+  try {
+    await mkdir(workspace);
+    process.env.SQWIDIX_CLI = wrapper;
+    try { native = await launch(root, workspace, mock.profile); }
+    finally { process.env.SQWIDIX_CLI = originalCli; }
+    const { app, page } = native;
+    await chooseWorkspace(page, workspace);
+    const nextWindow = app.waitForEvent("window");
+    await app.evaluate(({ Menu }) => { Menu.getApplicationMenu()!.items[0]!.submenu!.items.find(item => item.label === "New window")!.click(); });
+    const sibling = await nextWindow;
+    await sibling.waitForLoadState("domcontentloaded");
+    await sibling.getByRole("textbox", { name: "Message", exact: true }).fill("Keep this sibling draft");
+    await app.evaluate(({ app: main, dialog }, file) => {
+      main.on("before-quit", () => { process.getBuiltinModule("fs").appendFileSync(file, "quit\n", { mode: 0o600 }); });
+      dialog.showMessageBoxSync = (() => 0) as typeof dialog.showMessageBoxSync;
+    }, quits);
+    await page.evaluate(() => {
+      const api = (window as Window & { harnessDesktop: HarnessDesktopApi }).harnessDesktop;
+      void api.rpc({ type: "invoke", op: "presets.list", params: {} });
+    });
+    await expect.poll(() => readFile(ready, "utf8").catch(() => "")).toBe("ready");
+    const closed = page.waitForEvent("close");
+    const win = await app.browserWindow(page);
+    await win.evaluate(window => { window.close(); });
+    await closed;
+    await writeFile(release, "release");
+    await expect.poll(() => readFile(finished, "utf8").catch(() => "")).toBe("finished");
+    await delay(500);
+    expect(await readFile(quits, "utf8").catch(() => "")).toBe("");
+    await expect(sibling.getByRole("textbox", { name: "Message", exact: true })).toHaveValue("Keep this sibling draft");
+    expect(await sibling.evaluate(async () => {
+      const api = (window as Window & { harnessDesktop: HarnessDesktopApi }).harnessDesktop;
+      return (await api.rpc({ type: "folder.list" })).ok;
+    })).toBe(true);
+    await sibling.getByRole("textbox", { name: "Message", exact: true }).fill("");
+    expect(mock.calls).toEqual([]);
+  } finally {
+    process.env.SQWIDIX_CLI = originalCli;
+    await writeFile(release, "release");
+    try {
+      if (native) {
+        await native.app.evaluate(({ dialog }) => { dialog.showMessageBoxSync = (() => 1) as typeof dialog.showMessageBoxSync; }).catch(() => {});
+        await native.app.close();
+      }
+    }
+    finally { await mock.close(); await rm(root, { recursive: true, force: true }); }
+  }
+});
+
+test("P020: live background question does not consume the foreground decision", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "inbox-background-"));
+  const workspace = join(root, "background-project");
+  const backgroundText = "Optional background choice";
+  const foregroundText = "Blocking foreground choice";
+  const mock = await localModel([
+    { action: "ask_user", params: { text: backgroundText, background: true } },
+    question(foregroundText),
+    finish("Both owner decisions applied once"),
+  ]);
+  let native: NativeSession | undefined;
+  try {
+    await mkdir(workspace);
+    native = await launch(root, workspace, mock.profile);
+    await configure(native.page, workspace, mock.profile);
+    await start(native.page, "Ask a background and a foreground choice before finishing", false);
+    await observed(native, "question", row => row.text === foregroundText);
+    const questions = (await native.events()).filter(row => row.event === "question");
+    expect(questions).toHaveLength(2);
+    const card = ownerQuestion(native.page);
+    await expect(card).toContainText("1/2");
+    await expect(card).toContainText(backgroundText);
+    await card.getByRole("textbox", { name: "Custom answer…" }).fill("Background accepted");
+    await card.getByRole("button", { name: "Send answer", exact: true }).click();
+    await expect(card).toContainText(foregroundText);
+    await expect(card.getByRole("textbox", { name: "Custom answer…" })).toHaveValue("");
+    const afterBackground = await native.page.evaluate(async () => {
+      const api = (window as Window & { harnessDesktop: HarnessDesktopApi }).harnessDesktop;
+      const reply = await api.rpc({ type: "invoke", op: "cycle.status", params: {} });
+      if (!reply.ok) throw new Error(reply.error.code);
+      return ((reply.data as { frames: Frame[] }).frames[0]!.cycles as Frame[])[0]!;
+    });
+    expect(afterBackground.state).toBe("waiting_user");
+    await card.getByRole("textbox", { name: "Custom answer…" }).fill("Foreground accepted");
+    await card.getByRole("button", { name: "Send answer", exact: true }).click();
+    await observed(native, "finished");
+    const events = await native.events();
+    expect(events.filter(row => row.event === "question.answered")).toHaveLength(2);
+    expect(events.filter(row => row.event === "finished")).toHaveLength(1);
+    expect(mock.calls).toEqual(["ask_user", "ask_user", "finish"]);
+    expect(mock.problems).toEqual([]);
   } finally {
     try { await native?.app.close(); }
     finally { await mock.close(); await rm(root, { recursive: true, force: true }); }

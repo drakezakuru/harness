@@ -53,6 +53,15 @@ async function fixture() {
 }
 
 describe("P014 read-only snapshot recovery", () => {
+  it("P020 keeps a foreground decision pending when a background question is answered", async () => {
+    const f = await fixture();
+    f.callbacks.onEvent({ event: "question", seq: 2, question_id: "background", text: "Later choice", background: true });
+    f.callbacks.onEvent({ event: "question", seq: 3, question_id: "foreground", text: "Blocking choice" });
+    f.callbacks.onEvent({ event: "question.answered", seq: 4, question_id: "background", answer: "accepted", by: "owner", background: true });
+    expect(f.supervisor.status({ folderId: "folder", folderPath: f.workspace, params: {} }).frames[0]!.cycles)
+      .toMatchObject([{ state: "waiting_user", pending_questions: [{ question_id: "foreground" }] }]);
+  });
+
   it("P017 closes an executor whose missed terminal arrives through a verified snapshot", async () => {
     const f = await fixture();
     f.setStatusFields({ state: "completed", partial: false, pending_questions: [], findings: null,

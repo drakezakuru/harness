@@ -253,6 +253,8 @@ class SidecarServer:
         self._current_stage: dict[str, Any] | None = None
         self._question_store: QuestionStore | None = None
         self._question_answers: dict[str, dict[str, Any]] = {}
+        self._announced_background: set[str] = set()
+        self._resolved_background: set[str] = set()
         self._in_uninterruptible: bool = False
 
     def _log_err(self, msg: str) -> None:
@@ -649,6 +651,7 @@ class SidecarServer:
             def checkpoint(_step: int, reason: str) -> None:
                 self._last_checkpoint = {"step": self.step, "ts": utc_now_iso()}
                 self._emit_event("checkpoint", {"path": "checkpoint.json", "reason": reason, "durable": True}, step=self.step)
+                self._sync_background_questions()
 
             def write_done(rel: str) -> None:
                 changed.add(rel)
@@ -1478,6 +1481,8 @@ class SidecarServer:
             self.session_id, self.session_dir = sid, session_dir
             self.steer_store, self._question_store = steer_store, question_store
             self._question_answers.clear()
+            self._announced_background.clear()
+            self._resolved_background.clear()
             self._active_question_id = None
             self.permission_mode = perm
             self.engine_approval = eng_app
@@ -1695,6 +1700,25 @@ class SidecarServer:
             return
         self._emit_event(event_name, payload, step=self.step, stage_id=sid)
 
+    def _sync_background_questions(self) -> None:
+        with self._state_lock:
+            store = self._question_store
+            if store is None:
+                return
+            for question in store.pending():
+                if question.background and question.question_id not in self._announced_background:
+                    self._emit_event("question", question.to_public_dict(), step=question.step)
+                    self._announced_background.add(question.question_id)
+            for question in store.answered_background():
+                if question.question_id not in self._resolved_background:
+                    self._emit_event("question.answered", {
+                        "question_id": question.question_id,
+                        "answer": redact(question.answer_option_id or question.answer_text or ""),
+                        "by": "owner",
+                        "background": True,
+                    }, step=self.step)
+                    self._resolved_background.add(question.question_id)
+
     def _question_handler(self, q_dto: dict[str, Any]) -> dict[str, Any]:
         qid = str(q_dto["question_id"])
         with self._cond:
@@ -1708,6 +1732,20 @@ class SidecarServer:
             self._question_deadline = deadline
             self._emit_event("question", q_dto, step=self.step)
             while qid not in self._question_answers:
+                resolved = self._question_store.get(qid)
+                if resolved is not None and resolved.status == "answered":
+                    self._question_answers[qid] = {
+                        "question_id": qid,
+                        "option_id": resolved.answer_option_id,
+                        "text": resolved.answer_text,
+                    }
+                    self.waiting_on = "none"
+                    self._emit_event("question.answered", {
+                        "question_id": qid,
+                        "answer": redact(resolved.answer_option_id or resolved.answer_text or ""),
+                        "by": "owner",
+                    }, step=self.step)
+                    break
                 stopped = self._should_stop()
                 if stopped or (deadline is not None and self._clock() >= deadline):
                     self._question_store.cancel(qid)
@@ -1752,6 +1790,9 @@ class SidecarServer:
                 self._rpc_err(cmd_id, "answer", "invalid_request", f"unknown or inactive question_id {qid}")
                 return
             background = self._question_store.get(qid)
+            if background is not None and background.status == "answered":
+                self._rpc_err(cmd_id, "answer", "question_already_answered", "An owner decision was already accepted. Refresh the task status.")
+                return
             background_ok = (background is not None and background.background and background.status == "pending")
             if not background_ok and (self.state != "waiting_user" or self._active_question_id != qid
                                       or (self._question_deadline is not None
@@ -1774,9 +1815,12 @@ class SidecarServer:
                     "text": resolved.answer_text,
                 }
                 self.waiting_on = "none"
+            if background_ok:
+                self._resolved_background.add(qid)
             self._rpc_ok(cmd_id, "answer", {"question_id": qid, "answered": True})
             self._emit_event("question.answered", {"question_id": qid,
-                             "answer": redact(resolved.answer_option_id or resolved.answer_text or ""), "by": "owner"}, step=self.step)
+                             "answer": redact(resolved.answer_option_id or resolved.answer_text or ""), "by": "owner",
+                             **({"background": True} if background_ok else {})}, step=self.step)
 
     def _handle_permission(self, cmd: dict[str, Any]) -> None:
         cmd_id = cmd["id"]

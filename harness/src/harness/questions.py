@@ -220,11 +220,16 @@ class QuestionStore:
             state = read_session_lifecycle(self.store_dir)
             if state["archived"]:
                 raise QuestionError("session archived; ask a new question after unarchive")
+            self._load()
             yield state
 
     def _expire_stale(self) -> None:
         if self.durable:
-            state = read_session_lifecycle(self.store_dir)
+            if not self.store_dir.exists():
+                return
+            with session_lifecycle_lock(self.store_dir):
+                self._load()
+                state = read_session_lifecycle(self.store_dir)
             for question in self._ordered:
                 if question.status in ("pending", "answered") and (state["archived"] or question.generation != state["generation"]):
                     question.status = "cancelled"
@@ -344,7 +349,7 @@ class QuestionStore:
             return self._by_id.get(question_id)
 
     def cancel(self, question_id: str) -> None:
-        with self._lock:
+        with self._lock, self._lifecycle():
             q = self._by_id.get(question_id)
             if q is not None and q.status == "pending":
                 self._append_raw({"kind": "cancel", "question_id": question_id})

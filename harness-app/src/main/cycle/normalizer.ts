@@ -393,6 +393,9 @@ export function validateEventEnvelope(raw: unknown): Record<string, unknown> {
         (raw["by"] === "owner" ? typeof raw["answer"] !== "string" : raw["by"] !== "stop" || raw["answer"] !== null)) {
       throw new ProtocolValidationError("invalid_request", "invalid question.answered payload");
     }
+    if (raw["background"] !== undefined && typeof raw["background"] !== "boolean") {
+      throw new ProtocolValidationError("invalid_request", "question.answered background must be bool");
+    }
   } else if (ev === "plan.approved") {
     if (typeof raw["plan_id"] !== "string" || !raw["plan_id"] || (raw["decision"] !== "approve" && raw["decision"] !== "revise")) {
       throw new ProtocolValidationError("invalid_request", "invalid plan.approved payload");

@@ -66,6 +66,7 @@ export interface PendingQuestion {
   stage_id?: string | null;
   branch: string;
   source: string;
+  background?: boolean;
 }
 
 export interface PendingPermissionRequest {

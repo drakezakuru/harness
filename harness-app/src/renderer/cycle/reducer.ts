@@ -35,7 +35,7 @@ export function newRealRun(cycle: string, folderId: string, folderName = "", lau
 function question(w: Wire): CycleRunSnapshot["pendingQuestions"][number] {
   return { question_id: str(w.question_id), text: str(w.text), step: num(w.step), branch: str(w.branch), source: str(w.source),
     options: objects(w.options).map(o => ({ id: str(o.id), label: str(o.label), description: str(o.description) || undefined })),
-    default: str(w.default) || undefined, why: str(w.why) || undefined, stage_id: str(w.stage_id) || null };
+    default: str(w.default) || undefined, why: str(w.why) || undefined, stage_id: str(w.stage_id) || null, background: w.background === true };
 }
 function permission(w: Wire): CycleRunSnapshot["pendingPermission"] {
   const id = str(w.permission_id ?? w.permissionId);
@@ -142,7 +142,7 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
     r.lastPermissionOutcome = null;
     r.pendingPermissionBookkeeping = false;
   };
-  const unblocked = (): CycleState => r.pendingQuestions.length ? "waiting_user" : r.pendingPermission ? "waiting_permission" : r.pendingPlan ? "waiting_plan" : "running";
+  const unblocked = (): CycleState => r.pendingQuestions.some(q => !q.background) ? "waiting_user" : r.pendingPermission ? "waiting_permission" : r.pendingPlan ? "waiting_plan" : "running";
   switch (w.event) {
     case "cycle.started": case "cycle.resumed": case "cycle.recovered":
       r.state = "running"; r.goal = str(w.goal, r.goal);
@@ -182,7 +182,8 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
     case "question": {
       const q = question(w);
       if (q.question_id) r.pendingQuestions = upsert(r.pendingQuestions, q, item => item.question_id === q.question_id);
-      r.state = "waiting_user"; break;
+      if (!q.background) r.state = "waiting_user";
+      break;
     }
     case "question.answered": r.pendingQuestions = r.pendingQuestions.filter(q => q.question_id !== w.question_id); r.lastUserDecision = null; r.lastPermissionOutcome = null; r.pendingPermissionBookkeeping = false; r.state = unblocked(); break;
     case "permission.request": r.pendingPermission = permission(w); r.pendingPermissionBookkeeping = false; r.state = "waiting_permission"; break;

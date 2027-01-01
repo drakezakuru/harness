@@ -109,7 +109,7 @@ EVENT_SPECIFIC_FIELDS: dict[str, frozenset[str]] = {
     "permission.resolved": frozenset({"permission_id", "decision", "by"}),
     "question": frozenset({"question_id", "text", "options", "default", "why", "step", "stage_id", "branch",
                            "source", "header", "multiple", "custom", "background", "notes", "questions"}),
-    "question.answered": frozenset({"question_id", "answer", "by"}),
+    "question.answered": frozenset({"question_id", "answer", "by", "background"}),
     "steer.accepted": frozenset({"request_id", "kind"}),
     "steer.applied": frozenset({"request_id", "step"}),
     "checkpoint": frozenset({"step", "path", "reason", "durable"}),
@@ -489,6 +489,8 @@ def validate_event(raw: Any) -> dict[str, Any]:
                 or (raw["by"] == "owner" and not isinstance(raw["answer"], str))
                 or (raw["by"] == "stop" and raw["answer"] is not None)):
             raise ProtocolValidationError("invalid_request", "invalid question.answered payload")
+        if "background" in raw and type(raw["background"]) is not bool:
+            raise ProtocolValidationError("invalid_request", "question.answered background must be bool")
     elif ev == "plan.approved":
         if not isinstance(raw.get("plan_id"), str) or not raw["plan_id"] or raw.get("decision") not in ("approve", "revise"):
             raise ProtocolValidationError("invalid_request", "invalid plan.approved payload")
@@ -557,7 +559,7 @@ def reduce_cycle_state(current_state: str, event: dict[str, Any]) -> tuple[str, 
     if ev == "plan.ready":
         return "waiting_plan", False
     if ev == "question":
-        return "waiting_user", False
+        return (current_state if event.get("background") is True else "waiting_user"), False
     if ev == "plan.approved" and current_state == "waiting_plan":
         return "running", False
     if ev == "findings":
@@ -565,7 +567,7 @@ def reduce_cycle_state(current_state: str, event: dict[str, Any]) -> tuple[str, 
             return "waiting_review", False
         if current_state == "waiting_review" and not event.get("awaiting_triage"):
             return "running", False
-    if ev == "question.answered" and current_state == "waiting_user":
+    if ev == "question.answered" and current_state == "waiting_user" and event.get("background") is not True:
         return "running", False
     if ev == "permission.request":
         return "waiting_permission", False

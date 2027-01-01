@@ -4,6 +4,7 @@ import { describe, expect, it } from "vitest";
 import { parsePermissionMode } from "../src/shared/permissions";
 import { parseRequest } from "../src/shared/ipc";
 import { reduceCycleState, ProtocolValidationError } from "../src/main/cycle/protocol";
+import { newRealRun, projectCycleEvent } from "../src/renderer/cycle/reducer";
 import {
   normalizeAndValidateEvent,
   SequenceTracker,
@@ -103,6 +104,23 @@ describe("protocol contract & Golden JSONL corpus", () => {
         expect(() => validateCommandEnvelope(row)).not.toThrow();
       }
     }
+  });
+
+  it("P020 background answers keep a separate foreground wait and use an optional boolean marker", () => {
+    const answer = { v: 1, event: "question.answered", event_id: "answer-bg", seq: 3, cycle: "c-bg", session: "s-bg",
+      ts: "2027-01-01T00:00:00Z", agent: "root", question_id: "background", answer: "accepted", by: "owner", background: true };
+    expect(() => validateEventEnvelope(answer)).not.toThrow();
+    for (const background of [1, null, "true"]) expect(() => validateEventEnvelope({ ...answer, background })).toThrow();
+    for (const state of ["running", "waiting_user", "waiting_permission", "waiting_plan", "stopping"] as const) {
+      expect(reduceCycleState(state, { event: "question", background: true }).state).toBe(state);
+      expect(reduceCycleState(state, answer).state).toBe(state);
+    }
+    let run = projectCycleEvent(newRealRun("c-bg", "folder"), { event: "question", seq: 1, question_id: "background", text: "Later", background: true });
+    expect(run.state).toBe("starting");
+    run = projectCycleEvent(run, { event: "question", seq: 2, question_id: "foreground", text: "Now" });
+    run = projectCycleEvent(run, answer);
+    expect(run.state).toBe("waiting_user");
+    expect(run.pendingQuestions.map(question => question.question_id)).toEqual(["foreground"]);
   });
 
   it("unblocks approved plans and gates review fixes in the triage window", () => {

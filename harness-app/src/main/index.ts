@@ -1,6 +1,7 @@
 // Electron main process: hardened BrowserWindow (`contextIsolation: true`, `nodeIntegration: false`, `sandbox: true`),
 // strict senderFrame/navigation validation, native confirmation & unlock dialogs, and orderly checkpoint shutdown.
 import { app, BrowserWindow, dialog, ipcMain, Menu, shell, type OpenDialogOptions } from "electron";
+import { AsyncLocalStorage } from "node:async_hooks";
 import { accessSync, constants, existsSync, lstatSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -54,6 +55,8 @@ function findCli(): string | undefined {
 }
 
 let mainWindow: BrowserWindow | null = null;
+const trustedWindows = new Set<BrowserWindow>();
+const rpcWindow = new AsyncLocalStorage<BrowserWindow>();
 let bridge: LocalFolderBridge | null = null;
 let quitting = false;
 let quitRequested = false;
@@ -75,9 +78,18 @@ function isAllowedSenderUrl(rawUrl: string): boolean {
   return false;
 }
 
+function isLiveTrustedWindow(win: BrowserWindow | null | undefined): win is BrowserWindow {
+  return Boolean(win && trustedWindows.has(win) && !win.isDestroyed() && !win.webContents.isDestroyed());
+}
+
+function lifecycleWindow(): BrowserWindow | null {
+  if (isLiveTrustedWindow(mainWindow)) return mainWindow;
+  return [...trustedWindows].find(isLiveTrustedWindow) ?? null;
+}
+
 function liveWindow(): BrowserWindow | null {
-  const win = mainWindow;
-  return win && !win.isDestroyed() && !win.webContents.isDestroyed() ? win : null;
+  const owner = rpcWindow.getStore();
+  return owner ? isLiveTrustedWindow(owner) ? owner : null : lifecycleWindow();
 }
 
 function leaveWithUnsentDraft(win: BrowserWindow): boolean {
@@ -192,6 +204,8 @@ function createWindow(): void {
   });
 
   mainWindow = win;
+  trustedWindows.add(win);
+  win.on("focus", () => { mainWindow = win; });
   win.webContents.setWindowOpenHandler(({ url }) => {
     if (url.startsWith("https://")) void shell.openExternal(url).catch(() => {});
     return { action: "deny" };
@@ -212,26 +226,31 @@ function createWindow(): void {
   const load = devRendererUrl ? win.loadURL(devRendererUrl) : win.loadFile(rendererHtmlPath);
   void load.catch(() => {});
   win.on("closed", () => {
-    if (mainWindow === win) {
-      mainWindow = null;
+    trustedWindows.delete(win);
+    if (mainWindow === win) mainWindow = [...trustedWindows].find(candidate => !candidate.isDestroyed()) ?? null;
+    if (trustedWindows.size === 0) {
       bridge?.clearPassword();
       bridge?.clearModelKeySelection();
     }
     if (quitRequested) {
-      quitRequested = false;
-      beginBridgeShutdown();
+      const next = [...trustedWindows].find(candidate => !candidate.isDestroyed());
+      if (next) next.close();
+      else {
+        quitRequested = false;
+        beginBridgeShutdown();
+      }
     } else setImmediate(quitWhenIdle);
   });
 }
 
 function quitWhenIdle(): void {
-  if (liveWindow() || quitting || shutdownComplete || bridge?.hasBackgroundWork()) return;
+  if (lifecycleWindow() || quitting || shutdownComplete || bridge?.hasBackgroundWork()) return;
   if (process.platform !== "darwin") app.quit();
 }
 
 function showMainWindow(): void {
   if (quitting || shutdownComplete) return;
-  const win = liveWindow();
+  const win = lifecycleWindow();
   if (win) {
     if (win.isMinimized()) win.restore();
     win.show();
@@ -281,7 +300,16 @@ if (primaryInstance) app.whenReady().then(() => {
     app.exit(1);
     return;
   }
-  Menu.setApplicationMenu(null);
+  Menu.setApplicationMenu(Menu.buildFromTemplate([
+    { label: "File", submenu: [
+      { label: "New window", accelerator: "CmdOrCtrl+Shift+N", click: () => {
+        if (!quitting && !quitRequested && !shutdownComplete) createWindow();
+      } },
+      { type: "separator" },
+      { role: "close" },
+      { role: "quit" },
+    ] },
+  ]));
   const store = new ShellStore(join(dataDir, "shell.json"));
   const sshDir = join(app.getPath("home"), ".ssh");
   const keyFile = join(sshDir, "harness_ed25519");
@@ -321,15 +349,16 @@ if (primaryInstance) app.whenReady().then(() => {
       return !quitting && parent === liveWindow() && res.response === 1;
     },
     emit: (event) => {
-      const win = liveWindow();
-      if (win) win.webContents.send(EVENT_CHANNEL, event);
-      if (!win) setImmediate(quitWhenIdle);
+      for (const win of trustedWindows) {
+        if (!win.isDestroyed() && !win.webContents.isDestroyed()) win.webContents.send(EVENT_CHANNEL, event);
+      }
+      if (trustedWindows.size === 0) setImmediate(quitWhenIdle);
     },
   });
 
   ipcMain.handle(RPC_CHANNEL, (event, request: unknown) => {
-    const win = liveWindow();
-    if (!win || !bridge || event.sender.id !== win.webContents.id) {
+    const win = [...trustedWindows].find(candidate => !candidate.isDestroyed() && !candidate.webContents.isDestroyed() && candidate.webContents.id === event.sender.id);
+    if (!win || !bridge) {
       return {
         ok: false,
         error: { category: "forbidden", code: "forbidden", message: "unauthorized sender", exitCode: null },
@@ -342,7 +371,7 @@ if (primaryInstance) app.whenReady().then(() => {
         error: { category: "forbidden", code: "forbidden", message: "invalid sender frame", exitCode: null },
       };
     }
-    return bridge.rpc(request);
+    return rpcWindow.run(win, () => bridge!.rpc(request));
   });
 
   createWindow();
@@ -354,7 +383,7 @@ app.on("before-quit", (event) => {
   event.preventDefault();
   if (quitting) return; // Repeated quit requests must also wait for child close.
   if (unlockWindow && !unlockWindow.isDestroyed()) unlockWindow.destroy();
-  const win = liveWindow();
+  const win = lifecycleWindow();
   if (!win) {
     beginBridgeShutdown();
     return;

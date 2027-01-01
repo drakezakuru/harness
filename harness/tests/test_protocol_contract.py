@@ -43,6 +43,19 @@ def test_golden_corpus_invalid_frames_rejected() -> None:
                 validate_event(bad)
 
 
+def test_background_question_events_keep_existing_waits_and_validate_the_marker() -> None:
+    for state in ("running", "waiting_user", "waiting_plan", "waiting_permission", "stopping"):
+        assert reduce_cycle_state(state, {"event": "question", "background": True}) == (state, False)
+        assert reduce_cycle_state(state, {"event": "question.answered", "background": True}) == (state, False)
+    event = {"v": 1, "event": "question.answered", "event_id": "answered", "seq": 1,
+             "cycle": "c-question", "session": "s-question", "agent": "root", "ts": "2027-01-01T00:00:00Z",
+             "question_id": "q-question", "answer": "accepted", "by": "owner", "background": True}
+    validate_event(event)
+    for value in (1, None, "true"):
+        with pytest.raises(ProtocolValidationError, match="background must be bool"):
+            validate_event({**event, "background": value})
+
+
 def test_host_alias_normalization_produces_canonical_output() -> None:
     for aliased in _load_jsonl("aliases.jsonl"):
         norm = normalize_host_input(aliased)
