@@ -100,6 +100,11 @@ H17 `WARP-GW-014…018`: [локальный сценарий](../sqwidix-v0.1.6
 
 [Локальные A08/A25](../sqwidix-v0.1.6.8/WORK.md) · `452ea7f`: host-owned generation отсекает старый stop до выбора нового sidecar. Итоговые normal/death квитанции ждут своих background/timed/child/btw worker, не исполняя pending child queue; model lock освобождён до join. [Профиль трёх процессов](../sqwidix-v0.1.6.8/stop-profile.json) различает живой процесс, zombie при возврате и тестовый reaping. Назначенных VECTORS/REUSE у карточки нет; измерения не заменяют полный performance-гейт и не обещают убийство произвольного Python-потока.
 
+<a id="p017"></a>
+## P017 · окно отдельно от локального исполнителя
+
+R18 `TV-PERS-19` — keep-awake через OS inhibition; `TV-PERS-20` — token-triggered persistent compaction River. Ни один не является контрактом закрытия окна, а токенный trigger/ceiling не переносится в A20. Оба индивидуально `na/not_applicable` в [VECTORS](VECTORS.csv), не выдаются за исполненные внешние тесты. [Свой A07](../sqwidix-v0.1.6.9/WORK.md) · `38caf6a`: настоящий Linux Electron close/relaunch возвращает прежний cycle/session/generation и recent history, без нового start/Resume. Финал без findings освобождает executor; findings сохраняет существующий owner triage. [Ресурсный JSON](../sqwidix-v0.1.6.9/window-profile.json) — отдельные PID/PSS/RSS/fd, не полный performance-гейт. Источник после переезда: `infra/lore/reverse/river-full-reverse/cleanroom/12-conformance-tests.md:365–366`; старый путь `infra/projects/reversea/` в реестре ниже исторический, сторонний код не переносился.
+
 ## Полнота и порядок разбора
 
 `review_card` задаёт конкретную карточку P001–P135 для чтения, а не статус выполнения. Раскладка по темам остаётся ориентиром. Сначала разобрать оригинал и область применимости; при ошибке распределения перенести ID в нужную карточку с основанием. Сохранённые решения прежнего обзора находятся в [REUSE.csv](REUSE.csv); порядок проверки лицензий — в [SOURCES.md](SOURCES.md).

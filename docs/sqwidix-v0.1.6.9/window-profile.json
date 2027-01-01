@@ -1,0 +1,89 @@
+{
+  "schema": 1,
+  "samples": [
+    {
+      "phase": "open-running",
+      "main": {
+        "pid": 2135278,
+        "present": true,
+        "state": "S",
+        "rssKiB": 174984,
+        "pssKiB": 99082,
+        "fds": 98
+      },
+      "renderer": {
+        "pid": 2135326,
+        "present": true,
+        "state": "S",
+        "rssKiB": 162996,
+        "pssKiB": 103582,
+        "fds": 42
+      },
+      "sidecar": {
+        "pid": 2135417,
+        "present": true,
+        "state": "S",
+        "rssKiB": 57796,
+        "pssKiB": 45121,
+        "fds": 53
+      }
+    },
+    {
+      "phase": "closed-running",
+      "main": {
+        "pid": 2135278,
+        "present": true,
+        "state": "S",
+        "rssKiB": 175148,
+        "pssKiB": 112700,
+        "fds": 94
+      },
+      "renderer": {
+        "pid": 2135326,
+        "present": false
+      },
+      "sidecar": {
+        "pid": 2135417,
+        "present": true,
+        "state": "S",
+        "rssKiB": 57796,
+        "pssKiB": 45123,
+        "fds": 53
+      }
+    },
+    {
+      "phase": "reopened-finished",
+      "main": {
+        "pid": 2135278,
+        "present": true,
+        "state": "S",
+        "rssKiB": 177628,
+        "pssKiB": 101598,
+        "fds": 113
+      },
+      "renderer": {
+        "pid": 2135450,
+        "present": true,
+        "state": "S",
+        "rssKiB": 157584,
+        "pssKiB": 97655,
+        "fds": 37
+      },
+      "sidecar": {
+        "pid": 2135417,
+        "present": false
+      }
+    },
+    {
+      "phase": "closed-finished",
+      "main": {
+        "pid": 2135278,
+        "present": false
+      },
+      "sidecar": {
+        "pid": 2135417,
+        "present": false
+      }
+    }
+  ]
+}
