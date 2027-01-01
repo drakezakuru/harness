@@ -90,6 +90,11 @@ R15 `TV-STORE-06…09` · U2: форматы архива, hosted-history, ст�
 
 R3 `TV-STORE-04`: [локальный аналог A07](../sqwidix-v0.1.6.6/WORK.md) проверяет значимые события, типы, пропуск и повтор в собственном цикле, не число вариантов River. R16 `TV-STORE-01…03,05` и `TV-IPC-17…19` — чужие поля, схемы SQL, Focus/SelectThread, peer-window и TRANSCRIPT_STALE не выдаются за API Sqwidix. H16 `WARP-GW-011,013` — finite/native-ticket и реестр asyncio turn-lease не участвуют в локальном упорядочивании; фактическая попытка ограждена текущим sidecar/объектом supervisor. Основания по каждому ID — в [реестре](VECTORS.csv). Свой поток проходит `SidecarProcess → CycleSupervisor → CycleProvider`, без нового запуска. После append recovery-marker старый reader не поддерживает этот журнал — ограничение отката записано в WORK.
 
+<a id="p015"></a>
+## P015 · явное уточнение и ephemeral-вопрос
+
+H17 `WARP-GW-014…018`: [локальный сценарий](../sqwidix-v0.1.6.7/WORK.md) использует явный root steer на границе, отдельную follow-up очередь и `/btw`, без подмены на Hermes interrupt/redirect/fan-out и его debounce/media/drain. R17 `TV-LOOP-22…25` — sleep/retire, Stop/epoch, размер HTTP-запроса и heartbeat River не являются квитанцией applied Sqwidix. Принятие отделено от применения по исходному request ID; UI не считает успешный RPC доказательством применения. Часть A08 про отмену относится к P016. Индивидуальные решения — в [VECTORS](VECTORS.csv).
+
 ## Полнота и порядок разбора
 
 `review_card` задаёт конкретную карточку P001–P135 для чтения, а не статус выполнения. Раскладка по темам остаётся ориентиром. Сначала разобрать оригинал и область применимости; при ошибке распределения перенести ID в нужную карточку с основанием. Сохранённые решения прежнего обзора находятся в [REUSE.csv](REUSE.csv); порядок проверки лицензий — в [SOURCES.md](SOURCES.md).

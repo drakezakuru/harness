@@ -88,11 +88,11 @@ Hermes,WARP-GW-010,277,U2,,triage,pending,,P033
 Hermes,WARP-GW-011,278,U2,H16,mapped,not_applicable,na: native bootstrap tickets и finite unattended Hermes не являются порядком локальных cycle events | D/main/cycle/supervisor.ts; D/tests/ui/cycle-event-order.test.tsx | 0a1a768 docs/sqwidix-v0.1.6.6/WORK.md,P014
 Hermes,WARP-GW-012,279,U2,H9,mapped,pending,,P033
 Hermes,WARP-GW-013,280,U2,H16,mapped,not_applicable,na: нет asyncio SessionTurnLeaseRegistry с eviction и rebind; текущая попытка ограждена sidecar object | D/main/cycle/supervisor.ts; D/tests/ui/cycle-event-order.test.tsx | 0a1a768 docs/sqwidix-v0.1.6.6/WORK.md,P014
-Hermes,WARP-GW-014,281,U2,,triage,pending,,P015
-Hermes,WARP-GW-015,282,U2,,triage,pending,,P015
-Hermes,WARP-GW-016,283,U2,,triage,pending,,P015
-Hermes,WARP-GW-017,284,U2,,triage,pending,,P015
-Hermes,WARP-GW-018,285,U2,,triage,pending,,P015
+Hermes,WARP-GW-014,281,U2,H17,mapped,not_applicable,different: явный root steer на boundary и отдельный follow-up вместо interrupt/redirect и демоции по active children | H/loop.py:2206; T/test_midflight_control.py; D/tests/ui/steer-receipt.test.tsx | dbdd468 docs/sqwidix-v0.1.6.7/WORK.md,P015
+Hermes,WARP-GW-015,282,U2,H17,mapped,not_applicable,na: Hermes compression-lock demotion и internal events busy-handler не являются нашим локальным ingress | H/loop.py:2206; T/test_midflight_control.py; D/tests/ui/steer-receipt.test.tsx | dbdd468 docs/sqwidix-v0.1.6.7/WORK.md,P015
+Hermes,WARP-GW-016,283,U2,H17,mapped,not_applicable,different: свои отдельные follow-up и durable steer; photo debounce и restart-drain Hermes не переносились | H/loop.py:2206; T/test_midflight_control.py; D/tests/ui/steer-receipt.test.tsx | dbdd468 docs/sqwidix-v0.1.6.7/WORK.md,P015
+Hermes,WARP-GW-017,284,U2,H17,mapped,not_applicable,different: root safe-boundary ACK вместо fan-out активным субагентам и fallback interrupt queue | H/loop.py:2206; T/test_midflight_control.py; D/tests/ui/steer-receipt.test.tsx | dbdd468 docs/sqwidix-v0.1.6.7/WORK.md,P015
+Hermes,WARP-GW-018,285,U2,H17,mapped,pass,adapt: явное разделение busy /btw и steer; горячие клавиши не превращают btw в мутацию; не вся таблица slash Hermes | H/loop.py:2206; T/test_midflight_control.py; D/tests/ui/steer-receipt.test.tsx | dbdd468 docs/sqwidix-v0.1.6.7/WORK.md,P015
 Hermes,WARP-GW-019,286,U2,,triage,pending,,P019
 Hermes,WARP-GW-020,287,U2,,triage,pending,,P019
 Hermes,WARP-GW-021,288,U2,,triage,pending,,P019
@@ -220,10 +220,10 @@ River,TV-LOOP-18,153,U3,,triage,pending,,P054
 River,TV-LOOP-19,154,U3,,triage,pending,,P053
 River,TV-LOOP-20,155,U3,,triage,pending,,P056
 River,TV-LOOP-21,156,U3,,triage,pending,,P056
-River,TV-LOOP-22,157,U3,,triage,pending,,P015
-River,TV-LOOP-23,158,U3,,triage,pending,,P015
-River,TV-LOOP-24,159,U3,,triage,pending,,P015
-River,TV-LOOP-25,160,U3,,triage,pending,,P015
+River,TV-LOOP-22,157,U3,R17,mapped,not_applicable,na: River sleep/retireOnIdle и armed tick queue_paused не являются обработкой root уточнения | H/loop.py:2206; T/test_midflight_control.py; D/tests/ui/steer-receipt.test.tsx | dbdd468 docs/sqwidix-v0.1.6.7/WORK.md,P015
+River,TV-LOOP-23,158,U3,R17,mapped,not_applicable,na: River Stop с 10с end_unstopped и epochs не проверяется квитанцией уточнения; отмена P016 | H/loop.py:2206; T/test_midflight_control.py; D/tests/ui/steer-receipt.test.tsx | dbdd468 docs/sqwidix-v0.1.6.7/WORK.md,P015
+River,TV-LOOP-24,159,U3,R17,mapped,not_applicable,na: River max_request_bytes и HTTP413 не определяют accepted/applied сообщения | H/loop.py:2206; T/test_midflight_control.py; D/tests/ui/steer-receipt.test.tsx | dbdd468 docs/sqwidix-v0.1.6.7/WORK.md,P015
+River,TV-LOOP-25,160,U3,R17,mapped,not_applicable,na: River heartbeat joins_turn и connect_retry_minutes не являются steering ACK | H/loop.py:2206; T/test_midflight_control.py; D/tests/ui/steer-receipt.test.tsx | dbdd468 docs/sqwidix-v0.1.6.7/WORK.md,P015
 River,TV-TOOL-01,183,U3,R13,mapped,pass,keep: read_only запрещает запись; чужое количество инструментов не переносим; T/test_intake_cli.py:94 | 0dfdd37 + docs/sqwidix-v0.1.5.8/WORK.md,P006
 River,TV-TOOL-02,184,U3,R13,mapped,not_applicable,na: каталоги провайдеров River не часть политики ядра; H/approvals.py:343 | 0dfdd37 + docs/sqwidix-v0.1.5.8/WORK.md,P006
 River,TV-TOOL-03,185,U3,R13,mapped,pass,keep: локальная матрица режимов не отменяет явный запрос или запрет; T/test_z1a_perm_jev.py:157 | 0dfdd37 + docs/sqwidix-v0.1.5.8/WORK.md,P006
