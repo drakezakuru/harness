@@ -613,6 +613,12 @@ def _canonical_event_Comparable(ev: dict[str, Any]) -> dict[str, Any]:
     return {k: v for k, v in ev.items() if k != "ts"}
 
 
+def _ledger_recovery_marker(torn_line: bytes) -> bytes:
+    # Disk-only marker, bound to the exact preserved bytes; never a wire event.
+    digest = hashlib.sha256(torn_line).hexdigest().encode("ascii")
+    return b'{"_ledger_recovery":"sha256:' + digest + b'"}'
+
+
 class EventLedger:
     """Append-only durable `events.jsonl` ledger with monotonic `seq >= 1` and `event_id` dedup."""
 
@@ -623,6 +629,7 @@ class EventLedger:
         self._by_seq: dict[int, dict[str, Any]] = {}
         self._by_id: dict[str, dict[str, Any]] = {}
         self._next_seq = 1
+        self._append_prefix = b""
         self._load()
 
     def _load(self) -> None:
@@ -636,40 +643,66 @@ class EventLedger:
             raise
         if not raw:
             return
-        ends_with_nl = raw.endswith(b"\n")
-        lines = raw.splitlines()
-        max_seq = 0
-        for idx, line_bytes in enumerate(lines):
-            is_last = idx == len(lines) - 1
+        # Split only on LF, preserving CR and other bytes for the recovery marker.
+        lines = raw.split(b"\n")
+        self._append_prefix = b"\n" if lines[-1] else b""
+        idx = 0
+        while idx < len(lines):
+            line_bytes = lines[idx]
             if not line_bytes.strip():
+                idx += 1
                 continue
             try:
-                if is_last and not ends_with_nl:
-                    # Crash mid-line; check JSON validity before deciding whether to drop
-                    obj = json.loads(line_bytes.decode("utf-8"))
-                    # Even if parsable, missing trailing newline indicates incomplete write; drop cautiously?
-                    # Only drop if invalid or incomplete; wait: handoff drops only unparsable/incomplete EOF.
-                    if not isinstance(obj, dict) or "seq" not in obj or "event_id" not in obj:
-                        raise ValueError("incomplete trailing record")
-                else:
-                    obj = json.loads(line_bytes.decode("utf-8"))
+                obj = json.loads(line_bytes.decode("utf-8"))
             except (UnicodeDecodeError, ValueError) as exc:
-                if is_last:
+                if idx == len(lines) - 1:
                     self.warnings.append(f"truncated trailing ledger line ignored: {type(exc).__name__}")
+                    self._append_prefix = b"\n" + _ledger_recovery_marker(line_bytes) + b"\n"
                     break
+                if idx + 2 < len(lines) and lines[idx + 1] == _ledger_recovery_marker(line_bytes):
+                    self.warnings.append(f"ledger recovery marker: torn line {idx + 1} preserved and ignored")
+                    idx += 2
+                    continue
                 raise CycleProtocolError(f"corrupt event ledger line {idx + 1}") from exc
-            if not isinstance(obj, dict) or "seq" not in obj or "event_id" not in obj:
-                if is_last and not ends_with_nl:
-                    self.warnings.append("incomplete trailing ledger record ignored")
-                    break
+            if not isinstance(obj, dict):
                 raise CycleProtocolError(f"invalid ledger record at line {idx + 1}")
-            seq = int(obj["seq"])
-            ev_id = str(obj["event_id"])
-            self._by_seq[seq] = obj
-            self._by_id[ev_id] = obj
-            if seq > max_seq:
-                max_seq = seq
-        self._next_seq = max_seq + 1
+            existing = self._validate_record(obj)
+            if existing is None:
+                self._remember(obj)
+            idx += 1
+
+    def _validate_record(self, ev: dict[str, Any], *, seq_optional: bool = False) -> dict[str, Any] | None:
+        """Use the same identity, dedup and ordering rules before loading or appending."""
+        if "seq" in ev:
+            if type(ev["seq"]) is not int or ev["seq"] < 1:
+                raise CycleProtocolError("sidecar_protocol: seq must be int >= 1")
+        elif not seq_optional:
+            raise CycleProtocolError("sidecar_protocol: seq must be int >= 1")
+        ev_id = ev.get("event_id")
+        if not isinstance(ev_id, str) or not ev_id:
+            raise CycleProtocolError("sidecar_protocol: event_id must be a nonempty string")
+
+        if ev_id in self._by_id:
+            existing = self._by_id[ev_id]
+            cmp_new = _canonical_event_Comparable(ev)
+            cmp_old = _canonical_event_Comparable(existing)
+            if "seq" not in ev:
+                cmp_old.pop("seq", None)
+            if cmp_new != cmp_old:
+                raise CycleProtocolError("sidecar_protocol: duplicate event_id with mismatched payload")
+            return existing
+
+        seq = ev.get("seq", self._next_seq)
+        if seq in self._by_seq:
+            raise CycleProtocolError("sidecar_protocol: conflicting payload for same seq")
+        if seq != self._next_seq:
+            raise CycleProtocolError(f"sidecar_protocol: seq gap expected {self._next_seq}, got {seq}")
+        return None
+
+    def _remember(self, ev: dict[str, Any]) -> None:
+        self._by_seq[ev["seq"]] = ev
+        self._by_id[ev["event_id"]] = ev
+        self._next_seq = ev["seq"] + 1
 
     def last_seq(self) -> int:
         return self._next_seq - 1
@@ -678,50 +711,30 @@ class EventLedger:
         """Persist one event record to `events.jsonl` and fsync BEFORE returning for stdout emission."""
         ev = dict(event_dict)
         ev.setdefault("v", 1)
-        if "event_id" not in ev or not ev["event_id"]:
+        if "event_id" not in ev:
             ev["event_id"] = f"ev-{uuid.uuid4().hex[:12]}"
-        ev_id = str(ev["event_id"])
-
-        if ev_id in self._by_id:
-            existing = self._by_id[ev_id]
-            # Duplicate event_id -> idempotent if payload matches (ignoring seq if omitted on retry)
-            cmp_new = {k: v for k, v in _canonical_event_Comparable(ev).items() if k != "seq" or "seq" in ev}
-            cmp_old = dict(_canonical_event_Comparable(existing))
-            if "seq" not in ev:
-                cmp_old.pop("seq", None)
-            if cmp_new != cmp_old:
-                raise CycleProtocolError("sidecar_protocol: duplicate event_id with mismatched payload")
+        existing = self._validate_record(ev, seq_optional=True)
+        if existing is not None:
             return dict(existing)
-
-        if "seq" in ev and ev["seq"] is not None:
-            seq = int(ev["seq"])
-            if seq < 1:
-                raise CycleProtocolError("sidecar_protocol: seq must be >= 1")
-            if seq in self._by_seq:
-                existing = self._by_seq[seq]
-                if _canonical_event_Comparable(existing) != _canonical_event_Comparable(ev):
-                    raise CycleProtocolError("sidecar_protocol: conflicting payload for same seq")
-                return dict(existing)
-            if seq != self._next_seq:
-                raise CycleProtocolError(f"sidecar_protocol: seq gap expected {self._next_seq}, got {seq}")
-        else:
-            seq = self._next_seq
-            ev["seq"] = seq
-
+        ev.setdefault("seq", self._next_seq)
         ev.setdefault("ts", utc_now_iso())
 
         self.cycle_dir.mkdir(parents=True, exist_ok=True)
-        line = (json.dumps(ev, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
+        line = self._append_prefix + (json.dumps(ev, ensure_ascii=False, separators=(",", ":")) + "\n").encode("utf-8")
         fd = os.open(str(self.path), os.O_CREAT | os.O_WRONLY | os.O_APPEND | os.O_NOFOLLOW, 0o600)
         try:
-            os.write(fd, line)
+            pending = memoryview(line)
+            while pending:
+                written = os.write(fd, pending)
+                if written <= 0:
+                    raise OSError("event ledger append made no progress")
+                pending = pending[written:]
             os.fsync(fd)
         finally:
             os.close(fd)
 
-        self._by_seq[seq] = ev
-        self._by_id[ev_id] = ev
-        self._next_seq = max(self._next_seq, seq + 1)
+        self._append_prefix = b""
+        self._remember(ev)
         return dict(ev)
 
     def read_from(self, from_seq: int = 1) -> list[dict[str, Any]]:

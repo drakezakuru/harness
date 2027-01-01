@@ -85,6 +85,7 @@ export type BridgeEvent =
   | { kind: "protocol"; streamId: string; op: string; message: string }
   | { kind: "progress"; flowId: string; flow: FlowName; step: string; state: FlowStepState; frame?: CliFrame; error?: BridgeError }
   | { kind: "cycle"; cycle: string; folderId?: string; envelope: Record<string, unknown> }
+  | { kind: "cycleSnapshot"; cycle: string; folderId: string; snapshot: Record<string, unknown> }
   | { kind: "shutdown"; reason: string };
 
 export type FlowStartRequest =

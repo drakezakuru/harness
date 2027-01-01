@@ -34,19 +34,27 @@ export function reconnectBackoffMs(
   return Math.min(maxMs, baseMs * (2 ** safeAttempt));
 }
 
-/**
- * Tracks the highest seen `seq` per cycle so reconnected/replayed envelopes are deduplicated (W049-05).
- * Events without a numeric `seq` always pass through.
- */
+/** Contiguous, verified cursor; a gap must be reconciled with `cycle.status`, never skipped. */
 export class CycleSeqDeduper {
   private readonly lastByCycle = new Map<string, number>();
 
+  hasGap(cycle: string, seq: unknown): boolean {
+    return typeof seq === "number" && Number.isSafeInteger(seq) && seq > (this.lastByCycle.get(cycle) ?? 0) + 1;
+  }
+
   accept(cycle: string, seq: unknown): boolean {
-    if (typeof seq !== "number" || !Number.isFinite(seq)) return true;
-    const prev = this.lastByCycle.get(cycle);
-    if (prev !== undefined && seq <= prev) return false;
+    if (seq === undefined) return true; // legacy envelopes do not move the numeric cursor
+    if (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0) return false;
+    if (seq <= (this.lastByCycle.get(cycle) ?? 0) || this.hasGap(cycle, seq)) return false;
     this.lastByCycle.set(cycle, seq);
     return true;
+  }
+
+  /** Caller must validate snapshot identity, session, state and monotonicity before anchoring. */
+  anchor(cycle: string, seq: number): void {
+    if (Number.isSafeInteger(seq) && seq >= 0 && seq >= (this.lastByCycle.get(cycle) ?? 0)) {
+      this.lastByCycle.set(cycle, seq);
+    }
   }
 
   lastSeq(cycle: string): number | undefined {

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { mkdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { buildCommand, safeRelPath, type OperationName } from "../../shared/contract";
+import { buildCommand, isPlainObject, safeRelPath, type OperationName } from "../../shared/contract";
 import { bridgeError, type BridgeEvent, type InvokeResult } from "../../shared/ipc";
 import { folderTokenFor } from "../guard";
 import { redactText, redactValue } from "../redact";
@@ -20,7 +20,7 @@ import {
 const LAUNCH_ROLE = "lead";
 const LAUNCH_NETWORK = "denied";
 import { GrantLedger } from "./grants";
-import { reduceCycleState, TERMINAL_CYCLE_STATES, type CycleState } from "./protocol";
+import { CYCLE_STATES, reduceCycleState, TERMINAL_CYCLE_STATES, type CycleState } from "./protocol";
 import { ClosedCycles } from "./registry";
 import { declaredTimeout, invokeCli } from "../runner";
 import { SidecarProcess, type SidecarCallbacks, type SidecarLike } from "./sidecar-process";
@@ -77,6 +77,11 @@ interface CycleSession {
   network: string;
   role: string;
   closed: boolean;
+  summary?: string;
+  limitations?: unknown;
+  recovering?: Promise<void>;
+  snapshotSeq?: number;
+  needsSnapshot?: boolean;
 }
 
 interface SubscriberQueue {
@@ -153,6 +158,8 @@ export class CycleSupervisor {
       phase: s.phase,
       budget: s.budget,
       model: s.model ?? null,
+      ...(s.summary ? { summary: s.summary } : {}),
+      ...(s.limitations ? { limitations: s.limitations } : {}),
       resumable: (s.state === "stopped" || s.state === "crashed") && Boolean(s.session && s.lastCheckpoint),
     };
   }
@@ -204,6 +211,9 @@ export class CycleSupervisor {
     const s = this.cycles.get(cycleId);
     if (!s) return;
     const ev = String(envelope["event"]);
+    if (typeof envelope["cycle"] === "string" && envelope["cycle"] !== cycleId) return;
+    if (typeof envelope["seq"] === "number" && envelope["seq"] <= s.lastSeq) return;
+    if (this.isTerminal(s.state) && ev !== "checkpoint") return;
     if (typeof envelope["seq"] === "number") {
       s.lastSeq = Math.max(s.lastSeq, envelope["seq"]);
     }
@@ -222,42 +232,16 @@ export class CycleSupervisor {
     } else if (ev === "checkpoint") {
       s.lastCheckpoint = { step: envelope["step"], ts: envelope["ts"], path: envelope["path"], durable: envelope["durable"] };
     } else if (ev === "permission.request" && typeof envelope["permission_id"] === "string") {
-      const risk = (envelope["risk"] === "low" || envelope["risk"] === "high" ? envelope["risk"] : "medium") as PermissionRisk;
-      void this.permissions
-        .awaitDecision({
-          permissionId: envelope["permission_id"],
-          cycle: s.cycle,
-          folderId: s.folderId,
-          folderToken: s.folderToken,
-          action: String(envelope["action"] ?? "tool"),
-          reason: String(envelope["reason"] ?? ""),
-          risk,
-          files: Array.isArray(envelope["files"]) ? (envelope["files"] as string[]) : [],
-          ttlMs: typeof envelope["expires_at"] === "string" && Number.isFinite(Date.parse(envelope["expires_at"]))
-            ? Math.max(1, Date.parse(envelope["expires_at"]) - Date.now()) : undefined,
-        })
-        .then(async (res) => {
-          // Only an explicit owner answer may be sent as a permission command. Host-side timeout and
-          // disconnect are fail-closed bookkeeping; forwarding their deny here would make the sidecar
-          // record an automatic host outcome as `by:"owner"` instead of its own timeout/stop/disconnect.
-          if (res.by !== "owner") return;
-          try {
-            await s.sidecar.sendCommand({
-              cmd: "permission",
-              permission_id: envelope["permission_id"],
-              decision: res.decision,
-              ...(res.note ? { note: res.note } : {}),
-            });
-          } catch {
-            // Sidecar may already have terminated
-          }
-        });
+      this.awaitPermission(s, envelope);
     }
 
+    if (ev === "finished" && typeof envelope["summary"] === "string") s.summary = envelope["summary"];
+    if (ev === "finished" && envelope["limitations"] !== undefined) s.limitations = envelope["limitations"];
     const next = reduceCycleState(s.state, envelope);
     s.state = next.state;
     if (next.partial) s.partial = true;
     if (this.isTerminal(s.state)) {
+      s.needsSnapshot = false;
       s.pendingQuestions = [];
       s.pendingPlan = undefined;
     }
@@ -276,6 +260,98 @@ export class CycleSupervisor {
         this.enqueueToSubscriber(sub, envelope);
       }
     }
+  }
+
+  private awaitPermission(s: CycleSession, envelope: Record<string, unknown>, requireFreshAnswer = false): void {
+    const id = envelope["permission_id"];
+    if (typeof id !== "string" || this.permissions.listPending(s.cycle).some(item => item.permission_id === id)) return;
+    const risk = (envelope["risk"] === "low" || envelope["risk"] === "high" ? envelope["risk"] : "medium") as PermissionRisk;
+    void this.permissions.awaitDecision({
+      permissionId: id, cycle: s.cycle, folderId: s.folderId, folderToken: s.folderToken,
+      action: String(envelope["action"] ?? "tool"), reason: String(envelope["reason"] ?? ""), risk,
+      files: Array.isArray(envelope["files"]) ? (envelope["files"] as string[]) : [], requireFreshAnswer,
+      expiresAt: typeof envelope["expires_at"] === "string" && Number.isFinite(Date.parse(envelope["expires_at"]))
+        ? Date.parse(envelope["expires_at"]) : undefined,
+    }).then(async res => {
+      // Recovery is observation, never approval. Only a current owner's explicit answer may be sent.
+      if (res.by !== "owner" || this.cycles.get(s.cycle) !== s || this.isTerminal(s.state)) return;
+      try {
+        await s.sidecar.sendCommand({ cmd: "permission", permission_id: id, decision: res.decision,
+          ...(res.note ? { note: res.note } : {}) });
+      } catch {
+        // Sidecar may already have terminated.
+      }
+    }).catch(() => {
+      if (this.cycles.get(s.cycle) === s) this.opts.emit?.({ kind: "protocol", streamId: s.cycle,
+        op: "cycle.start", message: "Permission recovery unavailable." });
+    });
+  }
+
+  private refreshSnapshot(s: CycleSession): Promise<void> {
+    if (s.recovering) return s.recovering;
+    if (s.closed || this.cycles.get(s.cycle) !== s) return Promise.resolve();
+    s.needsSnapshot = true;
+    s.recovering = Promise.resolve().then(async () => {
+      const reply = await s.sidecar.sendCommand({ cmd: "status" });
+      if (this.cycles.get(s.cycle) !== s || s.closed) return;
+      const row = reply.result;
+      const seq = row?.["last_seq"], state = row?.["state"];
+      if (!reply.ok || !row || row["cycle"] !== s.cycle || typeof row["session"] !== "string" || !row["session"] ||
+          typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0 ||
+          typeof state !== "string" || !(CYCLE_STATES as readonly string[]).includes(state) ||
+          !Array.isArray(row["pending_questions"]) || row["pending_questions"].some(q =>
+            !q || typeof q !== "object" || Array.isArray(q) || typeof q.question_id !== "string" || !q.question_id || typeof q.text !== "string") ||
+          (row["pending_permission"] != null && (!isPlainObject(row["pending_permission"]) ||
+            typeof row["pending_permission"]["permission_id"] !== "string" || !row["pending_permission"]["permission_id"]))) {
+        throw new Error("invalid cycle status snapshot");
+      }
+      if (seq < s.lastSeq || (this.isTerminal(s.state) && !this.isTerminal(state as CycleState))) {
+        // A stale read cannot acknowledge a newer gap discovered while it was in flight.
+        if (!this.isTerminal(s.state) && s.sidecar.hasSequenceGap?.()) throw new Error("newer event tail still has a gap");
+        s.needsSnapshot = false;
+        return;
+      }
+      s.state = state as CycleState;
+      s.needsSnapshot = false;
+      s.lastSeq = seq;
+      s.snapshotSeq = seq;
+      s.session = row["session"];
+      if (typeof row["step"] === "number" && Number.isSafeInteger(row["step"]) && row["step"] >= 0) s.step = row["step"];
+      s.partial = row["partial"] === true;
+      const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value);
+      const pending = row["pending_permission"];
+      this.permissions.retainPending(s.cycle, record(pending) ? String(pending.permission_id) : null);
+      if (record(pending) && typeof pending.permission_id === "string") this.awaitPermission(s, pending, true);
+      s.pendingQuestions = this.isTerminal(s.state) ? [] : row["pending_questions"].filter(record);
+      s.pendingPlan = record(row["pending_plan"]) ? row["pending_plan"] : undefined;
+      if (record(row["last_checkpoint"])) s.lastCheckpoint = row["last_checkpoint"];
+      if (record(row["findings"])) s.findings = row["findings"];
+      if (typeof row["summary"] === "string") s.summary = row["summary"];
+      if (row["limitations"] !== undefined) s.limitations = row["limitations"];
+      this.syncRegistry(s);
+      this.opts.emit?.({ kind: "cycleSnapshot", cycle: s.cycle, folderId: s.folderId, snapshot: this.snapshotFor(s) });
+      const remainingGap = s.sidecar.recoverSequence?.(seq) === true;
+      if (remainingGap && !this.isTerminal(s.state)) throw new Error("event tail still has a gap");
+      if (this.isTerminal(s.state)) {
+        for (const sub of this.subscribers.values()) if (sub.cycle === s.cycle) {
+          sub.terminal = { event: "snapshot", ...this.snapshotFor(s) };
+          this.enqueueToSubscriber(sub);
+        }
+      }
+    }).catch(() => {
+      if (this.cycles.get(s.cycle) !== s) return;
+      s.needsSnapshot = !s.closed && !this.isTerminal(s.state);
+      if (s.needsSnapshot) this.opts.emit?.({ kind: "protocol", streamId: s.cycle, op: "cycle.start", message: "Cycle status recovery unavailable; retry connection." });
+    }).finally(() => { s.recovering = undefined; });
+    return s.recovering;
+  }
+
+  async recoverStatus(args: { folderId?: string; params: Record<string, unknown> }): Promise<void> {
+    const target = args.params["cycle"];
+    const rows = [...this.cycles.values()].filter(s => (!args.folderId || s.folderId === args.folderId) &&
+      (typeof target !== "string" || s.cycle === target) && s.needsSnapshot);
+    await Promise.all(rows.map(s => this.refreshSnapshot(s)));
+    if (rows.some(s => s.needsSnapshot)) throw bridgeError("unavailable", "sidecar_unavailable", "Cycle status recovery unavailable");
   }
 
   grantCycle(args: {
@@ -390,11 +466,14 @@ export class CycleSupervisor {
     };
 
     const sidecar = this.sidecarFactory(this.opts.cli, built.argv, args.folderPath, {
-      onEvent: (env) => this.handleCycleEvent(cycleId, env),
+      onEvent: (env) => {
+        if (this.cycles.get(cycleId) === session) this.handleCycleEvent(cycleId, env);
+      },
       onExit: (code) => {
         const cur = this.cycles.get(cycleId);
         if (cur !== session) return;
         cur.closed = true;
+        cur.needsSnapshot = false;
         if (!this.isTerminal(cur.state)) {
           this.handleCycleEvent(cycleId, {
             v: 1,
@@ -414,7 +493,9 @@ export class CycleSupervisor {
         }
       },
       onProtocolError: (message) => {
+        if (this.cycles.get(cycleId) !== session) return;
         this.opts.emit?.({ kind: "protocol", streamId: cycleId, op: "cycle.start", message: redactText(message) });
+        if (/unexpected seq|pending event buffer/.test(message)) this.refreshSnapshot(session);
       },
     });
     session.sidecar = sidecar;
@@ -640,6 +721,11 @@ export class CycleSupervisor {
     this.subscribers.set(args.streamId, sub);
 
     const afterSeq = args.afterSeq ?? 0;
+    const firstSeq = s.events[0]?.["seq"];
+    if ((typeof firstSeq === "number" && afterSeq < firstSeq - 1) ||
+        (s.snapshotSeq !== undefined && afterSeq < s.snapshotSeq)) {
+      this.opts.emit?.({ kind: "cycleSnapshot", cycle: s.cycle, folderId: s.folderId, snapshot: this.snapshotFor(s) });
+    }
     for (const ev of s.events) {
       const seq = typeof ev["seq"] === "number" ? ev["seq"] : 0;
       if (seq > afterSeq) {

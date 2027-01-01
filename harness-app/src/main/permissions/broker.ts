@@ -111,6 +111,15 @@ export class PermissionBroker {
     }
   }
 
+  retainPending(cycle: string, permissionId: string | null): void {
+    for (const [id, item] of this.pending) {
+      if (item.cycle !== cycle || id === permissionId) continue;
+      clearTimeout(item.timer);
+      this.pending.delete(id);
+      item.resolve({ decision: "deny", by: "disconnect" });
+    }
+  }
+
   awaitDecision(args: {
     permissionId: string;
     cycle: string;
@@ -121,16 +130,19 @@ export class PermissionBroker {
     risk: PermissionRisk;
     files: string[];
     ttlMs?: number;
+    expiresAt?: number;
+    requireFreshAnswer?: boolean;
   }): Promise<{ decision: PermissionDecision; by: "owner" | "timeout" | "disconnect"; note?: string }> {
     const existing = this.pending.get(args.permissionId);
     if (existing) {
       throw bridgeError("conflict", "permission_already_resolved", "duplicate permission_id");
     }
-    if (this.isPreApproved(args.cycle, args.folderToken, args.action, args.risk)) {
+    if (!args.requireFreshAnswer && this.isPreApproved(args.cycle, args.folderToken, args.action, args.risk)) {
       return Promise.resolve({ decision: "allow_once", by: "owner" });
     }
     return new Promise((resolve) => {
-      const ttl = args.ttlMs ?? DEFAULT_PERMISSION_TTL_MS;
+      const expiresAt = args.expiresAt ?? this.now() + (args.ttlMs ?? DEFAULT_PERMISSION_TTL_MS);
+      const ttl = Math.max(0, expiresAt - this.now());
       const timer = setTimeout(() => {
         const entry = this.pending.get(args.permissionId);
         if (!entry) return;
@@ -146,7 +158,7 @@ export class PermissionBroker {
         reason: args.reason,
         risk: args.risk,
         files: args.files,
-        expiresAt: this.now() + ttl,
+        expiresAt,
         timer,
         resolve,
       });

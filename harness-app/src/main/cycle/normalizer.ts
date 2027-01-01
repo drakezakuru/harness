@@ -430,43 +430,88 @@ export function normalizeAndValidateEvent(raw: unknown): Record<string, unknown>
 
 export class SequenceTracker {
   private lastSeq = 0;
-  private readonly seenIds = new Set<string>();
+  private snapshotSeq = 0;
+  private readonly seenIds = new Map<string, number>();
   private readonly payloadBySeq = new Map<number, string>();
+  private readonly pending = new Map<number, Record<string, unknown>>();
 
-  /** Tracks `seq` monotonicity & `event_id` dedup. Returns `"duplicate"` if already processed, `"ok"` if new. */
+  private identity(ev: Record<string, unknown>): { seq: number; eventId: string; serialized: string } {
+    const eventId = ev["event_id"], seq = ev["seq"];
+    if (typeof eventId !== "string" || !eventId || typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 1) {
+      throw new ProtocolValidationError("sidecar_protocol", "missing or invalid event_id or seq");
+    }
+    const previousSeq = this.seenIds.get(eventId);
+    if (previousSeq !== undefined && previousSeq !== seq) {
+      throw new ProtocolValidationError("sidecar_protocol", "event_id reused at another position");
+    }
+    return { seq, eventId, serialized: JSON.stringify(ev) };
+  }
+
+  /** Strict contiguous acceptance; callers that recover gaps use push instead. */
   accept(ev: Record<string, unknown>, options?: { resume?: boolean }): "ok" | "duplicate" {
     if (ev["event"] === "ready") return "ok";
-    const eventId = ev["event_id"];
-    const seq = ev["seq"];
-    if (typeof eventId !== "string" || typeof seq !== "number") {
-      throw new ProtocolValidationError("sidecar_protocol", "missing event_id or seq");
-    }
-    const serialized = JSON.stringify(ev);
-    const prevPayload = this.payloadBySeq.get(seq);
-    if (this.seenIds.has(eventId)) {
-      if (prevPayload !== undefined && prevPayload !== serialized) {
-        throw new ProtocolValidationError("sidecar_protocol", `seq ${seq} payload mismatch`);
-      }
+    const { eventId, seq, serialized } = this.identity(ev);
+    const previous = this.payloadBySeq.get(seq);
+    if (previous !== undefined) {
+      if (previous !== serialized) throw new ProtocolValidationError("sidecar_protocol", `conflicting payload for seq ${seq}`);
       return "duplicate";
     }
-    if (prevPayload !== undefined) {
-      if (prevPayload === serialized) {
-        this.seenIds.add(eventId);
-        return "duplicate";
-      }
-      throw new ProtocolValidationError("sidecar_protocol", `conflicting payload for seq ${seq}`);
-    }
+    if (seq <= this.snapshotSeq) return "duplicate";
     const resumeAnchor = this.lastSeq === 0 && options?.resume === true && ev["event"] === "cycle.resumed";
     if (seq !== this.lastSeq + 1 && !resumeAnchor) {
       throw new ProtocolValidationError("sidecar_protocol", `unexpected seq ${seq} after ${this.lastSeq}`);
     }
     this.lastSeq = seq;
-    this.seenIds.add(eventId);
+    this.seenIds.set(eventId, seq);
     this.payloadBySeq.set(seq, serialized);
     return "ok";
   }
 
-  get currentSeq(): number {
-    return this.lastSeq;
+  /** Keep only a bounded missing tail; never expose a later event before its predecessor. */
+  push(ev: Record<string, unknown>, options?: { resume?: boolean }): Array<Record<string, unknown>> {
+    if (ev["event"] === "ready") return [ev];
+    const { seq, eventId, serialized } = this.identity(ev);
+    for (const [pendingSeq, pending] of this.pending) {
+      if (pending["event_id"] === eventId && pendingSeq !== seq) {
+        throw new ProtocolValidationError("sidecar_protocol", "event_id reused in pending tail");
+      }
+    }
+    const queued = this.pending.get(seq);
+    if (queued && JSON.stringify(queued) !== serialized) {
+      throw new ProtocolValidationError("sidecar_protocol", `conflicting pending payload for seq ${seq}`);
+    }
+    const resumeAnchor = this.lastSeq === 0 && options?.resume && ev["event"] === "cycle.resumed";
+    if (seq > this.lastSeq + 1 && !resumeAnchor) {
+      if (!queued && this.pending.size >= 64) throw new ProtocolValidationError("sidecar_protocol", "pending event buffer exceeded");
+      this.pending.set(seq, ev);
+      return [];
+    }
+    if (this.accept(ev, options) === "duplicate") return [];
+    this.pending.delete(seq);
+    return [ev, ...this.drain()];
   }
+
+  private drain(): Array<Record<string, unknown>> {
+    const events: Array<Record<string, unknown>> = [];
+    let next = this.pending.get(this.lastSeq + 1);
+    while (next) {
+      this.pending.delete(this.lastSeq + 1);
+      if (this.accept(next) === "ok") events.push(next);
+      next = this.pending.get(this.lastSeq + 1);
+    }
+    return events;
+  }
+
+  /** Only a validated snapshot from this sidecar may acknowledge missing positions. */
+  recover(seq: number): Array<Record<string, unknown>> {
+    if (!Number.isSafeInteger(seq) || seq < this.lastSeq) {
+      throw new ProtocolValidationError("sidecar_protocol", "invalid snapshot sequence");
+    }
+    this.lastSeq = this.snapshotSeq = seq;
+    for (const pendingSeq of this.pending.keys()) if (pendingSeq <= seq) this.pending.delete(pendingSeq);
+    return this.drain();
+  }
+
+  get hasGap(): boolean { return this.pending.size > 0; }
+  get currentSeq(): number { return this.lastSeq; }
 }

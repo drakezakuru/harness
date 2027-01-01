@@ -127,8 +127,8 @@ function childState(value: unknown): CycleSubagent["state"] {
 }
 
 export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRunSnapshot {
-  const seq = num(w.seq);
-  if (seq <= previous.lastSeq) return previous;
+  const seq = w.seq === undefined ? previous.lastSeq : num(w.seq, -1);
+  if (w.seq !== undefined && (!Number.isSafeInteger(seq) || seq <= previous.lastSeq)) return previous;
   // A late lifecycle update cannot reopen a terminal cycle; explicit resume resets the projection.
   if (isTerminalCycle(previous.state) && w.event !== "checkpoint") return previous;
   const r = { ...previous, lastSeq: seq, step: num(w.step, previous.step) };
@@ -361,6 +361,21 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
   return r;
 }
 
+export function cycleStatusRow(value: unknown): Wire & { cycle: string; folderId: string; state: CycleState } | null {
+  const w = obj(value);
+  return w && typeof w.cycle === "string" && w.cycle.length > 0 && typeof w.folderId === "string" && w.folderId.length > 0 && isState(w.state)
+    ? w as Wire & { cycle: string; folderId: string; state: CycleState } : null;
+}
+
+/** Shared by the reducer and cursor owner: a rejected row must never advance either projection. */
+export function canApplyCycleStatus(previous: CycleRunSnapshot | undefined, w: NonNullable<ReturnType<typeof cycleStatusRow>>): boolean {
+  const seq = w.last_seq ?? w.lastSeq;
+  if (seq !== undefined && (typeof seq !== "number" || !Number.isSafeInteger(seq) || seq < 0)) return false;
+  if (!previous) return true;
+  if (previous.folderId !== w.folderId || isTerminalCycle(previous.state)) return false;
+  return num(seq) > previous.lastSeq;
+}
+
 type Action = { type: "launch"; run: CycleRunSnapshot }
   | { type: "launchFailed"; cycle: string; previous?: CycleRunSnapshot }
   | { type: "cycleDiff"; cycle: string; entries: NonNullable<CycleRunSnapshot["cycleDiff"]> }
@@ -370,11 +385,11 @@ type Action = { type: "launch"; run: CycleRunSnapshot }
 export function realCycleReducer(runs: CycleRunSnapshot[], action: Action): CycleRunSnapshot[] {
   if (action.type === "statuses") {
     return action.rows.reduce<CycleRunSnapshot[]>((list, item) => {
-      const w = obj(item);
-      if (!w || typeof w.cycle !== "string" || typeof w.folderId !== "string" || !isState(w.state)) return list;
+      const w = cycleStatusRow(item);
+      if (!w) return list;
       const p = list.find(r => r.cycle === w.cycle);
       const seq = num(w.last_seq ?? w.lastSeq);
-      if (p && (p.folderId !== w.folderId || p.lastSeq >= seq)) return list;
+      if (!canApplyCycleStatus(p, w)) return list;
       const r = p ?? newRealRun(w.cycle, w.folderId);
       const pending = obj(w.pending_permission), pendingPlan = obj(w.pending_plan);
       // The host snapshot wraps findings in the same envelope used for live events.
@@ -386,8 +401,8 @@ export function realCycleReducer(runs: CycleRunSnapshot[], action: Action): Cycl
         permission: isPermissionMode(w.permission) ? w.permission : r.permission, network: w.network === "gate" || w.network === "denied" ? w.network : r.network,
         role: str(w.role) || r.role, planBeforeEdit: typeof w.plan_before_edit === "boolean" ? w.plan_before_edit : r.planBeforeEdit,
         approval: isApprovalMode(w.approval) ? w.approval : r.approval, phase: isCyclePhase(w.phase) ? w.phase : r.phase,
-        model: str(w.model) || r.model, pendingQuestions: objects(w.pending_questions).map(question).filter(q => q.question_id),
-        pendingPermission: pending ? permission(pending) : null, pendingPlan: pendingPlan ? plan(pendingPlan) : null,
+        model: str(w.model) || r.model, pendingQuestions: isTerminalCycle(w.state) ? [] : objects(w.pending_questions).map(question).filter(q => q.question_id),
+        pendingPermission: !isTerminalCycle(w.state) && pending ? permission(pending) : null, pendingPlan: !isTerminalCycle(w.state) && pendingPlan ? plan(pendingPlan) : null,
         plan: pendingPlan ? plan(pendingPlan) : r.plan,
         summary: str(w.summary) || r.summary,
         limitations: Array.isArray(w.limitations) ? strings(w.limitations) : r.limitations,

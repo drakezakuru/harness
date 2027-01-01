@@ -630,6 +630,7 @@ export class LocalFolderBridge {
         const folders = !folderId ? this.opts.store.folders().flatMap(({ id, path }) => {
           try { return [{ id, path: assertBoundFolder(path) }]; } catch { return []; }
         }) : undefined;
+        await this.supervisor.recoverStatus({ folderId, params });
         return this.supervisor.status({ folderId, folderPath, params, folders });
       }
       case "cycle.stopAll":

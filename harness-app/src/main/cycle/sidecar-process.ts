@@ -35,6 +35,9 @@ export interface SidecarLike {
   stop(mode: "graceful" | "interrupt", reason?: string): Promise<void>;
   forceKill(graceMs?: number): Promise<void>;
   waitForClose?(): Promise<void>;
+  /** Advance the contiguous cursor only after the supervisor validated an authoritative status. */
+  recoverSequence?(seq: number): boolean;
+  hasSequenceGap?(): boolean;
   /** Main-only input to the private diagnostics artifact; not an IPC payload. */
   getStderrForDiagnostics?(): string[];
 }
@@ -59,6 +62,7 @@ export class SidecarProcess implements SidecarLike {
   >();
   private readonly seqTracker = new SequenceTracker();
   private resumeCycle?: string;
+  private activeCycle?: string;
   private buf = "";
   private closed = false;
   private deferredKillTimer: ReturnType<typeof setTimeout> | null = null;
@@ -209,20 +213,31 @@ export class SidecarProcess implements SidecarLike {
 
       try {
         const normalized = normalizeAndValidateEvent(obj);
-        const status = this.seqTracker.accept(normalized, { resume: this.resumeCycle === normalized["cycle"] });
-        if (status === "duplicate") continue;
-        if (normalized["event"] === "stop.deferred" && this.activeStopMode === "interrupt" && this.deferredKillTimer) {
-          // Sidecar reported tool is non-interruptible; cancel short interrupt kill timer & use graceful budget.
-          clearTimeout(this.deferredKillTimer);
-          this.deferredKillTimer = setTimeout(() => {
-            void this.forceKill(500);
-          }, GRACEFUL_STOP_MS);
+        if (normalized["event"] !== "ready" && this.activeCycle !== undefined && normalized["cycle"] !== this.activeCycle) {
+          throw new Error("sidecar event belongs to another cycle");
         }
-        this.callbacks.onEvent(normalized);
+        const ordered = this.seqTracker.push(normalized, { resume: this.resumeCycle === normalized["cycle"] });
+        for (const event of ordered) this.deliverEvent(event);
+        if (this.seqTracker.hasGap) this.callbacks.onProtocolError(`unexpected seq gap after ${this.seqTracker.currentSeq}`);
       } catch (err) {
         this.callbacks.onProtocolError(this.redact(err instanceof Error ? err.message : String(err)));
       }
     }
+  }
+
+  private deliverEvent(event: Record<string, unknown>): void {
+    if (event["event"] === "stop.deferred" && this.activeStopMode === "interrupt" && this.deferredKillTimer) {
+      clearTimeout(this.deferredKillTimer);
+      this.deferredKillTimer = setTimeout(() => { void this.forceKill(500); }, GRACEFUL_STOP_MS);
+    }
+    this.callbacks.onEvent(event);
+  }
+
+  hasSequenceGap(): boolean { return this.seqTracker.hasGap; }
+
+  recoverSequence(seq: number): boolean {
+    for (const event of this.seqTracker.recover(seq)) this.deliverEvent(event);
+    return this.seqTracker.hasGap;
   }
 
   async sendCommand(
@@ -238,6 +253,7 @@ export class SidecarProcess implements SidecarLike {
     const cmdName = String(validated["cmd"]);
     if (cmdName === "start") {
       const cycle = validated["cycle"];
+      this.activeCycle = typeof cycle === "string" ? cycle : undefined;
       this.resumeCycle = validated["resume"] === true && typeof cycle === "string" ? cycle : undefined;
     }
     const line = encodeProtocolFrame(validated) + "\n";

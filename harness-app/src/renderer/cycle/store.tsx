@@ -14,7 +14,7 @@ import { launchParams } from "../api/cycle";
 import type { BridgeEvent } from "../../shared/ipc";
 import { UUID_RE, type OperationName } from "../../shared/contract";
 import { MAX_LAUNCH_TEXT_BYTES } from "../../shared/cycle-launch";
-import { isTerminalCycle, newRealRun, realCycleReducer } from "./reducer";
+import { canApplyCycleStatus, cycleStatusRow, isTerminalCycle, newRealRun, realCycleReducer } from "./reducer";
 import { CycleSeqDeduper, reconnectBackoffMs } from "./connection";
 import type { FakeCycleTransport, FakeScenarioHooks } from "./fake-core";
 import type {
@@ -296,14 +296,20 @@ export function CycleProvider({
 
   const [fakeRuns, setFakeRuns] = useState<CycleRunSnapshot[]>(() => fakeTransport?.listAll() ?? []);
   const [realRuns, dispatch] = useReducer(realCycleReducer, []);
+  const realRunsRef = useRef(realRuns);
+  realRunsRef.current = realRuns;
+  const dispatchReal = useCallback((action: Parameters<typeof realCycleReducer>[1]) => {
+    // IPC can deliver a whole burst before React renders; identity/terminal guards need its latest projection.
+    realRunsRef.current = realCycleReducer(realRunsRef.current, action);
+    dispatch(action);
+  }, []);
   const [statusLoading, setStatusLoading] = useState(engineMode === "real");
   const [statusUnavailable, setStatusUnavailable] = useState(false);
-  const [statusAttempt, setStatusAttempt] = useState(0);
+  const requestStatusRef = useRef<() => void>(() => {});
   const [error, setError] = useState<string | null>(null);
   const retryStatus = useCallback(() => {
     setError(null);
-    setStatusLoading(true);
-    setStatusAttempt(n => n + 1);
+    requestStatusRef.current();
   }, []);
   const runs = engineMode === "real" ? realRuns : fakeRuns;
   const [busy, setBusy] = useState(false);
@@ -311,6 +317,8 @@ export function CycleProvider({
   const launchStreams = useRef(new Map<string, { cycle: string; previous?: CycleRunSnapshot }>());
   const earlyStreamEnd = useRef(new Map<string, Extract<BridgeEvent, { kind: "state" }>>());
   const seqDeduper = useRef(new CycleSeqDeduper());
+  const gapByCycle = useRef(new Map<string, { folderId: string; through: number; verified: boolean }>());
+  const resumeFirstEvent = useRef(new Set<string>());
   const reconnectAttempt = useRef(0);
   const reconnectTimer = useRef<number | null>(null);
   const clearReconnectTimer = useCallback(() => {
@@ -328,12 +336,10 @@ export function CycleProvider({
     }
     launchStreams.current.delete(event.streamId);
     if (event.state !== "ended") {
-      dispatch({ type: "launchFailed", ...launch });
+      dispatchReal({ type: "launchFailed", ...launch });
       setError(event.error ? cycleError(new RpcError(event.error)) : "The cycle stream closed before the sidecar confirmed the run.");
     }
-  }, []);
-  const realRunsRef = useRef(realRuns);
-  realRunsRef.current = realRuns;
+  }, [dispatchReal]);
   const [queues, setQueues] = useState<StoredQueueState>(loadQueues);
   const [followupHandoff, setFollowupHandoff] = useState<FollowupHandoffClaim | null>(null);
   const queuesRef = useRef(queues);
@@ -372,49 +378,156 @@ export function CycleProvider({
       clearReconnectTimer();
       reconnectAttempt.current = 0;
       seqDeduper.current.reset();
+      gapByCycle.current.clear();
+      resumeFirstEvent.current.clear();
       return;
     }
     let live = true;
-    clearReconnectTimer();
-    setStatusLoading(true);
-    // A retry must not pretend the engine is back before the status call succeeds.
-    const unsubscribe = client.onEvent(event => {
-      if (event.kind === "cycle") {
-        const seq = (event.envelope as { seq?: unknown } | undefined)?.seq;
-        if (!seqDeduper.current.accept(event.cycle, seq)) return;
-        dispatch({ type: "event", cycle: event.cycle, folderId: event.folderId, envelope: event.envelope });
+    let statusInFlight = false;
+    const tails = new Map<string, { streamId?: string; closed: boolean }>();
+    const stopTail = (cycle: string) => {
+      const tail = tails.get(cycle);
+      if (!tail) return;
+      tail.closed = true;
+      tails.delete(cycle);
+      if (tail.streamId) void client.stopStream(tail.streamId).catch(() => {});
+    };
+    const statusFailed = (e: unknown) => {
+      if (!live) return;
+      setStatusUnavailable(true);
+      setError(cycleError(e));
+      if (autoReconnect && reconnectTimer.current === null) {
+        const delay = reconnectBackoffMs(reconnectAttempt.current++);
+        reconnectTimer.current = window.setTimeout(() => {
+          reconnectTimer.current = null;
+          if (live) requestStatus();
+        }, delay);
       }
-      if (event.kind === "state" && event.op === "cycle.start") settleLaunch(event);
-    });
-    void client.invokeFrame("cycle.status").then(frame => {
-      if (!Array.isArray(frame.cycles)) throw new Error("Invalid cycle status response.");
-      if (live) {
+    };
+    const startTail = (cycle: string, folder: string, afterSeq: number) => {
+      if (tails.has(cycle)) return;
+      const tail: { streamId?: string; closed: boolean } = { closed: false };
+      tails.set(cycle, tail);
+      void client.startStream("cycle.follow", { cycle, afterSeq }, folder).then(({ streamId }) => {
+        tail.streamId = streamId;
+        if (!live || tail.closed) void client.stopStream(streamId).catch(() => {});
+      }).catch(e => {
+        if (tails.get(cycle) === tail) tails.delete(cycle);
+        if (!tail.closed) statusFailed(e);
+      });
+    };
+    const applySnapshot = (item: unknown, authoritative = false): boolean => {
+      const row = cycleStatusRow(item);
+      if (!row) return false;
+      const previous = realRunsRef.current.find(r => r.cycle === row.cycle);
+      const gap = gapByCycle.current.get(row.cycle);
+      // A recovery response cannot inject an unrelated active cycle in place of the missing row.
+      if (!authoritative && gapByCycle.current.size > 0 && !previous && !gap) return false;
+      if (previous && (previous.folderId !== row.folderId || (!authoritative && previous.session && row.session !== previous.session))) return false;
+      if (gap && gap.folderId !== row.folderId) return false;
+      const seq = row.last_seq ?? row.lastSeq;
+      const verified = typeof seq === "number" && Number.isSafeInteger(seq) && seq >= 0 && typeof row.session === "string" && row.session.length > 0;
+      if ((gap || authoritative) && !verified) return false;
+      if (previous && (previous.lastSeq > (typeof seq === "number" ? seq : 0)
+        || (isTerminalCycle(previous.state) && previous.state !== row.state))) return false;
+      if (canApplyCycleStatus(previous, row)) dispatchReal({ type: "statuses", rows: [row] });
+      else if (!previous || previous.lastSeq !== seq) return false;
+      if (verified) {
+        seqDeduper.current.anchor(row.cycle, seq as number);
+        if (gap) {
+          gap.verified = true;
+          if ((seq as number) >= gap.through || isTerminalCycle(row.state)) gapByCycle.current.delete(row.cycle);
+          else if (!authoritative) startTail(row.cycle, row.folderId, seq as number);
+        }
+      }
+      if (isTerminalCycle(row.state)) stopTail(row.cycle);
+      return verified;
+    };
+    const requestStatus = () => {
+      if (!live || statusInFlight) return;
+      statusInFlight = true;
+      clearReconnectTimer();
+      setStatusLoading(true);
+      void client.invokeFrame("cycle.status").then(frame => {
+        if (!live) return;
+        if (!Array.isArray(frame.cycles)) throw new Error("Invalid cycle status response.");
+        const checked = new Set<string>();
+        for (const row of frame.cycles) {
+          if (applySnapshot(row)) checked.add((row as { cycle: string }).cycle);
+        }
+        if ([...gapByCycle.current.keys()].some(cycle => !checked.has(cycle))) {
+          throw new Error("Cycle status recovery unavailable; retry connection.");
+        }
         reconnectAttempt.current = 0;
         clearReconnectTimer();
         setStatusUnavailable(false);
-        dispatch({ type: "statuses", rows: frame.cycles });
+        setError(null);
+      }).catch(statusFailed).finally(() => {
+        statusInFlight = false;
+        if (live) setStatusLoading(false);
+      });
+    };
+    requestStatusRef.current = requestStatus;
+    clearReconnectTimer();
+    // One subscription for live traffic and any read-only follow tail; no per-recovery listener.
+    const unsubscribe = client.onEvent(event => {
+      if (event.kind === "cycle") {
+        const previous = realRunsRef.current.find(r => r.cycle === event.cycle);
+        if (previous && event.folderId && previous.folderId !== event.folderId) return;
+        if (event.envelope.cycle !== undefined && event.envelope.cycle !== event.cycle) return;
+        if (previous && isTerminalCycle(previous.state) && event.envelope.event !== "checkpoint") return;
+        const folder = previous?.folderId ?? event.folderId;
+        if (!folder) return;
+        const seq = event.envelope.seq;
+        // Explicit resume may restart numbering or continue a legacy sidecar's sequence.
+        if (resumeFirstEvent.current.has(event.cycle) && ["cycle.started", "cycle.resumed", "cycle.recovered"].includes(String(event.envelope.event))) {
+          resumeFirstEvent.current.delete(event.cycle);
+          if (typeof seq === "number" && Number.isSafeInteger(seq) && seq > 0) seqDeduper.current.anchor(event.cycle, seq - 1);
+        }
+        const gap = gapByCycle.current.get(event.cycle);
+        if (gap && !gap.verified) {
+          if (typeof seq === "number" && Number.isSafeInteger(seq)) gap.through = Math.max(gap.through, seq);
+          return;
+        }
+        if (seqDeduper.current.hasGap(event.cycle, seq)) {
+          gapByCycle.current.set(event.cycle, { folderId: folder, through: Math.max(gap?.through ?? 0, seq as number), verified: false });
+          requestStatus();
+          return;
+        }
+        if (!seqDeduper.current.accept(event.cycle, seq)) return;
+        dispatchReal({ type: "event", cycle: event.cycle, folderId: event.folderId, envelope: event.envelope });
+        if (gap && (seqDeduper.current.lastSeq(event.cycle) ?? 0) >= gap.through) gapByCycle.current.delete(event.cycle);
+        if (isTerminalCycle(realRunsRef.current.find(r => r.cycle === event.cycle)!.state)) stopTail(event.cycle);
       }
-    }).catch(e => {
-      if (live) {
-        setStatusUnavailable(true);
-        setError(cycleError(e));
-        if (autoReconnect) {
-          const delay = reconnectBackoffMs(reconnectAttempt.current);
-          reconnectAttempt.current += 1;
-          clearReconnectTimer();
-          reconnectTimer.current = window.setTimeout(() => {
-            reconnectTimer.current = null;
-            if (live) setStatusAttempt(n => n + 1);
-          }, delay);
+      if (event.kind === "cycleSnapshot") {
+        if (event.snapshot.cycle !== event.cycle || event.snapshot.folderId !== event.folderId) return;
+        if (applySnapshot(event.snapshot, true)) {
+          if (![...gapByCycle.current.values()].some(gap => !gap.verified)) {
+            clearReconnectTimer();
+            reconnectAttempt.current = 0;
+            setStatusUnavailable(false);
+            setError(null);
+          }
         }
       }
-    }).finally(() => { if (live) setStatusLoading(false); });
+      if (event.kind === "protocol" && event.message.startsWith("Cycle status recovery unavailable")) statusFailed(new Error(event.message));
+      if (event.kind === "state" && event.op === "cycle.start") settleLaunch(event);
+      if (event.kind === "state" && event.op === "cycle.follow" && ["ended", "failed", "cancelled_local"].includes(event.state)) {
+        for (const [cycle, tail] of tails) if (tail.streamId === event.streamId) {
+          tails.delete(cycle);
+          if (gapByCycle.current.has(cycle)) statusFailed(new Error("Cycle status recovery unavailable; retry connection."));
+        }
+      }
+    });
+    requestStatus();
     return () => {
       live = false;
+      requestStatusRef.current = () => {};
       clearReconnectTimer();
       unsubscribe();
+      for (const cycle of tails.keys()) stopTail(cycle);
     };
-  }, [client, engineMode, settleLaunch, statusAttempt, clearReconnectTimer, autoReconnect]);
+  }, [client, engineMode, settleLaunch, clearReconnectTimer, autoReconnect, dispatchReal]);
 
   // Ensure busy flags and timers are cleared cleanly if the provider unmounts mid-session (W049-05).
   useEffect(() => () => {
@@ -512,7 +625,11 @@ export function CycleProvider({
         const grant = await client.invokeFrame("cycle.grant", params, targetFolder);
         const run = { ...newRealRun(cycleId, targetFolder, args.folderName, launch),
           folderToken: typeof grant.folderToken === "string" ? grant.folderToken : targetFolder };
-        dispatch({ type: "launch", run: resume ? { ...run, state: "recovering", folderToken: resume.folderToken } : run });
+        // Only this owner action starts a new projection epoch; recovery never launches a cycle.
+        seqDeduper.current.reset(cycleId);
+        gapByCycle.current.delete(cycleId);
+        if (resume) resumeFirstEvent.current.add(cycleId);
+        dispatchReal({ type: "launch", run: resume ? { ...run, state: "recovering", folderToken: resume.folderToken } : run });
         try {
           const { streamId } = await client.startStream("cycle.start", {
             ...params, cycle: cycleId, ...(resume ? { resume: true } : {}),
@@ -524,7 +641,7 @@ export function CycleProvider({
             if (early.state !== "ended") return false;
           }
         } catch (e) {
-          dispatch({ type: "launchFailed", cycle: cycleId, previous: resume ?? undefined });
+          dispatchReal({ type: "launchFailed", cycle: cycleId, previous: resume ?? undefined });
           throw e;
         }
       } else if (engineMode === "fake" && fakeTransport) {
@@ -548,7 +665,7 @@ export function CycleProvider({
       earlyStreamEnd.current.clear();
       setBusy(false);
     }
-  }, [client, engineMode, fakeTransport, runs, settleLaunch, statusLoading, statusUnavailable]);
+  }, [client, engineMode, fakeTransport, runs, settleLaunch, statusLoading, statusUnavailable, dispatchReal]);
 
   const startCycle = useCallback((args: { launch: CycleLaunch; folderName: string; folderToken?: string; scenario?: FakeScenarioHooks }) =>
     launchCycle(args), [launchCycle]);
@@ -620,12 +737,12 @@ export function CycleProvider({
 
   const updateCycleDiff = useCallback((cycleId: string, entries: CycleRunSnapshot["cycleDiff"]) => {
     if (engineMode === "real") {
-      dispatch({ type: "cycleDiff", cycle: cycleId, entries: entries ?? [] });
+      dispatchReal({ type: "cycleDiff", cycle: cycleId, entries: entries ?? [] });
       return;
     }
     if (!fakeTransport) return;
     fakeTransport.updateCycleDiff(cycleId, entries ?? []);
-  }, [engineMode, fakeTransport]);
+  }, [engineMode, fakeTransport, dispatchReal]);
 
   const followupsFor = useCallback(
     (folderToken: string, threadId: string) => {
