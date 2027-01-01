@@ -710,9 +710,19 @@ export function CycleProvider({
       ? command("cycle.permission", id, { permissionId, decision, ...(note ? { note } : {}) })
       : fakeTransport?.resolvePermission(id, permissionId, decision, note));
   };
-  const steerCycle: CycleContextValue["steerCycle"] = (id, text) => runAction(() => engineMode === "real"
-    ? command("cycle.steer", id, { requestId: `r-${newId()}`, steerKind: "note", text })
-    : fakeTransport?.steer(id, text));
+  const steerCycle: CycleContextValue["steerCycle"] = async (id, text) => {
+    if (engineMode !== "real") return runAction(() => fakeTransport?.steer(id, text));
+    const requestId = `r-${newId()}`;
+    // Register before invoking: a host receipt can arrive before the RPC promise settles.
+    dispatchReal({ type: "steerSent", cycle: id, requestId });
+    return runAction(async () => {
+      try { await command("cycle.steer", id, { requestId, steerKind: "note", text }); }
+      catch (e) {
+        dispatchReal({ type: "steerFailed", cycle: id, requestId });
+        throw e;
+      }
+    });
+  };
   const triageFinding: CycleContextValue["triageFinding"] = async (id, findingId, action, note) => {
     const finding = targetFor(id)?.findings.find(f => f.finding_id === findingId);
     await runAction(() => engineMode === "real"

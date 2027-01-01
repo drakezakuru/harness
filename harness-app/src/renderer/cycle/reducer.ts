@@ -151,6 +151,14 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       if (Array.isArray(w.stages)) r.stages = objects(w.stages).map(stage).filter(s => s.id);
       if (w.event === "cycle.recovered") r.recoveredWarning = str(w.warning) || null;
       break;
+    case "steer.accepted": case "steer.applied": {
+      const requestId = str(w.request_id);
+      if (!requestId) break;
+      r.steerReceipts = r.steerReceipts?.map(receipt => receipt.requestId === requestId && receipt.status !== "applied"
+        ? { ...receipt, status: w.event === "steer.applied" ? "applied" : "accepted" }
+        : receipt);
+      break;
+    }
     case "plan.ready": r.plan = plan(w); r.pendingPlan = r.plan; r.state = "waiting_plan"; break;
     case "plan.approved": {
       const applies = !w.plan_id || r.pendingPlan?.plan_id === w.plan_id;
@@ -379,6 +387,8 @@ export function canApplyCycleStatus(previous: CycleRunSnapshot | undefined, w: N
 type Action = { type: "launch"; run: CycleRunSnapshot }
   | { type: "launchFailed"; cycle: string; previous?: CycleRunSnapshot }
   | { type: "cycleDiff"; cycle: string; entries: NonNullable<CycleRunSnapshot["cycleDiff"]> }
+  | { type: "steerSent"; cycle: string; requestId: string }
+  | { type: "steerFailed"; cycle: string; requestId: string }
   | { type: "statuses"; rows: unknown[] }
   | { type: "event"; cycle: string; folderId?: string; envelope: Wire };
 
@@ -413,6 +423,13 @@ export function realCycleReducer(runs: CycleRunSnapshot[], action: Action): Cycl
   }
   if (action.type === "launch") return [action.run, ...runs.filter(r => r.cycle !== action.run.cycle)];
   if (action.type === "cycleDiff") return runs.map(run => run.cycle === action.cycle ? { ...run, cycleDiff: action.entries } : run);
+  if (action.type === "steerSent" || action.type === "steerFailed") return runs.map(run => {
+    if (run.cycle !== action.cycle) return run;
+    const receipts = run.steerReceipts ?? [];
+    if (action.type === "steerFailed") return { ...run, steerReceipts: receipts.filter(receipt => receipt.requestId !== action.requestId) };
+    if (isTerminalCycle(run.state) || receipts.some(receipt => receipt.requestId === action.requestId)) return run;
+    return { ...run, steerReceipts: [...receipts, { requestId: action.requestId, status: "pending" }] };
+  });
   const p = runs.find(r => r.cycle === action.cycle);
   if (action.type === "launchFailed") {
     if (p && p.lastSeq > 0) return runs;

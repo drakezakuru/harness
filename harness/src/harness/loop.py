@@ -2217,6 +2217,8 @@ class AgentLoop:
             prev_applied = list(self._applied_steers)
             prev_unacked = list(self._unacked_steers)
             prev_goal = self.goal
+            prev_goal_spec, prev_goal_runtime = self._goal, self._goal_runtime
+            prev_goal_last, prev_checked_step = self._goal_last, self._goal_checked_step
             prev_len = len(self.messages)
             parts = [STEER_HEADER]
             for item in fresh:
@@ -2226,6 +2228,8 @@ class AgentLoop:
             for item in fresh:
                 if item.kind == "goal":
                     self.goal = item.text
+                    if self._goal is not None:
+                        self._goal = replace(self._goal, objective=item.text)
                 self._applied_steers.append(item.override_id)
             self._unacked_steers.extend(i.override_id for i in fresh)
             self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": "steer_in_context",
@@ -2235,12 +2239,18 @@ class AgentLoop:
             previous_acceptance = self._acceptance.to_dict() if self._acceptance is not None else None
             if self._acceptance is not None:
                 self._acceptance.apply_steer(reason="steer")
+            if self._goal is not None:
+                self._goal_runtime = GoalRuntime()
+                self._goal_last = None
+                self._goal_checked_step = self.step  # proof from before the owner's revision is stale
             try:
                 self._checkpoint()  # применение записано durable ДО ACK
             except Exception:
                 self._applied_steers = prev_applied
                 self._unacked_steers = prev_unacked
                 self.goal = prev_goal
+                self._goal, self._goal_runtime = prev_goal_spec, prev_goal_runtime
+                self._goal_last, self._goal_checked_step = prev_goal_last, prev_checked_step
                 del self.messages[prev_len:]
                 if previous_acceptance is not None:
                     self._install_acceptance(AcceptanceBoard.from_dict(previous_acceptance))
@@ -2910,6 +2920,12 @@ class AgentLoop:
         }:
             self._notify_action("start", action, label)
         if action.type == "finish":
+            if not final and self.is_root:
+                applied_before = len(self._applied_steers)
+                self._apply_steers()
+                if len(self._applied_steers) != applied_before:
+                    return self._done_step(action, label, "новое указание",
+                                           "Во время ответа пришло уточнение владельца. Учти его перед новым finish.")
             p = action.params
             if self._recovery_review:
                 p = {**p, "partial": True, "limitations": "Исход операции не подтверждён. Нужна ручная сверка. "

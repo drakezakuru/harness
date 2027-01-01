@@ -339,7 +339,9 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
     const raw = (textOverride ?? draft).trim();
     if (!raw || raw.length > 20_000 || steeringRef.current) return;
     const btwQuestion = parseBtwCommand(raw);
-    if (btwQuestion !== null && btw) {
+    if (btwQuestion !== null) {
+      // A side question must never fall through to a queue/launch when its ephemeral UI is absent.
+      if (!btw) return;
       setDraft("");
       setOpenPopover(null);
       input.current?.focus();
@@ -429,6 +431,10 @@ export default function Composer({ narrow = false }: { narrow?: boolean }) {
 
   function steerNow() {
     if (!realTarget || !cycle || !canSteer || !value || tooLong || steeringRef.current) return;
+    if (parseBtwCommand(value) !== null) {
+      launchFromComposer();
+      return;
+    }
     steeringRef.current = true;
     setSteering(true);
     const sentDraft = draft;

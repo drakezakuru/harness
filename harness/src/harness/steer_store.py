@@ -11,7 +11,7 @@ import datetime as _dt
 import json
 import os
 import threading
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -133,27 +133,34 @@ class SteerStore:
     def fetch(self) -> list[SteerItem]:
         return self.pending()
 
-    def applied(self, override_ids: Sequence[str]) -> None:
+    def applied(self, override_ids: Sequence[str]) -> tuple[str, ...]:
         ids = [str(i) for i in override_ids if str(i)]
         if not ids:
-            return
+            return ()
         with self._lock:
-            fresh = [i for i in ids if i not in self._applied]
+            fresh = list(dict.fromkeys(i for i in ids if i not in self._applied))
             if not fresh:
-                return
+                return ()
             ts = _dt.datetime.now(_dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.%f")[:-3] + "Z"
             self._append_record({"op": "ack", "override_ids": fresh, "ts": ts})
             self._applied.update(fresh)
+            return tuple(fresh)
 
 
 class LocalSteerTransport:
     """`SteerTransport` adapter backed by `SteerStore`."""
 
-    def __init__(self, store: SteerStore) -> None:
+    def __init__(self, store: SteerStore, *, on_applied: Callable[[Sequence[str]], None] | None = None) -> None:
         self.store = store
+        self._on_applied = on_applied
+        self._notified: set[str] = set()
 
     def fetch(self) -> Sequence[SteerItem]:
         return self.store.fetch()
 
     def applied(self, override_ids: Sequence[str]) -> None:
         self.store.applied(override_ids)
+        pending = list(dict.fromkeys(i for i in override_ids if i not in self._notified))
+        if pending and self._on_applied is not None:
+            self._on_applied(pending)
+            self._notified.update(pending)

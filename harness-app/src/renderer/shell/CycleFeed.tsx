@@ -142,9 +142,15 @@ export default function CycleFeed({ run, language, openSubagent, openPlan, openF
   const totalSteps = run.steps.length;
   const shouldCollapseSteps = !live && totalSteps > 1;
   const showStepDetails = !shouldCollapseSteps || stepsExpanded;
+  const steerReceipts = run.steerReceipts?.filter(receipt => receipt.status !== "pending") ?? [];
 
   return <div className="hc-feed" data-feed={run.cycle}>
     <div className="hc-user"><span className="hc-sr">{t("You: ", "Вы: ")}</span>{run.goal}</div>
+    {steerReceipts.length > 0 && <section aria-label={t("Guidance receipts", "Квитанции уточнений")}>
+      {steerReceipts.map(receipt => <div key={receipt.requestId} className="hc-line" role="status">
+        <span>{t("Guidance", "Уточнение")} · {receipt.status === "applied" ? t("Applied", "Применено") : t("Accepted", "Принято")} · <code>{receipt.requestId}</code></span>
+      </div>)}
+    </section>}
     {shouldCollapseSteps && (
       <button
         type="button"

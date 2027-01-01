@@ -187,6 +187,12 @@ export interface FollowupTask {
   createdAt: number;
 }
 
+export interface CycleSteerReceipt {
+  requestId: string;
+  /** Pending is local bookkeeping; only matching host events can set accepted/applied. */
+  status: "pending" | "accepted" | "applied";
+}
+
 export interface ModelWaitState {
   attempt: number;
   maxAttempts: number;
@@ -246,6 +252,8 @@ export interface CycleRunSnapshot {
   stages: CycleStage[];
   activeStageId: string | null;
   steps: CycleToolStep[];
+  /** In-memory receipts for this window's own steer requests; no instruction/tool text. */
+  steerReceipts?: CycleSteerReceipt[];
   subagents: CycleSubagent[];
   plan?: PlanReadyInfo | null;
   pendingPlan: PlanReadyInfo | null;

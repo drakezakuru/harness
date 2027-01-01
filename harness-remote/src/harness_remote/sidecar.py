@@ -671,14 +671,16 @@ class SidecarServer:
                             if self.cancel is not None:
                                 self._fatal_limit_reason = "verification_failed"
                                 self.cancel.request("graceful", reason="verification_failed")
-                if kind == "steer_applied":
-                    self._emit_event("steer.applied", {"request_id": f"st-{seq}", "step": self.step}, step=self.step)
-                elif kind == "checkpoint":
+                if kind == "checkpoint":
                     self._emit_event("checkpoint", {"step": self.step, "path": "checkpoint.json", "reason": "cadence", "durable": True}, step=self.step)
                 else:
                     self._emit_event("step", {"step": self.step, "action": kind[:80], "phase": "completed", "note": redact(summary)[:200]}, step=self.step)
                 if not advanced:
                     self._capture_simple_snapshot(self.step)
+
+            def _steer_applied(request_ids) -> None:
+                for request_id in request_ids:
+                    self._emit_event("steer.applied", {"request_id": request_id, "step": self.step}, step=self.step)
 
             wait_window_s = float(getattr(effective_cfg, "model_wait_window_s", 0.0) or 0.0)
 
@@ -794,7 +796,7 @@ class SidecarServer:
                     role_model_factory=role_model,
                     mini_model=role_model(effective_cfg.mini_model.model)[0] if effective_cfg.mini_model is not None else None,
                     out=self._log_err if base_deps.out is print else base_deps.out,
-                    steer=LocalSteerTransport(self.steer_store),
+                    steer=LocalSteerTransport(self.steer_store, on_applied=_steer_applied),
                     observer=_observer,
                     approval_mode="careful" if read_only_phase else self.engine_approval,
                     permission_mode="read_only" if read_only_phase else self.permission_mode,
