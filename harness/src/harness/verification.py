@@ -29,6 +29,7 @@ from .linux_sandbox import (
     is_systemd_user_available,
 )
 from .port import ToolError
+from .resource_passport import measure_resources, verification_resource_cost
 from .safety import redact
 from .stop import CancelToken
 from .tools import untrusted
@@ -45,6 +46,7 @@ class _Capture:
     def __init__(self) -> None:
         self.size = 0
         self.omitted_fields = False
+        self.resource_error: str | None = None
         self.head = bytearray()
         self.tail = bytearray()
 
@@ -248,10 +250,23 @@ class VerificationRunner:
     def _run_once(self, argv: tuple[str, ...]) -> tuple[str, int | None, _Capture]:
         """Drain stdout while the process runs; never wait on a full pipe."""
         output = _Capture()
+        resources = measure_resources(self.workspace)
+        blocker = resources.headroom_blocker(verification_resource_cost(argv), time.time())
+        if blocker is not None:
+            output.resource_error = blocker
+            output.feed(f"{blocker}: trusted check was not started; insufficient measured owner headroom.\n".encode())
+            return "infra", None, output
         launch = (self.exec_sandbox.launch_spec(argv) if self.exec_sandbox is not None
                   else nullcontext((self._prepare_launch_argv(argv), ())))
         try:
             with launch as (launch_argv, pass_fds):
+                # Sandbox/scope preparation may outlive the earlier observation.
+                resources = measure_resources(self.workspace)
+                blocker = resources.headroom_blocker(verification_resource_cost(argv), time.time())
+                if blocker is not None:
+                    output.resource_error = blocker
+                    output.feed(f"{blocker}: trusted check was not started; insufficient measured owner headroom.\n".encode())
+                    return "infra", None, output
                 proc = subprocess.Popen(
                     launch_argv,
                     cwd=str(self.workspace),
@@ -323,6 +338,12 @@ class VerificationRunner:
                 redacted_full += "\n--- rerun passed ---\n" + retry.render()
                 size += retry.size
                 truncated |= retry.truncated or retry.omitted_fields
+            elif retry.resource_error is not None:
+                status, rc = "infra", None
+                output.resource_error = retry.resource_error
+                redacted_full += "\n--- rerun not started ---\n" + retry.render()
+                size += retry.size
+                truncated |= retry.truncated or retry.omitted_fields
 
         art_name = f"verify-{uuid.uuid4().hex[:10]}.log"
         try:
@@ -338,6 +359,8 @@ class VerificationRunner:
             "infra": "infra",
             "real_fail": f"exit_{rc}" if rc is not None else "failed",
         }[status]
+        if output.resource_error is not None:
+            error_code = output.resource_error
         if not art_name:
             error_code = "artifact_unavailable"
         msg_hash = normalize_failure_signature(check_id, error_code, redacted_full)

@@ -25,6 +25,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from .atomic_write import atomic_write_bytes, atomic_write_text
+from .resource_passport import validate_resource_refusals
 from harness.zone_worktree import ZoneWorktreePlan, plan_zone_worktree
 from harness.limits import Budget, Limits, child_limits, finite_limit
 from harness.port import ToolError
@@ -119,7 +120,8 @@ RECIPE_SCHEMA = 2
 LEGACY_RECIPE_SCHEMA = 1
 SNAPSHOT_SCHEMA = 2
 LEGACY_SNAPSHOT_SCHEMA = 1
-STATE_SCHEMA = 1
+STATE_SCHEMA = 2
+LEGACY_STATE_SCHEMA = 1
 RECIPE_KIND = "subagent-recipe"
 STATE_KIND = "subagent-state"
 RECIPE_TERMINAL_STATUSES = frozenset({"completed", "partial", "failed", "stopped"})
@@ -903,8 +905,12 @@ class ChildManager:
         if not isinstance(data, dict):
             raise ToolError(f"состояние субагент-сессии {task_id} не соответствует формату")
         schema = data.get("schema")
-        if type(schema) is not int or schema != STATE_SCHEMA or data.get("kind") != STATE_KIND:
+        if type(schema) is not int or schema not in (LEGACY_STATE_SCHEMA, STATE_SCHEMA) or data.get("kind") != STATE_KIND:
             raise ToolError(f"состояние субагент-сессии {task_id} не соответствует формату")
+        try:
+            self._resume_resource_refusals(data)
+        except ValueError:
+            raise ToolError(f"состояние субагент-сессии {task_id}: некорректные resource_refusals") from None
         messages = data.get("messages")
         step = data.get("step")
         if not isinstance(messages, list) or type(step) is not int or step < 0:
@@ -1089,17 +1095,29 @@ class ChildManager:
         finally:
             os.close(dir_fd)
 
+    @staticmethod
+    def _resume_resource_refusals(data: dict[str, Any]) -> dict[str, str]:
+        if data.get("schema") == LEGACY_STATE_SCHEMA:
+            if "resource_refusals" in data:
+                raise ValueError("legacy child state cannot carry resource refusals")
+            return {}
+        if set(data) != _STATE_FIELDS | {"resource_refusals"}:
+            raise ValueError("invalid child resource state fields")
+        return validate_resource_refusals(data["resource_refusals"])
+
     def _save_resume_state(self, task_id: str, report: ChildReport) -> None:
         if self._recipe_dir is None or report.resume_state is None:
             return
         self._ensure_private_recipe_dir()
         state = report.resume_state
+        refusals = validate_resource_refusals(state.get("resource_refusals", {}))
         data = {
-            "schema": STATE_SCHEMA,
+            "schema": STATE_SCHEMA if refusals else LEGACY_STATE_SCHEMA,
             "kind": STATE_KIND,
             "messages": state.get("messages", []),
             "step": int(state.get("step") or 0),
             "protocol_errors": int(state.get("protocol_errors") or 0),
+            **({"resource_refusals": refusals} if refusals else {}),
         }
         atomic_write_text(self._state_path(task_id), json.dumps(data, ensure_ascii=False) + "\n",
                           mode=0o600, create_parents=True)
@@ -1860,11 +1878,17 @@ class ChildManager:
             data = _strict_json_bytes(raw, max_bytes=_MAX_STATE_BYTES)
         except (ValueError, UnicodeDecodeError, RecursionError):
             raise ChildStateError("child_snapshot_source_mismatch", "resume state JSON invalid") from None
-        if not isinstance(data, dict) or set(data) != _STATE_FIELDS:
+        if not isinstance(data, dict):
             raise ChildStateError("child_snapshot_source_mismatch", "resume state fields invalid")
         schema = data.get("schema")
-        if type(schema) is not int or schema != STATE_SCHEMA or data.get("kind") != STATE_KIND:
+        if type(schema) is not int or schema not in (LEGACY_STATE_SCHEMA, STATE_SCHEMA) or data.get("kind") != STATE_KIND:
             raise ChildStateError("child_snapshot_source_mismatch", "resume state schema unsupported")
+        if schema == LEGACY_STATE_SCHEMA and set(data) != _STATE_FIELDS:
+            raise ChildStateError("child_snapshot_source_mismatch", "resume state fields invalid")
+        try:
+            self._resume_resource_refusals(data)
+        except ValueError:
+            raise ChildStateError("child_snapshot_source_mismatch", "resume resource refusals invalid") from None
         messages = data.get("messages")
         if not isinstance(messages, list) or len(messages) > 10000:
             raise ChildStateError("child_snapshot_source_mismatch", "resume state messages invalid")

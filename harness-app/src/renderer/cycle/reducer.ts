@@ -75,7 +75,7 @@ const NON_ACTION_STEP_KINDS = new Set([
   // describe_step emits `step` for journal rows with neither kind nor action.
   "step",
   // Lifecycle, context, policy and progress metadata written through session.append_step().
-  "run_start", "run_resume", "agent_started", "agent_report", "zero_step_preflight", "resource_passport",
+  "run_start", "run_resume", "agent_started", "agent_report", "zero_step_preflight", "resource_passport", "resource_admission",
   "cancel", "preset_applied", "permissions_fixed", "summary_card", "summary_card_failed",
   "progress_heartbeat", "breakage_report",
   "permission_ask", "permission_allowed", "permission_denied", "permission_prompt_user",

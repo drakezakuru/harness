@@ -1232,6 +1232,53 @@ for (const kind of ["quota", "stale"] as const) test(`P021: ${kind} resource obs
   }
 });
 
+test("P022: pressure after the provider reply blocks a local child but leaves the real read responsive", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "headroom-"));
+  const workspace = join(root, "headroom-project");
+  const installedCli = process.env.SQWIDIX_CLI;
+  if (!installedCli) throw new Error("Set an absolute installed SQWIDIX_CLI for headroom fixtures");
+  const wrapper = join(root, "headroom-sqwidix");
+  const pressure = join(root, "pressure");
+  await writeFile(wrapper, `#!${join(dirname(installedCli), "python")} -I\nimport os, sys, time\nif sys.argv[1:2] == ["sidecar"]:\n    from dataclasses import replace\n    from pathlib import Path\n    from sqwidix import loop, verification\n    from sqwidix.resource_passport import measure_resources\n    def observe(workspace):\n        ram = 16 if Path(${JSON.stringify(pressure)}).exists() else 8192\n        return replace(measure_resources(workspace), observed_at=time.time(), cpu_count=8, load1=0.0, ram_total_bytes=16384*1024*1024, ram_available_bytes=ram*1024*1024)\n    loop.measure_resources = verification.measure_resources = observe\n    from sqwidix.cli import main\n    raise SystemExit(main(sys.argv[1:]))\nos.execv(${JSON.stringify(installedCli)}, [${JSON.stringify(installedCli)}, *sys.argv[1:]])\n`, { mode: 0o700 });
+  const mock = await localModel([
+    { action: "spawn", params: { role: "researcher", goal: "Inspect the fixture", target: "local" }, beforeSend: async () => { await writeFile(pressure, "synthetic low memory"); } },
+    { action: "read", params: { path: "message.txt" }, expects: "Действие не запущено" },
+    { ...finish("Only the light read was performed"), expects: initial.trim() },
+  ]);
+  let native: NativeSession | undefined;
+  try {
+    await mkdir(workspace);
+    await writeFile(join(workspace, "message.txt"), initial);
+    process.env.SQWIDIX_CLI = wrapper;
+    try { native = await launch(root, workspace, mock.profile); }
+    finally { process.env.SQWIDIX_CLI = installedCli; }
+    await configure(native.page, workspace, mock.profile);
+    await start(native.page, "Ask a local researcher if resources allow, then read message.txt", false);
+    await observed(native, "permission.request");
+    await openCycleDetails(native.page);
+    await permission(native.page).getByRole("button", { name: "Allow", exact: true }).click();
+    const done = await observed(native, "finished");
+    expect(done).toMatchObject({ partial: true, stop_reason: "finish" });
+    await expect(native.page.getByRole("region", { name: "Run receipt" })).toContainText("resource_ram_headroom");
+    const journal = (await readFile(join(native.userData, "sessions", String(done.session), "session.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line) as Frame);
+    const startup = journal.find(row => row.kind === "resource_passport")!.resources as Frame;
+    const admission = journal.find(row => row.kind === "resource_admission")!;
+    expect(startup.ram_available_bytes).toBe(8192 * 1024 * 1024);
+    expect(admission).toMatchObject({ action: "spawn", profile: "child", granted: false, reason: "resource_ram_headroom" });
+    expect((admission.resources as Frame).ram_available_bytes).toBe(16 * 1024 * 1024);
+    expect(journal.filter(row => row.kind === "tool_intent")).toHaveLength(0);
+    expect(mock.calls).toEqual(["spawn", "read", "finish"]);
+    expect((await native.events()).filter(row => row.event === "child_spawned")).toHaveLength(0);
+    expect(mock.problems).toEqual([]);
+    expect(await readFile(join(workspace, "message.txt"), "utf8")).toBe(initial);
+    console.log("P022 Desktop headroom", JSON.stringify({ startupMiB: 8192, actionMiB: 16, heavyGranted: admission.granted, lightReadObserved: true, providerPosts: mock.calls.length, partial: done.partial }));
+  } finally {
+    process.env.SQWIDIX_CLI = installedCli;
+    try { await native?.app.close(); }
+    finally { await mock.close(); await rm(root, { recursive: true, force: true }); }
+  }
+});
+
 test("P001: direct S through Electron and the installed local sidecar", async () => directS());
 
 test("P010: keyboard receipt distinguishes a failed S test from a completed edit", async () => directS(undefined, true));

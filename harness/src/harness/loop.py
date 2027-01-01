@@ -26,9 +26,9 @@ from harness.approvals import ApprovalPolicy
 from harness.anti_lazy import ANTI_LAZY_TEXT
 from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReport, BreakageReporter, action_for
 from harness.children import ALWAYS, ROLES, ChildManager, ChildReport, ChildStrategy
-from .children import (ChildStateError, _require_trusted_owner_id, _validate_isolation_note, child_finished_state,
+from .children import (ChildStateError, _brief_goal, _require_trusted_owner_id, _validate_isolation_note, child_finished_state,
                        child_spawned_payload, child_step_detail, child_step_kind, child_summary_text,
-                       is_workspace_writer)
+                       is_workspace_writer, normalize_brief)
 from harness.code_search import ReadTracker
 from harness.compaction import emergency_compact
 from harness.config import DEFAULT_MAX_CONSECUTIVE_TIMEOUTS, DEFAULT_TOOL_TIMEOUT_S, Config, ModelConfig
@@ -160,7 +160,7 @@ from .crash_recovery import recover_interrupted_session
 from .edit_hints import edit_hint
 from .file_claims import FileClaimStore
 from .preflight import detect as detect_preflight
-from .resource_passport import measure_resources
+from .resource_passport import action_resource_cost, measure_resources, validate_resource_refusals
 from .sprint_mode import SprintPacer
 from .safety import DestructiveRefusalGuard, SHELL_ACTION_TYPES
 from .secret_paths import assert_write_path_allowed
@@ -1093,6 +1093,8 @@ class AgentLoop:
         self._handoff_attempted = False
         self._write_seq = 0
         self._recovery_review = False
+        self._resource_refusals: dict[str, str] = {}
+        self._resource_lock = threading.Lock()
         self._session_generation = ("" if getattr(shared.session, "ephemeral", False)
                                     else read_session_lifecycle(shared.session.dir)["generation"])
         self._last_checkpoint_reason = "cadence"
@@ -1255,6 +1257,11 @@ class AgentLoop:
                    strict_worktree: bool = False, isolation_note: str | None = None) -> ChildReport:
         if isolation_note is not None:
             isolation_note = _validate_isolation_note(isolation_note)
+        resource_action = Action("spawn", {"role": role, "goal": goal, "target": "local",
+                                           **({"task_id": task_id} if task_id is not None else {})})
+        if not self._admit_resource_action(resource_action):
+            return ChildReport(child_id, role, "Ребёнок не запущен: недостаточно измеренного запаса ресурсов.",
+                               True, "error", report={"limitations": "resource_admission_denied"})
         # Pre-creation observer delivery: a raising observer must not leak a worktree/branch.
         if self.s.child_observer is not None:
             self.s.child_observer("child.started", {
@@ -1384,6 +1391,7 @@ class AgentLoop:
                 "messages": resume_state.get("messages", []),
                 "step": int(resume_state.get("step") or 0),
                 "protocol_errors": int(resume_state.get("protocol_errors") or 0),
+                "resource_refusals": resume_state.get("resource_refusals", {}),
                 "recent": [],
             })
             child.messages.append({
@@ -1410,6 +1418,8 @@ class AgentLoop:
                     ["git", "-C", str(self.s.workspace), "worktree", "remove", "--force", str(worktree_dir)],
                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 )
+        if report.stop_reason == "finish" and not report.partial:
+            self._note_resource_action_completed(resource_action)
         if self.s.breakage is not None and report.stop_reason not in QUIET_REASONS:
             source = REVIEWER if role == "reviewer" else WATCHDOG
             self.s.breakage.report(source, report.stop_reason, report.summary,
@@ -1498,6 +1508,7 @@ class AgentLoop:
                 "budget_unknown_calls": self.s.budget.unknown_calls, "messages": self.messages,
                 "jev": self.gate.state(), "jev_metrics": self.s.metrics.snapshot(),
                 "recent": [{"action": r.action, "summary": r.summary} for r in self.recent],
+                "resource_refusals": self._resource_refusal_state(),
                 "applied_steers": list(self._applied_steers[-MAX_APPLIED_IDS:]),
                 "unacked_steers": list(self._unacked_steers),
                 "write_seq": self._write_seq,
@@ -1538,6 +1549,12 @@ class AgentLoop:
         else:
             self.messages = [base, *saved_messages]
         self.recent = [StepRecord(r["action"], r["summary"]) for r in cp.get("recent", [])]
+        try:
+            refusals = validate_resource_refusals(cp.get("resource_refusals", {}))
+        except ValueError:
+            raise SessionError("повреждено состояние ресурсных отказов") from None
+        with self._resource_lock:
+            self._resource_refusals = refusals
         self.gate.restore(cp.get("jev"))
         if self.children is not None:
             try:
@@ -2071,6 +2088,13 @@ class AgentLoop:
             })
         self._stop_heartbeat()  # drain an in-flight report before writing the terminal event
         self._drain_owned_workers()
+        with self._resource_lock:
+            resource_reasons = sorted(set(self._resource_refusals.values()))
+        if resource_reasons:
+            partial = True
+            limitations = "; ".join(filter(None, (limitations, "Ресурсный отказ: " + ", ".join(resource_reasons))))
+            if finish_params is not None:
+                finish_params = {**finish_params, "partial": True, "limitations": limitations}
         self._aborted = bool(aborted)
         self._abort_effect = abort_effect
         b = self.s.budget
@@ -3215,6 +3239,14 @@ class AgentLoop:
                 return prepared
             inner, decision = prepared
             action = Action("run_background", {"action": inner.type, "params": inner.params})
+        try:
+            admitted = self._admit_resource_action(action)
+        except (ToolError, TypeError, ValueError) as exc:
+            return self._done_step(action, label, "ошибка", f"Ошибка инструмента: {redact(str(exc))}")
+        if not admitted:
+            return self._done_step(action, label, "ожидание ресурсов",
+                                   "Действие не запущено: нет измеренного запаса ресурсов. Можно выполнить лёгкое чтение "
+                                   "или завершить с partial=true; не заявляй результат пропущенного инструмента.")
         # S134-07: ordinary tool action confirmed and ready to run; one stable toolCallId
         # was already armed by the pending phase when a permission prompt was needed.
         intent: dict[str, Any] | None = None
@@ -3349,6 +3381,9 @@ class AgentLoop:
                 s.session.record_tool_intent(
                     **intent, status="failed", outcome=TOOL_INTENT_FAILURE_OUTCOME)
         else:
+            # A local spawn has only queued work; its execution receipt clears the refusal.
+            if action.type != "spawn" or not isinstance(self.children, ChildManager):
+                self._note_resource_action_completed(action)
             # A journal failure is not a tool error the model can dismiss with finish.
             if intent is not None:
                 s.session.record_tool_intent(**intent, status="completed")
@@ -3378,6 +3413,52 @@ class AgentLoop:
                 and action.type in ("spawn", "wait_children")):
             self._checkpoint()  # созданный на сервере ребёнок и потреблённый итог попадают в чекпоинт сразу, вместе с наблюдением
         return done
+
+    @staticmethod
+    def _resource_action_key(action: Action) -> str:
+        if action.type == "spawn" and action.params.get("target", "local") == "local":
+            params = action.params
+            identity = {"role": params.get("role"), "target": "local"}
+            if params.get("task_id") is not None:
+                identity["task_id"] = str(params["task_id"]).strip()
+            else:
+                goal = str(params.get("goal", ""))
+                brief = params.get("brief")
+                if brief is None and params.get("worktree"):
+                    brief = {"objective": goal or "worktree child", "files": [], "done_when": goal or "finish"}
+                if brief is not None:
+                    goal = _brief_goal(goal, normalize_brief(brief))
+                identity["goal"] = goal
+            action = Action("spawn", identity)
+        return hashlib.sha256(action.key().encode("utf-8")).hexdigest()
+
+    def _resource_refusal_state(self) -> dict[str, str]:
+        with self._resource_lock:
+            return dict(self._resource_refusals)
+
+    def _admit_resource_action(self, action: Action) -> bool:
+        cost = action_resource_cost(action.type, action.params)
+        if cost.ram_mb == cost.cpu_millicores == 0:
+            return True
+        observation = measure_resources(self.s.workspace)
+        now = time.time()
+        blocker = observation.headroom_blocker(cost, now)
+        key = self._resource_action_key(action)
+        self.s.session.append_step({
+            "agent": self.agent_id, "step": self.step, "kind": "resource_admission", "action": action.type,
+            "profile": cost.profile, "ram_mb": cost.ram_mb, "cpu_millicores": cost.cpu_millicores,
+            "owner_reserve_mb": 512, "granted": blocker is None, "reason": blocker,
+            "resources": observation.to_dict(now=now),
+        })
+        with self._resource_lock:
+            if blocker is not None:
+                self._resource_refusals[key] = blocker
+        return blocker is None
+
+    def _note_resource_action_completed(self, action: Action) -> None:
+        key = self._resource_action_key(action)
+        with self._resource_lock:
+            self._resource_refusals.pop(key, None)
 
     # --- S136-05: предел времени на инструмент ---
     def _call_tool(self, invoke: Callable[[], str], action: Action) -> str:

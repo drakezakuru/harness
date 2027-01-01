@@ -9,6 +9,7 @@ from __future__ import annotations
 import errno
 import math
 import os
+import re
 import tempfile
 import time
 from dataclasses import asdict, dataclass
@@ -16,6 +17,66 @@ from pathlib import Path
 from typing import Any
 
 RESOURCE_TTL_S = 15.0
+_MIB = 1024 * 1024
+
+
+@dataclass(frozen=True)
+class ResourceCost:
+    profile: str
+    ram_mb: int
+    cpu_millicores: int
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.profile, str) or not self.profile:
+            raise ValueError("resource profile must be a non-empty string")
+        if type(self.ram_mb) is not int or self.ram_mb < 0:
+            raise ValueError("resource ram_mb must be a non-negative integer")
+        if type(self.cpu_millicores) is not int or self.cpu_millicores < 0:
+            raise ValueError("resource cpu_millicores must be a non-negative integer")
+
+
+# Conservative admission estimates, not measured workload peaks or guarantees.
+RESOURCE_COSTS = {
+    "read": ResourceCost("read", 0, 0),
+    "process": ResourceCost("process", 256, 250),
+    "build": ResourceCost("build", 1024, 1000),
+    "browser": ResourceCost("browser", 512, 250),
+    "verification": ResourceCost("verification", 256, 250),
+    "child": ResourceCost("child", 256, 250),
+}
+_LIGHT_ACTIONS = frozenset({
+    "read", "grep", "search_text", "search_files", "code_map", "write", "edit", "delete",
+    "web_search", "web_fetch", "wait_children", "stop_background",
+})
+_BUILD_PROGRAMS = frozenset({"cargo", "rustc", "make", "gmake", "ninja", "cmake", "meson", "gradle", "gradlew", "mvn", "mvnw"})
+
+
+def action_resource_cost(action: str, params: dict[str, Any] | None = None) -> ResourceCost:
+    if action == "run_background":
+        return action_resource_cost(str((params or {}).get("action", "")))
+    if action in _LIGHT_ACTIONS:
+        return RESOURCE_COSTS["read"]
+    if action.startswith("browser_"):
+        return RESOURCE_COSTS["browser"]
+    if action == "spawn":
+        return RESOURCE_COSTS["read" if (params or {}).get("target") == "cloud" else "child"]
+    return RESOURCE_COSTS["process"]
+
+
+def verification_resource_cost(argv: tuple[str, ...]) -> ResourceCost:
+    executable = Path(argv[0]).name.lower() if argv else ""
+    if (executable in _BUILD_PROGRAMS
+            or (executable in {"go", "npm", "pnpm", "yarn", "bun"} and any(arg in {"build", "test", "install", "check"} for arg in argv[1:]))):
+        return RESOURCE_COSTS["build"]
+    return RESOURCE_COSTS["verification"]
+
+
+def validate_resource_refusals(raw: Any) -> dict[str, str]:
+    if not isinstance(raw, dict) or any(
+            not isinstance(key, str) or re.fullmatch(r"[0-9a-f]{64}", key) is None
+            or not isinstance(reason, str) or not reason for key, reason in raw.items()):
+        raise ValueError("invalid resource refusals")
+    return dict(raw)
 
 
 @dataclass(frozen=True)
@@ -60,6 +121,27 @@ class ResourcePassport:
             return "project_space_exhausted"
         if self.project_free_bytes is None or self.temp_free_bytes is None:
             return "resource_measurement_unavailable"
+        return None
+
+    def headroom_blocker(self, cost: ResourceCost, now: float, *, owner_reserve_mb: int = 512) -> str | None:
+        if not isinstance(cost, ResourceCost):
+            raise ValueError("resource cost must be a ResourceCost")
+        if type(owner_reserve_mb) is not int or owner_reserve_mb < 0:
+            raise ValueError("owner_reserve_mb must be a non-negative integer")
+        if cost.ram_mb == cost.cpu_millicores == 0:
+            return None
+        blocker = self.launch_blocker(now)
+        if blocker is not None:
+            return blocker
+        available, cpus, load = self.ram_available_bytes, self.cpu_count, self.load1
+        if (type(available) is not int or available < 0 or type(cpus) is not int or cpus <= 0
+                or type(load) not in (int, float) or not math.isfinite(load) or load < 0):
+            return "resource_measurement_unavailable"
+        if available < (cost.ram_mb + owner_reserve_mb) * _MIB:
+            return "resource_ram_headroom"
+        # Keep one quarter of a core for interactive work, even on a one-core host.
+        if load + cost.cpu_millicores / 1000 > max(0.0, cpus - 0.25):
+            return "resource_cpu_headroom"
         return None
 
     def to_dict(self, *, now: float) -> dict[str, Any]:
