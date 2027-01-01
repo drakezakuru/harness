@@ -269,7 +269,7 @@ function StudioProbe({ api }: { api: StudioApi }) {
 }
 
 function realStatusRow(cycle: string, state: CycleRunSnapshot["state"], lastSeq: number, extra: Record<string, unknown> = {}) {
-  return { cycle, folderId: REAL_FOLDER, folderToken: REAL_TOKEN, state, last_seq: lastSeq, goal: "Fixture cycle", ...extra };
+  return { cycle, folderId: REAL_FOLDER, folderToken: REAL_TOKEN, session: `session-${cycle}`, state, last_seq: lastSeq, goal: "Fixture cycle", ...extra };
 }
 
 function realFrame(op: string, fields: Record<string, unknown> = {}): RpcResponse {
@@ -435,9 +435,9 @@ describe("Real Provider terminal and pending continuity", () => {
 
       const run = api.current?.activeCycle;
       expect(run?.state).toBe(state);
-      expect(run?.pendingPlan?.plan_id).toBe("pl-stale");
-      expect(run?.pendingQuestions.map((q) => q.question_id)).toEqual(["q-stale"]);
-      expect(run?.pendingPermission?.permission_id).toBe("perm-stale");
+      expect(run?.pendingPlan).toBeNull();
+      expect(run?.pendingQuestions).toEqual([]);
+      expect(run?.pendingPermission).toBeNull();
       expect(waitingForDecision(run)).toBe(false);
       expect(await screen.findByRole("textbox", { name: "Message" })).toBeTruthy();
       for (const card of ["Pre-edit plan review", "Owner question", "Permission request"]) {

@@ -822,6 +822,150 @@ test("P018: another project answers through the composer before the first execut
   }
 });
 
+test("P019: sequential owner answers stay bound to distinct IDs even when titles match", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "question-scope-"));
+  const workspace = join(root, "question-project");
+  const mock = await localModel([
+    question("Confirm message.txt wording?"),
+    question("Confirm message.txt wording?"),
+    finish("Scoped questions completed"),
+  ]);
+  let native: NativeSession | undefined;
+  try {
+    await mkdir(workspace);
+    await writeFile(join(workspace, "message.txt"), initial);
+    native = await launch(root, workspace, mock.profile);
+    const { page } = native;
+    await configure(page, workspace, mock.profile);
+    await start(page, "Ask the owner twice about message.txt, then finish", false);
+    const first = await observed(native, "question");
+    const card = ownerQuestion(page);
+    const input = card.getByRole("textbox", { name: "Custom answer…" });
+    await input.fill("First question owner answer");
+    await card.getByRole("button", { name: "Send answer", exact: true }).click();
+    const second = await observed(native, "question", e => e.question_id !== first.question_id);
+    expect(second.text).toBe(first.text);
+    expect(second.session).toBe(first.session);
+    await expect(input).toHaveValue("");
+    await expect(card.getByRole("button", { name: "Send answer", exact: true })).toBeDisabled();
+    expect((await native.events()).filter(e => e.event === "question.answered" && e.question_id === second.question_id)).toHaveLength(0);
+    await input.fill("Second question owner answer");
+    await card.getByRole("button", { name: "Send answer", exact: true }).click();
+    await observed(native, "finished");
+    const answered = (await native.events()).filter(e => e.event === "question.answered");
+    expect(answered.map(e => [e.question_id, e.answer])).toEqual([
+      [first.question_id, "First question owner answer"],
+      [second.question_id, "Second question owner answer"],
+    ]);
+    expect(mock.calls).toEqual(["ask_user", "ask_user", "finish"]);
+    expect(mock.problems).toEqual([]);
+    expect(await readFile(join(workspace, "message.txt"), "utf8")).toBe(initial);
+  } finally {
+    try { await native?.app.close(); }
+    finally { await mock.close(); await rm(root, { recursive: true, force: true }); }
+  }
+});
+
+test("P019: identical filenames, questions and permissions remain in their selected project", async () => {
+  test.setTimeout(75_000);
+  const root = await mkdtemp(join(await realpath(tmpdir()), "project-scope-"));
+  const a = join(root, "scope-a"), b = join(root, "scope-b");
+  const answerA = "Use only scope-a wording", answerB = "Use only scope-b wording";
+  const contentA = "scope-a edited once\n", contentB = "scope-b edited once\n";
+  const mock = await localModel([
+    { action: "read", params: { path: "message.txt" }, expects: "SCOPE-A" },
+    { ...question("Confirm message.txt wording?"), expects: "scope-a input" },
+    { action: "read", params: { path: "message.txt" }, expects: "SCOPE-B" },
+    { ...question("Confirm message.txt wording?"), expects: "scope-b input" },
+    { action: "write", params: { path: "message.txt", content: contentB }, expects: answerB },
+    finish("Scope B completed"),
+    { action: "write", params: { path: "message.txt", content: contentA }, expects: answerA },
+    finish("Scope A completed"),
+  ]);
+  let native: NativeSession | undefined;
+  try {
+    for (const [folder, content] of [[a, "scope-a input\n"], [b, "scope-b input\n"]]) {
+      await mkdir(folder!); await writeFile(join(folder!, "message.txt"), content!);
+    }
+    native = await launch(root, a, mock.profile, b);
+    const { page } = native;
+    await configure(page, a, mock.profile);
+    const projects = page.getByRole("region", { name: "Projects", exact: true });
+    const draft = page.getByRole("textbox", { name: "Message", exact: true });
+    await draft.fill("Unsent draft for scope-a only");
+    await chooseWorkspace(page, b);
+    await expect(draft).toHaveValue("");
+    await draft.fill("Unsent draft for scope-b only");
+    await projects.getByRole("button", { name: "scope-a", exact: true }).click();
+    await expect(draft).toHaveValue("Unsent draft for scope-a only");
+    await expect(page.locator('.hc-folder[title="scope-a"]')).toBeVisible();
+    await start(page, "SCOPE-A read message.txt, ask the owner, edit only this file", false);
+    const qa = await observed(native, "question");
+    await projects.getByRole("button", { name: "scope-b", exact: true }).click();
+    await expect(draft).toHaveValue("Unsent draft for scope-b only");
+    await expect(page.locator('.hc-folder[title="scope-b"]')).toBeVisible();
+    await start(page, "SCOPE-B read message.txt, ask the owner, edit only this file", false);
+    const qb = await observed(native, "question", e => e.cycle !== qa.cycle);
+    expect(qa.question_id).not.toBe(qb.question_id);
+    expect(qa.session).not.toBe(qb.session);
+    const rows = await page.evaluate(async () => {
+      const api = (window as Window & { harnessDesktop: HarnessDesktopApi }).harnessDesktop;
+      const reply = await api.rpc({ type: "invoke", op: "cycle.status", params: {} });
+      if (!reply.ok) throw new Error(reply.error.code);
+      return (reply.data as { frames: Frame[] }).frames[0]!.cycles as Frame[];
+    });
+    const rowA = rows.find(row => row.cycle === qa.cycle)!, rowB = rows.find(row => row.cycle === qb.cycle)!;
+    const checkpointA = join(native.userData, "sessions", String(qa.session), "checkpoint.json");
+    const beforeA = await readFile(checkpointA);
+    const foreign = (op: "cycle.answer" | "cycle.permission", folderId: unknown, params: Frame) => page.evaluate(async ({ op, folderId, params }) => {
+      const api = (window as Window & { harnessDesktop: HarnessDesktopApi }).harnessDesktop;
+      const result = await api.rpc({ type: "invoke", op, folderId: String(folderId), params });
+      return result.ok ? "accepted" : result.error.code;
+    }, { op, folderId, params });
+    expect(await foreign("cycle.answer", rowB.folderId, { cycle: qa.cycle, questionId: qa.question_id, text: "foreign answer" })).toBe("unknown_folder");
+    expect(await foreign("cycle.answer", rowB.folderId, { cycle: qb.cycle, questionId: qa.question_id, text: "foreign answer" })).not.toBe("accepted");
+    expect(await readFile(checkpointA)).toEqual(beforeA);
+    await ownerQuestion(page).getByRole("textbox", { name: "Custom answer…" }).fill(answerB);
+    await ownerQuestion(page).getByRole("button", { name: "Send answer", exact: true }).click();
+    const pb = await observed(native, "permission.request", e => e.cycle === qb.cycle);
+    await expect(permission(page)).toContainText("message.txt");
+    expect(await foreign("cycle.permission", rowA.folderId, { cycle: qa.cycle, permissionId: pb.permission_id, decision: "allow_once" })).not.toBe("accepted");
+    expect(await foreign("cycle.permission", rowA.folderId, { cycle: qb.cycle, permissionId: pb.permission_id, decision: "allow_once" })).toBe("unknown_folder");
+    expect(await readFile(join(b, "message.txt"), "utf8")).toBe("scope-b input\n");
+    await permission(page).getByRole("button", { name: "Allow", exact: true }).click();
+    await observed(native, "finished", e => e.cycle === qb.cycle);
+    expect(await readFile(join(b, "message.txt"), "utf8")).toBe(contentB);
+    expect(await readFile(join(a, "message.txt"), "utf8")).toBe("scope-a input\n");
+    expect(await readFile(checkpointA)).toEqual(beforeA);
+    await expect(page.getByRole("region", { name: "Run receipt" })).toContainText("scope-b");
+    await page.getByRole("region", { name: "Projects", exact: true }).getByRole("button", { name: "scope-a", exact: true }).click();
+    await expect(ownerQuestion(page)).toContainText("Confirm message.txt wording?");
+    await expect(ownerQuestion(page).getByRole("textbox", { name: "Custom answer…" })).toHaveValue("");
+    await ownerQuestion(page).getByRole("textbox", { name: "Custom answer…" }).fill(answerA);
+    await ownerQuestion(page).getByRole("button", { name: "Send answer", exact: true }).click();
+    await expect(permission(page)).toContainText("message.txt");
+    await permission(page).getByRole("button", { name: "Allow", exact: true }).click();
+    await observed(native, "finished", e => e.cycle === qa.cycle);
+    expect(await readFile(join(a, "message.txt"), "utf8")).toBe(contentA);
+    expect(await readFile(join(b, "message.txt"), "utf8")).toBe(contentB);
+    await expect(page.getByRole("region", { name: "Run receipt" })).toContainText("scope-a");
+    const events = await native.events();
+    expect(events.filter(e => e.event === "cycle.started")).toHaveLength(2);
+    expect(events.filter(e => e.event === "question.answered").map(e => [e.cycle, e.answer])).toEqual([[qb.cycle, answerB], [qa.cycle, answerA]]);
+    expect(events.filter(e => e.event === "permission.resolved" && e.decision === "allow_once")).toHaveLength(2);
+    for (const item of [qa, qb]) {
+      const journal = (await readFile(join(native.userData, "sessions", String(item.session), "session.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line) as Frame);
+      expect(journal.filter(row => row.kind === "tool_intent" && row.status === "completed" && row.tool === "intent:write")).toHaveLength(1);
+    }
+    expect(mock.calls).toEqual(["read", "ask_user", "read", "ask_user", "write", "finish", "write", "finish"]);
+    expect(mock.problems).toEqual([]);
+    console.log("P019 project scope", JSON.stringify({ projects: 2, starts: 2, answeredQuestions: 2, approvedWrites: 2, rejectedForeignDecisions: 4 }));
+  } finally {
+    try { await native?.app.close(); }
+    finally { await mock.close(); await rm(root, { recursive: true, force: true }); }
+  }
+});
+
 test("P001: direct S through Electron and the installed local sidecar", async () => directS());
 
 test("P010: keyboard receipt distinguishes a failed S test from a completed edit", async () => directS(undefined, true));

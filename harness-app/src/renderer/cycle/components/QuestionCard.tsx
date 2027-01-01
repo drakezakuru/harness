@@ -38,6 +38,7 @@ export default function QuestionCard() {
   const noOptions = !activeQ.options || activeQ.options.length === 0;
   const questionOptions: { id: string; label: string; description?: string }[] = noOptions ? [] : activeQ.options!.map((opt) => ({ id: opt.id, label: opt.label, description: opt.description }));
   return <DecisionCard<string>
+    key={`${activeCycle.cycle}:${activeQ.question_id}`}
     label={t("Owner question", "Вопрос владельцу")}
     tag={activeQ.why || t("Question", "Вопрос")}
     title={activeQ.text}
