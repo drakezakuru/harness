@@ -758,6 +758,70 @@ test("P017: explicit Quit still stops a waiting task instead of keeping a window
   }
 });
 
+test("P018: another project answers through the composer before the first executor is released", async () => {
+  test.setTimeout(70_000);
+  const root = await mkdtemp(join(await realpath(tmpdir()), "chief-ready-"));
+  const first = join(root, "long-project"), second = join(root, "urgent-project");
+  let release!: () => void;
+  let waiting = false;
+  let released = false;
+  const gate = new Promise<void>(done => { release = () => { released = true; done(); }; });
+  const blockedRead: Reply = { action: "read", params: { path: "message.txt" }, beforeSend: async () => { waiting = true; await gate; } };
+  const mock = await localModel([
+    { action: "read", params: { path: "message.txt" }, expects: "LONG-PROJECT" }, blockedRead,
+    { action: "read", params: { path: "message.txt" }, expects: "URGENT-PROJECT" },
+    finish("Urgent project answered before the long worker", ["message.txt"]),
+    finish("Long project finished after release"),
+  ]);
+  let native: NativeSession | undefined;
+  const before = new Map([[first, "long-project-only marker\n"], [second, "urgent-project-only marker\n"]]);
+  try {
+    for (const [folder, content] of before) { await mkdir(folder); await writeFile(join(folder, "message.txt"), content); }
+    native = await launch(root, first, mock.profile, second);
+    const { page } = native;
+    await configure(page, first, mock.profile);
+    await start(page, "LONG-PROJECT read message.txt; inspect only and then finish", false);
+    const long = await observed(native, "cycle.started");
+    await expect.poll(() => waiting).toBe(true);
+    const checkpoint = join(native.userData, "sessions", String(long.session), "checkpoint.json");
+    const saved = await readFile(checkpoint);
+    const begin = performance.now();
+    await chooseWorkspace(page, second);
+    await start(page, "URGENT-PROJECT read message.txt; answer using only this project", false);
+    const urgent = await observed(native, "finished", e => e.cycle !== long.cycle);
+    const answeredMs = performance.now() - begin;
+    expect(released, "the second project must answer before release of the first executor").toBe(false);
+    expect(urgent).toMatchObject({ partial: false, stop_reason: "finish", summary: "Urgent project answered before the long worker" });
+    expect(urgent.cycle).not.toBe(long.cycle);
+    expect(urgent.session).not.toBe(long.session);
+    expect(await readFile(checkpoint)).toEqual(saved);
+    await expect(page.getByText("Urgent project answered before the long worker", { exact: true })).toBeVisible();
+    await expect(page.getByRole("region", { name: "Run receipt" })).toContainText("urgent-project");
+    const statusRows = await page.evaluate(async () => {
+      const api = (window as Window & { harnessDesktop: HarnessDesktopApi }).harnessDesktop;
+      const result = await api.rpc({ type: "invoke", op: "cycle.status", params: {} });
+      if (!result.ok) throw new Error(result.error.code);
+      return (result.data as { frames: Frame[] }).frames[0]!.cycles as Frame[];
+    });
+    expect(statusRows).toHaveLength(2);
+    expect(statusRows.find(row => row.cycle === long.cycle)).toMatchObject({ state: "running", folderName: "long-project" });
+    expect(statusRows.find(row => row.cycle === urgent.cycle)).toMatchObject({ state: "completed", folderName: "urgent-project" });
+    const events = await native.events();
+    expect(events.filter(e => e.event === "cycle.started")).toHaveLength(2);
+    expect(events.filter(e => e.event === "finished" && e.cycle === long.cycle)).toHaveLength(0);
+    release();
+    await observed(native, "finished", e => e.cycle === long.cycle);
+    expect(mock.calls).toEqual(["read", "read", "finish", "read", "finish"]);
+    expect(mock.problems).toEqual([]);
+    for (const [folder, content] of before) expect(await readFile(join(folder, "message.txt"), "utf8")).toBe(content);
+    console.log("P018 Desktop before-release answer ms", JSON.stringify({ answeredMs: Math.round(answeredMs), cycles: 2, starts: 2, writes: 0, providerCalls: mock.calls.length }));
+  } finally {
+    release();
+    try { await native?.app.close(); }
+    finally { await mock.close(); await rm(root, { recursive: true, force: true }); }
+  }
+});
+
 test("P001: direct S through Electron and the installed local sidecar", async () => directS());
 
 test("P010: keyboard receipt distinguishes a failed S test from a completed edit", async () => directS(undefined, true));
