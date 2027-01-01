@@ -398,12 +398,12 @@ River,TV-CHIEF-12,663,U5,,triage,pending,,P087
 River,TV-CHIEF-13,664,U5,,triage,pending,,P087
 River,TV-CHIEF-14,665,U5,,triage,pending,,P087
 River,TV-CHIEF-15,666,U5,,triage,pending,,P087
-River,TV-MOD-01,674,U7,,triage,pending,,P021
-River,TV-MOD-02,675,U7,,triage,pending,,P021
-River,TV-MOD-03,676,U7,,triage,pending,,P021
-River,TV-MOD-04,677,U7,,triage,pending,,P021
-River,TV-MOD-05,678,U7,,triage,pending,,P021
-River,TV-MOD-06,679,U7,,triage,pending,,P021
+River,TV-MOD-01,674,U7,R20,mapped,not_applicable,na: repository credential URL parsing scrub and SSH limits not local resource measurements | docs/sqwidix-v0.1.7.3/WORK.md | source674 reviewed | 563fdb5,P021
+River,TV-MOD-02,675,U7,R20,mapped,not_applicable,na: Keychain DPAPI provider key handles/import not host passport; secrets untouched | docs/sqwidix-v0.1.7.3/WORK.md | source675 reviewed | 563fdb5,P021
+River,TV-MOD-03,676,U7,R20,mapped,not_applicable,na: hosted search HTTP bodies loopback tool records not local RAM/swap/disk/quota | docs/sqwidix-v0.1.7.3/WORK.md | source676 reviewed | 563fdb5,P021
+River,TV-MOD-04,677,U7,R20,mapped,pass,adapt: local OS resource passport + EDQUOT/stale startup refusal tested installed CLI and real Electron;disk floors/openfiles constants not copied | docs/sqwidix-v0.1.7.3/WORK.md | one-byte receipt not remaining quota | 563fdb5,P021
+River,TV-MOD-05,678,U7,R20,mapped,not_applicable,na: projector turn/reply indexes paging row/window constants not age of host resource observation | docs/sqwidix-v0.1.7.3/WORK.md | source678 reviewed | 563fdb5,P021
+River,TV-MOD-06,679,U7,R20,mapped,not_applicable,na: script sender receipts redact/clip not OS resource measurement;no new external notification | docs/sqwidix-v0.1.7.3/WORK.md | source679 reviewed | 563fdb5,P021
 River,TV-MOD-07,680,U7,,triage,pending,,P098
 River,TV-MOD-08,681,U7,,triage,pending,,P098
 River,TV-MOD-09,682,U7,,triage,pending,,P098

@@ -120,6 +120,11 @@ H18 `WARP-GW-001,003,021` — [локальные аналоги C03](../sqwidix
 
 R9 `TV-CHIEF-01` и R19 `TV-CHIEF-06,09`: [свои A19/C03](../sqwidix-v0.1.7.2/WORK.md) · `8004c04` — existing rail из трёх задач показывает один вопрос/две квитанции, решение второго trusted окна применяется ровно один раз, stale клиент и reload не повторяют историю. Под существующим lifecycle lock сверяется durable answer, sidecar наблюдает внешний accepted decision, background объявляется после checkpoint и не сбрасывает foreground wait. `TV-CHIEF-07,08,10` — чужие enum/declaration schema, mutable board API и внешние notifications не выдаются за нашу реализацию. Условия каждого ID отдельно в [VECTORS](VECTORS.csv). Источник `infra/lore/reverse/river-full-reverse/cleanroom/12-conformance-tests.md:652,657–661`, сторонний код не переносился. [Машинный профиль](../sqwidix-v0.1.7.2/inbox-profile.json) различает native4, compatibility4 и draft1, не полный suite; optional marker требует согласованного main/engine bundle.
 
+<a id="p021"></a>
+## P021 · измеренный ресурсный паспорт и явная квота
+
+R20 `TV-MOD-04`: [локальный аналог C04](../sqwidix-v0.1.7.3/WORK.md) · `563fdb5` — RAM/CPU/swap/project/temp observations с timestamp, temp one-byte fsync receipt отдельно от disk free, EDQUOT/stale до provider. NodeRegistry TTL fail-closed для недостоверных часов; core не импортирует optional distributed. River disk/open-file constants не копировались. `TV-MOD-01,02,03,05,06` — credentials/keys/search/projectors/script receipts, не host passport; основания по каждому ID в [VECTORS](VECTORS.csv). Источник `infra/lore/reverse/river-full-reverse/cleanroom/12-conformance-tests.md:674–679`, код не переносился. [Machine JSON](../sqwidix-v0.1.7.3/passport-profile.json) различает fault injection и healthy executable; веса нагрузки и восстановление очереди остаются P022/P023, не полный performance-гейт.
+
 ## Полнота и порядок разбора
 
 `review_card` задаёт конкретную карточку P001–P135 для чтения, а не статус выполнения. Раскладка по темам остаётся ориентиром. Сначала разобрать оригинал и область применимости; при ошибке распределения перенести ID в нужную карточку с основанием. Сохранённые решения прежнего обзора находятся в [REUSE.csv](REUSE.csv); порядок проверки лицензий — в [SOURCES.md](SOURCES.md).

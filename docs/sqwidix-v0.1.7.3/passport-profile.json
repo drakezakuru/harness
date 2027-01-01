@@ -1,0 +1,205 @@
+{
+  "schema": 1,
+  "card": "P021",
+  "product": "563fdb5e2f6946c72a6a6377d11502bb08dfd18e",
+  "base": "75c011f557ed362d82542c97691fcbd553008d02",
+  "profile": "Linux/Python3.14/Node24/Electron45; private HOME/XDG/TMP; loopback synthetic provider",
+  "cli": {
+    "schema": 1,
+    "card": "P021",
+    "python": "3.14.6",
+    "profiles": [
+      {
+        "case": "quota",
+        "cli_exit": 1,
+        "provider_posts": 0,
+        "resource_passport": {
+          "observed_at": 1798836870.3043966,
+          "cpu_count": 8,
+          "load1": 4.33642578125,
+          "ram_total_bytes": 15517052928,
+          "ram_available_bytes": 5248139264,
+          "swap_total_bytes": 8832147456,
+          "swap_free_bytes": 253579264,
+          "project_free_bytes": 100005642240,
+          "project_free_inodes": 26664146,
+          "temp_free_bytes": 100005642240,
+          "temp_free_inodes": 26664146,
+          "temp_write_status": "EDQUOT",
+          "source": "local-os",
+          "age_s": 0.0014452934265136719,
+          "fresh": true,
+          "launch_blocker": "temporary_quota_exceeded",
+          "project_write_tested": false
+        },
+        "doctor_exit": 1,
+        "doctor_resource_status": "fail",
+        "unittest_exit": null,
+        "workspace_after_sha256": "e70d14f146bd2d090edc315432912548634f148b6986f9e31a2df255cca57226"
+      },
+      {
+        "case": "stale",
+        "cli_exit": 1,
+        "provider_posts": 0,
+        "resource_passport": {
+          "observed_at": 0.0,
+          "cpu_count": 8,
+          "load1": 4.22900390625,
+          "ram_total_bytes": 15517052928,
+          "ram_available_bytes": 5143498752,
+          "swap_total_bytes": 8832147456,
+          "swap_free_bytes": 247951360,
+          "project_free_bytes": 100005797888,
+          "project_free_inodes": 26664118,
+          "temp_free_bytes": 100005797888,
+          "temp_free_inodes": 26664118,
+          "temp_write_status": "ok",
+          "source": "local-os",
+          "age_s": 1798836872.3043282,
+          "fresh": false,
+          "launch_blocker": "resource_observation_stale",
+          "project_write_tested": false
+        },
+        "doctor_exit": 0,
+        "doctor_resource_status": "ok",
+        "unittest_exit": null,
+        "workspace_after_sha256": "e70d14f146bd2d090edc315432912548634f148b6986f9e31a2df255cca57226"
+      },
+      {
+        "case": "healthy",
+        "cli_exit": 0,
+        "provider_posts": 5,
+        "resource_passport": {
+          "observed_at": 1798836874.3035529,
+          "cpu_count": 8,
+          "load1": 4.22900390625,
+          "ram_total_bytes": 15517052928,
+          "ram_available_bytes": 5478805504,
+          "swap_total_bytes": 8832147456,
+          "swap_free_bytes": 247623680,
+          "project_free_bytes": 100005613568,
+          "project_free_inodes": 26664090,
+          "temp_free_bytes": 100005613568,
+          "temp_free_inodes": 26664090,
+          "temp_write_status": "ok",
+          "source": "local-os",
+          "age_s": 0.0031948089599609375,
+          "fresh": true,
+          "launch_blocker": null,
+          "project_write_tested": false
+        },
+        "doctor_exit": 0,
+        "doctor_resource_status": "ok",
+        "unittest_exit": 0,
+        "workspace_after_sha256": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928"
+      }
+    ],
+    "fault_scope": "process-local tempfile EDQUOT or stale measurement; installed cli.main; no real quota exhaustion",
+    "healthy_entry": "installed sqwidix executable; loopback synthetic S"
+  },
+  "native_gate": {
+    "passed": 2,
+    "elapsed_s": 12.2,
+    "cases": [
+      {
+        "kind": "quota",
+        "providerCalls": 0,
+        "blocker": "temporary_quota_exceeded",
+        "tempFreePositive": true
+      },
+      {
+        "kind": "stale",
+        "providerCalls": 0,
+        "blocker": "resource_observation_stale",
+        "tempFreePositive": true
+      }
+    ]
+  },
+  "native_compatibility": {
+    "passed": 4,
+    "elapsed_s": 21.5,
+    "cases": [
+      "P017 close mid-S and relaunch",
+      "P021 quota gate",
+      "P021 stale gate",
+      "P001 direct S"
+    ]
+  },
+  "python": {
+    "passed": 113,
+    "elapsed_s": 12.95
+  },
+  "desktop_unit": {
+    "passed": 78,
+    "files": 7,
+    "elapsed_s": 8.03
+  },
+  "typechecks": {
+    "renderer_exit": 0,
+    "main_exit": 0
+  },
+  "installed_sources_compared": {
+    "harness": 253,
+    "sqwidix": 1,
+    "harness_remote": 22
+  },
+  "artifacts": [
+    {
+      "file": "wheels-review/sqwidix-0.1.52-py3-none-any.whl",
+      "bytes": 1488471,
+      "sha256": "210a98f50f4368efae0ba59e3a5ee1da2ae0bc77267b3de2f99b8858033a7cad"
+    },
+    {
+      "file": "wheels-review/sqwidix_remote-0.1.52-py3-none-any.whl",
+      "bytes": 187114,
+      "sha256": "3639263cf741d9c4d8c5794a01d2b7c1cef39e5d38bee1a33376c25b668a48b9"
+    },
+    {
+      "file": "app-dist/main/index.cjs",
+      "bytes": 156596,
+      "sha256": "d37bad68922469626031ecf17d595ce6c5c891450bdf9193facb1fb393ce5ebe"
+    },
+    {
+      "file": "app-dist/preload/index.cjs",
+      "bytes": 27125,
+      "sha256": "ec269c3654d035df0551f38f8febb7c074ae406609914824db27e31826343a59"
+    },
+    {
+      "file": "app-dist/renderer/assets/index-C0ECvLGg.js",
+      "bytes": 189852,
+      "sha256": "0f955684f79447661c1294ab054c3192972cb0b2d31b6b66e87a6d85c033e271"
+    }
+  ],
+  "red": {
+    "clock": {
+      "failed": 6,
+      "passed": 1,
+      "elapsed_s": 0.15
+    },
+    "run_doctor_quota": {
+      "failed": 2,
+      "elapsed_s": 1.11
+    },
+    "collector_edges": {
+      "failed": 5,
+      "passed": 13,
+      "elapsed_s": 0.29
+    },
+    "cache_masks_env": {
+      "failed": 1,
+      "elapsed_s": 0.19
+    },
+    "ui_metadata": {
+      "failed": 1,
+      "skipped": 24
+    }
+  },
+  "limitations": [
+    "One-byte temp write+flush+fsync is a receipt for this probe, not remaining user quota",
+    "Project free space is read-only statvfs; project write quota not probed",
+    "Startup gate only: workload cost and runtime adaptation/hysteresis remain P022/P023",
+    "CPU/RAM/swap are observations; unsupported OS sources stay unknown",
+    "Ephemeral MemorySession preserves its no-disk-probe behavior",
+    "No real quota exhaustion, full-suite/CI/Windows/macOS/stress/installer/release/production validation"
+  ]
+}
