@@ -150,6 +150,10 @@ _STATE_FIELDS = frozenset({"schema", "kind", "messages", "step", "protocol_error
 _PENDING_LIMIT_FIELDS = ("steps", "seconds", "cycles")
 
 
+class ResourceDeferred(ToolError):
+    """No child effect has started; keep the existing queue binding for a later issue."""
+
+
 class ChildStateError(ToolError):
     """Typed fail-closed error for local child snapshot restoration."""
 
@@ -671,7 +675,8 @@ class ChildManager:
                  max_spawns_per_call: int = MAX_SPAWNS_PER_CALL,
                  max_live: int = MAX_LIVE_CHILDREN,
                  owner_session_id: str | None = None,
-                 model_restore_validator: Callable[[str], bool] | None = None) -> None:
+                 model_restore_validator: Callable[[str], bool] | None = None,
+                 issue_limit: Callable[[], int] | None = None) -> None:
         self._runner, self._limits, self._depth = runner, limits, depth
         self._rights, self._owner, self._budget = parent_rights, owner, budget
         self._cancel = cancel
@@ -684,6 +689,8 @@ class ChildManager:
             _require_trusted_owner_id(owner, "owner_agent_id")
         self._owner_session_id = owner_session_id
         self._model_restore_validator = model_restore_validator
+        self.issue_limit = issue_limit
+        self._resource_held = False
         self._on_background_result = on_background_result
         # S134-02: workspace нужен только для честной проверки worktree→shared.
         self._workspace = Path(workspace) if workspace is not None else None
@@ -716,6 +723,7 @@ class ChildManager:
         # S133-04: background work; a result is reported to the parent exactly once.
         self._background_threads: dict[str, threading.Thread] = {}
         self._reported_background: set[str] = set()
+        self._requeued_background: set[str] = set()
         self._background_slots = threading.BoundedSemaphore(self._max_parallel)
         self._lock = threading.Lock()
         self._runtime_ctx: Any = None
@@ -1634,7 +1642,10 @@ class ChildManager:
                                     {child_id: self._child_models[child_id]} if child_id in self._child_models else {},
                                     {child_id: True} if self._child_worktrees.get(child_id) else {},
                                     cycle_reserved=False)
-                report = self._results.get(child_id)
+                with self._lock:
+                    if child_id in self._requeued_background:
+                        return
+                    report = self._results.get(child_id)
                 if report is None:
                     report = ChildReport(child_id, role, "фон завершился без отчёта", True, "crash")
         except ToolError as exc:
@@ -2324,9 +2335,24 @@ class ChildManager:
                 raise RuntimeError("cannot join the current child worker")
             thread.join()
 
+    @property
+    def resource_held(self) -> bool:
+        with self._lock:
+            return bool(self._pending) and (self._resource_held or self.issue_limit is not None)
+
+    def _issue_count(self) -> int:
+        value = self.issue_limit() if self.issue_limit is not None else self._max_parallel
+        if type(value) is not int or value < 0:
+            raise ToolError("resource_wait: invalid measured issuance capacity")
+        return min(value, self._max_parallel)
+
     def wait_children(self) -> str:
+        capacity = self._issue_count()
         with self._lock:
             self._spawns_since_wait = 0
+            self._resource_held = bool(self._pending) and capacity < len(self._pending)
+            if self._pending and capacity == 0:
+                return "resource_wait: дети сохранены в очереди; выполните лёгкую работу или продолжите позднее"
             unreported = set(self._background_threads) - self._reported_background
             if not self._pending and not unreported:
                 return "детей нет"
@@ -2341,10 +2367,12 @@ class ChildManager:
                 return "\n".join(lines) if lines else "детей нет"
             if self._pending and self._budget is not None and not self._budget.reserve_cycle(self._limits.cycles):
                 raise ToolError("cycles_exhausted: нет свободного цикла review→fix")
-            batch, self._pending = self._pending, []
-            limits_by_id, self._child_limits = self._child_limits, {}
-            models_by_id, self._child_models = self._child_models, {}
-            worktrees_by_id, self._child_worktrees = self._child_worktrees, {}
+            count = min(len(self._pending), capacity) if self.issue_limit is not None else len(self._pending)
+            batch, self._pending = self._pending[:count], self._pending[count:]
+            ids = {cid for cid, _, _ in batch}
+            limits_by_id = {cid: self._child_limits.pop(cid) for cid in ids if cid in self._child_limits}
+            models_by_id = {cid: self._child_models.pop(cid) for cid in ids if cid in self._child_models}
+            worktrees_by_id = {cid: self._child_worktrees.pop(cid) for cid in ids if cid in self._child_worktrees}
             bg_ids = sorted(unreported, key=_child_order)
         lines = []
         if batch:
@@ -2403,6 +2431,7 @@ class ChildManager:
                 self._finalize(child_id, ChildReport(child_id, role, "cycles_exhausted: нет свободного цикла review→fix", True, "cycles_exhausted", status="failed", reason="cycles_exhausted"))
             raise ToolError("cycles_exhausted: нет свободного цикла review→fix")
         results: dict[str, ChildReport] = {}
+        held: set[str] = set()
         slots = threading.BoundedSemaphore(self._max_parallel)
         with self._lock:
             options_by_id = {cid: self._child_spawn.get(cid) for cid, _, _ in batch}
@@ -2458,6 +2487,8 @@ class ChildManager:
                 if zone is not None:
                     report = self._finalize_zone(child_id, zone, report)
                 results[child_id] = report
+            except ResourceDeferred:
+                held.add(child_id)
             except ToolError as exc:
                 message = str(exc)
                 if message.startswith("worktree_unavailable:"):
@@ -2500,14 +2531,29 @@ class ChildManager:
                     break
                 if self._is_stopped(child_id):
                     continue
+                if self.issue_limit is not None and self._issue_count() == 0:
+                    held.add(child_id)
+                    continue
                 is_writer = is_workspace_writer(rights_by_id[child_id])
                 if is_writer and child_id not in isolated and not worktrees_by_id.get(child_id):
                     # The full read/modify/write sequence owns the shared workspace.
                     join_readers()
-                    if not self._is_stopped(child_id):
+                    if self.issue_limit is not None and self._issue_count() == 0:
+                        held.add(child_id)
+                    elif not self._is_stopped(child_id):
                         work(*item)
                     continue
                 while not self._is_stopped(child_id):
+                    if self.issue_limit is not None:
+                        capacity = self._issue_count()
+                        if capacity == 0:
+                            held.add(child_id)
+                            break
+                        live = sum(thread.is_alive() for thread in started)
+                        if live >= capacity:
+                            for thread in started:
+                                thread.join(timeout=0.02)
+                            continue
                     if not slots.acquire(timeout=0.05):
                         continue
                     try:
@@ -2521,11 +2567,33 @@ class ChildManager:
         finally:
             join_readers()
             if self._budget is not None:
-                self._budget.settle_cycle()
-            # W049-07: guarantee every child in this batch leaves `_live` and has a recorded terminal report
-            # even if thread startup or dispatching raised an unexpected exception.
+                if len(held) == len(batch):
+                    self._budget.release_cycle()
+                else:
+                    self._budget.settle_cycle()
+            # Resource-held entries have no effect/terminal receipt and retain their bindings.
+            with self._lock:
+                for child_id, role, goal in reversed(batch):
+                    if child_id not in held:
+                        continue
+                    self._pending.insert(0, (child_id, role, goal))
+                    options = self._child_spawn.get(child_id)
+                    if options is not None and options.background:
+                        self._child_spawn[child_id] = replace(options, background=False)
+                        self._requeued_background.add(child_id)
+                        self._reported_background.add(child_id)
+                    if child_id in limits_by_id:
+                        self._child_limits[child_id] = limits_by_id[child_id]
+                    if child_id in models_by_id:
+                        self._child_models[child_id] = models_by_id[child_id]
+                    if child_id in worktrees_by_id:
+                        self._child_worktrees[child_id] = worktrees_by_id[child_id]
+                    self._child_resume[child_id] = resume_by_id[child_id]
+                    self._child_rights[child_id] = rights_by_id[child_id]
+                self._resource_held = self._resource_held or bool(held)
+            # Every other unissued child still gets the existing cancellation/error receipt.
             for child_id, role, _ in batch:
-                if child_id not in results:
+                if child_id not in results and child_id not in held:
                     results[child_id] = ChildReport(child_id, role, "остановлено до запуска", True, "stopped")
             for child_id, report in list(results.items()):
                 zone = self._zone_children.get(child_id)
@@ -2535,8 +2603,12 @@ class ChildManager:
                 self._finalize(child_id, report)
         lines = []
         for child_id, _, _ in batch:
+            if child_id in held:
+                continue
             r = self._results[child_id]
             lines.append(_format_report(r))
+        if held:
+            lines.append("resource_wait: не начатые дети сохранены в очереди")
         return "\n".join(lines)
 
 

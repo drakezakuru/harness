@@ -75,7 +75,7 @@ const NON_ACTION_STEP_KINDS = new Set([
   // describe_step emits `step` for journal rows with neither kind nor action.
   "step",
   // Lifecycle, context, policy and progress metadata written through session.append_step().
-  "run_start", "run_resume", "agent_started", "agent_report", "zero_step_preflight", "resource_passport", "resource_admission",
+  "run_start", "run_resume", "agent_started", "agent_report", "zero_step_preflight", "resource_passport", "resource_admission", "resource_issuance",
   "cancel", "preset_applied", "permissions_fixed", "summary_card", "summary_card_failed",
   "progress_heartbeat", "breakage_report",
   "permission_ask", "permission_allowed", "permission_denied", "permission_prompt_user",
@@ -354,7 +354,7 @@ export function projectCycleEvent(previous: CycleRunSnapshot, w: Wire): CycleRun
       if (!r.modelWait?.fallbackTo) r.modelWait = null;
       const reason = str(w.stop_reason, "unknown");
       const partial = w.partial !== false || reason !== "finish" || (typeof w.exit_code === "number" && w.exit_code !== 0);
-      end(!partial ? "completed" : ["finish", "stopped", "deadline", "budget_exceeded", "seconds_exhausted", "verification_failed", "dispute_unresolved"].includes(reason) ? "stopped" : "error", reason, partial);
+      end(!partial ? "completed" : ["finish", "stopped", "deadline", "budget_exceeded", "seconds_exhausted", "verification_failed", "dispute_unresolved", "waiting_resources"].includes(reason) ? "stopped" : "error", reason, partial);
       r.summary = str(w.summary) || null;
       r.claims = [];
       r.idle = "active";

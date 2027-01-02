@@ -1279,6 +1279,77 @@ test("P022: pressure after the provider reply blocks a local child but leaves th
   }
 });
 
+test("P023: a resource-held child survives checkpoint Resume and starts once after stable recovery", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "recovery-"));
+  const workspace = join(root, "recovery-project");
+  const installedCli = process.env.SQWIDIX_CLI;
+  if (!installedCli) throw new Error("Set an absolute installed SQWIDIX_CLI for recovery fixtures");
+  const wrapper = join(root, "recovery-sqwidix");
+  const metrics = join(root, "metrics.json");
+  const epoch = Date.now() / 1000;
+  const observeAt = (offset: number, ram: number) => writeFile(metrics, JSON.stringify({ at: epoch + offset, ram }));
+  await observeAt(0, 8192);
+  await writeFile(wrapper, `#!${join(dirname(installedCli), "python")} -I\nimport json, os, sys, time\nif sys.argv[1:2] == ["sidecar"]:\n    from dataclasses import replace\n    from pathlib import Path\n    from sqwidix import loop\n    from sqwidix.resource_passport import measure_resources\n    def metric():\n        return json.loads(Path(${JSON.stringify(metrics)}).read_text())\n    class Clock:\n        def time(self):\n            return metric()["at"]\n        def __getattr__(self, name):\n            return getattr(time, name)\n    def observe(workspace):\n        row = metric()\n        return replace(measure_resources(workspace), observed_at=row["at"], cpu_count=8, load1=0.0, ram_total_bytes=16384*1024*1024, ram_available_bytes=row["ram"]*1024*1024)\n    loop.time = Clock()\n    loop.measure_resources = observe\n    from sqwidix.cli import main\n    raise SystemExit(main(sys.argv[1:]))\nos.execv(${JSON.stringify(installedCli)}, [${JSON.stringify(installedCli)}, *sys.argv[1:]])\n`, { mode: 0o700 });
+  const mock = await localModel([
+    { action: "spawn", params: { role: "researcher", goal: "Inspect the held fixture", task_id: "held-fixture" } },
+    { action: "wait_children", params: {}, beforeSend: () => observeAt(1, 16) },
+    { action: "read", params: { path: "message.txt" }, expects: "resource_wait" },
+    { ...finish("Only the light read was completed; the child remains queued"), expects: initial.trim() },
+    { action: "wait_children", params: {}, beforeSend: () => observeAt(100, 8192) },
+    { action: "wait_children", params: {}, beforeSend: () => observeAt(105, 8192), expects: "resource_wait" },
+    finish("Held fixture inspected"),
+    finish("Held child receipt collected"),
+  ]);
+  let native: NativeSession | undefined;
+  try {
+    await mkdir(workspace);
+    await writeFile(join(workspace, "message.txt"), initial);
+    process.env.SQWIDIX_CLI = wrapper;
+    try { native = await launch(root, workspace, mock.profile); }
+    finally { process.env.SQWIDIX_CLI = installedCli; }
+    const { page } = native;
+    await configure(page, workspace, mock.profile);
+    await start(page, "Ask a local researcher to inspect the fixture; keep queued work if resources are unavailable", false);
+    await observed(native, "permission.request");
+    await openCycleDetails(page);
+    await permission(page).getByRole("button", { name: "Allow", exact: true }).click();
+    const paused = await observed(native, "finished");
+    expect(paused).toMatchObject({ partial: true, stop_reason: "waiting_resources" });
+    await expect(status(page)).toContainText("Waiting for resources");
+    const checkpointPath = join(native.userData, "sessions", String(paused.session), "checkpoint.json");
+    const checkpoint = JSON.parse(await readFile(checkpointPath, "utf8")) as Frame;
+    expect(checkpoint.finished).toBe(false);
+    expect((checkpoint.resource_governor as Frame).slots).toBe(0);
+    const queue = (checkpoint.children as Frame).queue as unknown[][];
+    expect(queue).toHaveLength(1);
+    expect((await native.events()).filter(row => row.event === "child_spawned")).toHaveLength(0);
+    await status(page).getByRole("button", { name: "Resume", exact: true }).click();
+    const resumed = await observed(native, "cycle.resumed");
+    const done = await observed(native, "finished", row => row.seq !== paused.seq);
+    expect(done).toMatchObject({ partial: false, stop_reason: "finish", cycle: paused.cycle, session: paused.session });
+    expect(resumed.session).toBe(paused.session);
+    const events = await native.events();
+    const starts = events.filter(row => row.event === "child_spawned");
+    const finalCheckpoint = JSON.parse(await readFile(checkpointPath, "utf8")) as Frame;
+    const journal = (await readFile(join(dirname(checkpointPath), "session.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line) as Frame);
+    expect(starts).toHaveLength(1);
+    const engineStarts = journal.filter(row => row.kind === "agent_started" && row.agent === queue[0]![0]);
+    expect(engineStarts).toHaveLength(1);
+    expect(starts[0]!.child_id).toBe(queue[0]![0]);
+    expect(events.filter(row => row.event === "cycle.started")).toHaveLength(1);
+    expect(events.filter(row => row.event === "cycle.resumed")).toHaveLength(1);
+    expect((finalCheckpoint.children as Frame).queue).toEqual([]);
+    expect(mock.calls).toEqual(["spawn", "wait_children", "read", "finish", "wait_children", "wait_children", "finish", "finish"]);
+    expect(mock.problems).toEqual([]);
+    expect(await readFile(join(workspace, "message.txt"), "utf8")).toBe(initial);
+    console.log("P023 Desktop recovery", JSON.stringify({ beforePressure: 8192, pressure: 16, heldChild: queue[0]![0], sameSession: done.session === paused.session, childStarts: starts.length, resumeCount: 1, providerPosts: mock.calls.length }));
+  } finally {
+    process.env.SQWIDIX_CLI = installedCli;
+    try { await native?.app.close(); }
+    finally { await mock.close(); await rm(root, { recursive: true, force: true }); }
+  }
+});
+
 test("P001: direct S through Electron and the installed local sidecar", async () => directS());
 
 test("P010: keyboard receipt distinguishes a failed S test from a completed edit", async () => directS(undefined, true));

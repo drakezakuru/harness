@@ -86,6 +86,9 @@ export function formatTerminalHeadline(
   if (stopReason === "seconds_exhausted") {
     return language === "ru" ? "Лимит времени исчерпан" : "Time limit reached";
   }
+  if (stopReason === "waiting_resources") {
+    return language === "ru" ? "Ожидание ресурсов" : "Waiting for resources";
+  }
   if (stopReason === "verification_failed") {
     return language === "ru" ? "Проверки не пройдены" : "Verification failed";
   }

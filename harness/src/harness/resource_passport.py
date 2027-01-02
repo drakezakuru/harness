@@ -11,6 +11,7 @@ import math
 import os
 import re
 import tempfile
+import threading
 import time
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -147,6 +148,92 @@ class ResourcePassport:
     def to_dict(self, *, now: float) -> dict[str, Any]:
         return {**asdict(self), "age_s": self.age_s(now), "fresh": self.is_fresh(now),
                 "launch_blocker": self.launch_blocker(now), "project_write_tested": False}
+
+
+@dataclass(frozen=True)
+class ResourceIssuance:
+    slots: int
+    limited: bool
+    reason: str | None
+
+
+class ResourceGovernor:
+    """Local pending-work issuance, not a reservation or a running-process killer."""
+
+    def __init__(self, *, max_slots: int = 4) -> None:
+        if type(max_slots) is not int or max_slots < 1:
+            raise ValueError("max_slots must be a positive integer")
+        self.max_slots = max_slots
+        self._slots = max_slots
+        self._limited = False
+        self._last_observed: float | None = None
+        self._last_now: float | None = None
+        self._last_unique_now: float | None = None
+        self._healthy_since: float | None = None
+        self._lock = threading.Lock()
+
+    def state(self) -> dict[str, Any]:
+        with self._lock:
+            return {"schema": 1, "slots": self._slots, "limited": self._limited, "max_slots": self.max_slots}
+
+    def restore(self, state: Any) -> None:
+        if (not isinstance(state, dict) or set(state) != {"schema", "slots", "limited", "max_slots"}
+                or type(state["schema"]) is not int or state["schema"] != 1
+                or type(state["max_slots"]) is not int or state["max_slots"] < 1
+                or type(state["slots"]) is not int or not 0 <= state["slots"] <= state["max_slots"]
+                or type(state["limited"]) is not bool
+                or state["limited"] != (state["slots"] < state["max_slots"])):
+            raise ValueError("invalid resource governor checkpoint")
+        with self._lock:
+            self._limited = state["limited"] or state["max_slots"] != self.max_slots
+            # Capacity and a healthy streak are observations, never restored authority.
+            self._slots = 0 if self._limited else self.max_slots
+            self._last_observed = self._last_now = self._last_unique_now = self._healthy_since = None
+
+    def observe(self, resources: ResourcePassport, now: float) -> ResourceIssuance:
+        with self._lock:
+            return self._observe(resources, now)
+
+    def _observe(self, resources: ResourcePassport, now: float) -> ResourceIssuance:
+        cost = RESOURCE_COSTS["child"]
+        blocker = resources.headroom_blocker(cost, now)
+        if (blocker is not None or (self._last_now is not None and now < self._last_now)):
+            self._slots, self._limited = 0, True
+            self._healthy_since = None
+            self._last_observed = self._last_now = self._last_unique_now = None
+            return ResourceIssuance(0, True, blocker or "resource_clock_regressed")
+        duplicate = self._last_observed is not None and resources.observed_at <= self._last_observed
+        gap = (self._last_unique_now is not None and now - self._last_unique_now > RESOURCE_TTL_S
+               or self._last_observed is not None and resources.observed_at - self._last_observed > RESOURCE_TTL_S)
+        self._last_now = now
+        if duplicate:
+            return ResourceIssuance(self._slots, self._limited, "resource_recovering" if self._limited else None)
+        self._last_observed, self._last_unique_now = resources.observed_at, now
+        available = resources.ram_available_bytes
+        cpu_free = max(0.0, resources.cpu_count - 0.25 - resources.load1)
+        cap = min(self.max_slots, max(0, (available // _MIB - 512) // cost.ram_mb),
+                  int(cpu_free * 1000 // cost.cpu_millicores))
+        if cap < self._slots:
+            self._slots, self._limited = cap, True
+            self._healthy_since = None
+        if not self._limited:
+            return ResourceIssuance(self._slots, False, None)
+        # A wider exit margin prevents measurements near the admission floor flapping.
+        next_slots = self._slots + 1
+        stable = (available >= (512 + 256 + next_slots * cost.ram_mb) * _MIB
+                  and cpu_free >= next_slots * cost.cpu_millicores / 1000 + 0.25)
+        if not stable or gap:
+            self._healthy_since = now if stable else None
+        elif self._healthy_since is None:
+            self._healthy_since = now
+        elif now - self._healthy_since >= 5.0:
+            self._slots = min(cap, self._slots + 1)
+            next_slots = self._slots + 1
+            next_stable = (available >= (512 + 256 + next_slots * cost.ram_mb) * _MIB
+                           and cpu_free >= next_slots * cost.cpu_millicores / 1000 + 0.25)
+            self._healthy_since = now if next_stable else None
+            self._limited = self._slots < self.max_slots
+        return ResourceIssuance(self._slots, self._limited, "resource_recovering" if self._limited else None)
 
 
 def _filesystem_space(path: Path) -> tuple[int | None, int | None]:

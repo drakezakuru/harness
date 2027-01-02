@@ -143,6 +143,36 @@ describe("protocol contract & Golden JSONL corpus", () => {
     expect(() => tracker.accept({ event: "step", seq: 45, event_id: "gap" })).toThrow();
   });
 
+  it("P023 resource wait is a resumable partial terminal, not a model failure", () => {
+    const paused = { v: 1, event: "finished", event_id: "resource-finish", seq: 3,
+      cycle: "c-resource", session: "s-resource", agent: "root", ts: "2027-01-02T00:00:00Z",
+      summary: "Queued work retained", partial: true, stop_reason: "waiting_resources", exit_code: 1 };
+    expect(() => validateEventEnvelope(paused)).not.toThrow();
+    expect(reduceCycleState("running", paused)).toEqual({ state: "stopped", partial: true });
+    let run = projectCycleEvent(newRealRun("c-resource", "folder"), { event: "checkpoint", seq: 1, durable: true, step: 2 });
+    run = projectCycleEvent(run, paused);
+    expect(run.state).toBe("stopped");
+    expect(run.isPausedWithCheckpoint).toBe(true);
+    expect(run.stopReason).toBe("waiting_resources");
+  });
+
+  it("P023 task-bound legacy child events do not create stream gaps before the child feed", () => {
+    const base = { v: 1, cycle: "c-task-child", session: "s-task-child", agent: "root", ts: "2027-01-02T00:00:00Z" };
+    const frames = [
+      { ...base, event: "child.started", seq: 1, event_id: "start-legacy", child_id: "root.1", parent: "root", role: "researcher", goal: "fixture", background: false, task_id: "held-task" },
+      { ...base, event: "child_spawned", seq: 2, event_id: "start-feed", child_id: "root.1", parent: "root", role: "researcher", goal: "fixture", color: "teal", model: "inherit" },
+      { ...base, event: "child.finished", seq: 3, event_id: "done-legacy", child_id: "root.1", status: "completed", summary: "Fixture read", stop_reason: "finish", partial: false, task_id: "held-task" },
+      { ...base, event: "child_finished", seq: 4, event_id: "done-feed", child_id: "root.1", state: "completed", summary: "Fixture read" },
+    ];
+    const tracker = new SequenceTracker();
+    for (const frame of frames) {
+      const normalized = normalizeAndValidateEvent(frame);
+      expect(tracker.accept(normalized)).toBe("ok");
+    }
+    expect(tracker.hasGap).toBe(false);
+    expect(() => validateEventEnvelope({ ...frames[0], untrusted_extra: true })).toThrow();
+  });
+
   it("enforces terminal truth table unambiguously (SID-09)", () => {
     expect(reduceCycleState("running", { event: "finished", partial: false, stop_reason: "finish" })).toEqual({
       state: "completed",

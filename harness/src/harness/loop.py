@@ -26,7 +26,7 @@ from harness.approvals import ApprovalPolicy
 from harness.anti_lazy import ANTI_LAZY_TEXT
 from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReport, BreakageReporter, action_for
 from harness.children import ALWAYS, ROLES, ChildManager, ChildReport, ChildStrategy
-from .children import (ChildStateError, _brief_goal, _require_trusted_owner_id, _validate_isolation_note, child_finished_state,
+from .children import (ChildStateError, ResourceDeferred, _brief_goal, _require_trusted_owner_id, _validate_isolation_note, child_finished_state,
                        child_spawned_payload, child_step_detail, child_step_kind, child_summary_text,
                        is_workspace_writer, normalize_brief)
 from harness.code_search import ReadTracker
@@ -160,7 +160,7 @@ from .crash_recovery import recover_interrupted_session
 from .edit_hints import edit_hint
 from .file_claims import FileClaimStore
 from .preflight import detect as detect_preflight
-from .resource_passport import action_resource_cost, measure_resources, validate_resource_refusals
+from .resource_passport import ResourceGovernor, action_resource_cost, measure_resources, validate_resource_refusals
 from .sprint_mode import SprintPacer
 from .safety import DestructiveRefusalGuard, SHELL_ACTION_TYPES
 from .secret_paths import assert_write_path_allowed
@@ -207,7 +207,7 @@ FATAL_REASONS = {"protocol_errors": "5 ошибок протокола подр�
                   "crash": "падение харнесса", "model_error": "модель не ответила",
                   # S136-05: tools kept missing the per-call deadline (see harness.execution).
                   "tool_timeouts": "подряд истекли таймауты инструментов"}
-QUIET_REASONS = {"finish", "stopped", "waiting_children", "permission_required", "secret_required", "input_required"}
+QUIET_REASONS = {"finish", "stopped", "waiting_children", "waiting_resources", "permission_required", "secret_required", "input_required"}
 # S137-31: автономный запуск (goal/auto/spawn) в недоверенной папке не начинается.
 TRUST_REQUIRED_TEXT = (
     "Рабочая папка {workspace} не помечена доверенной: автономный режим (goal/auto/spawn) "
@@ -729,6 +729,8 @@ class Shared:
         self.heartbeat = heartbeat
         self.cfg, self.model, self.bridge, self.session, self.budget = cfg, model, bridge, session, budget
         self.workspace = Path(cfg.workspace.root)
+        self.resource_governor = ResourceGovernor(max_slots=cfg.subagents.max_parallel)
+        self.resource_reason: str | None = None
         # S132-07/S135-12: policy is parsed once from the trusted host config.
         # A1-Z2: каждое решение политики (deny/ask/allow, загрузка правил) пишется
         # в session.jsonl — без параметров действий и тел секретов.
@@ -1220,6 +1222,7 @@ class AgentLoop:
                                     recipe_dir=recipe_dir,
                                     owner_session_id=owner_session_id,
                                     model_restore_validator=self._restore_model_supported,
+                                    issue_limit=self._resource_issue_limit,
                                     on_background_result=self._on_background_result,
                                     on_child_event=self._record_child_event,
                                     **({"max_parallel": sub_cfg.max_parallel,
@@ -1259,9 +1262,10 @@ class AgentLoop:
             isolation_note = _validate_isolation_note(isolation_note)
         resource_action = Action("spawn", {"role": role, "goal": goal, "target": "local",
                                            **({"task_id": task_id} if task_id is not None else {})})
+        if not background and self._resource_issue_limit() == 0:
+            raise ResourceDeferred("resource_wait: child retained before execution")
         if not self._admit_resource_action(resource_action):
-            return ChildReport(child_id, role, "Ребёнок не запущен: недостаточно измеренного запаса ресурсов.",
-                               True, "error", report={"limitations": "resource_admission_denied"})
+            raise ResourceDeferred("resource_wait: child retained before execution")
         # Pre-creation observer delivery: a raising observer must not leak a worktree/branch.
         if self.s.child_observer is not None:
             self.s.child_observer("child.started", {
@@ -1509,6 +1513,7 @@ class AgentLoop:
                 "jev": self.gate.state(), "jev_metrics": self.s.metrics.snapshot(),
                 "recent": [{"action": r.action, "summary": r.summary} for r in self.recent],
                 "resource_refusals": self._resource_refusal_state(),
+                **({"resource_governor": self.s.resource_governor.state()} if self.is_root else {}),
                 "applied_steers": list(self._applied_steers[-MAX_APPLIED_IDS:]),
                 "unacked_steers": list(self._unacked_steers),
                 "write_seq": self._write_seq,
@@ -1555,6 +1560,11 @@ class AgentLoop:
             raise SessionError("повреждено состояние ресурсных отказов") from None
         with self._resource_lock:
             self._resource_refusals = refusals
+        if self.is_root and "resource_governor" in cp:
+            try:
+                self.s.resource_governor.restore(cp["resource_governor"])
+            except ValueError:
+                raise SessionError("повреждено состояние ресурсной паузы") from None
         self.gate.restore(cp.get("jev"))
         if self.children is not None:
             try:
@@ -2088,6 +2098,10 @@ class AgentLoop:
             })
         self._stop_heartbeat()  # drain an in-flight report before writing the terminal event
         self._drain_owned_workers()
+        if reason == "finish" and isinstance(self.children, ChildManager) and self.children.resource_held:
+            reason, partial = "waiting_resources", True
+            limitations = "; ".join(filter(None, (limitations, "resource_wait: не начатые дети сохранены в очереди",
+                                                 self.s.resource_reason)))
         with self._resource_lock:
             resource_reasons = sorted(set(self._resource_refusals.values()))
         if resource_reasons:
@@ -3431,6 +3445,18 @@ class AgentLoop:
                 identity["goal"] = goal
             action = Action("spawn", identity)
         return hashlib.sha256(action.key().encode("utf-8")).hexdigest()
+
+    def _resource_issue_limit(self) -> int:
+        observation = measure_resources(self.s.workspace)
+        now = time.time()
+        issuance = self.s.resource_governor.observe(observation, now)
+        self.s.resource_reason = issuance.reason
+        self.s.session.append_step({
+            "agent": self.agent_id, "step": self.step, "kind": "resource_issuance",
+            "slots": issuance.slots, "limited": issuance.limited, "reason": issuance.reason,
+            "resources": observation.to_dict(now=now),
+        })
+        return issuance.slots
 
     def _resource_refusal_state(self) -> dict[str, str]:
         with self._resource_lock:

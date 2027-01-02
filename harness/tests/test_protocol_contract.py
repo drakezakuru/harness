@@ -56,6 +56,14 @@ def test_background_question_events_keep_existing_waits_and_validate_the_marker(
             validate_event({**event, "background": value})
 
 
+def test_resource_wait_is_a_resumable_partial_terminal_not_a_model_failure() -> None:
+    event = {"v": 1, "event": "finished", "event_id": "resource-finish", "seq": 1,
+             "cycle": "c-resource", "session": "s-resource", "agent": "root", "ts": "2027-01-02T00:00:00Z",
+             "summary": "Queued work retained", "partial": True, "stop_reason": "waiting_resources", "exit_code": 1}
+    validate_event(event)
+    assert reduce_cycle_state("running", event) == ("stopped", True)
+
+
 def test_host_alias_normalization_produces_canonical_output() -> None:
     for aliased in _load_jsonl("aliases.jsonl"):
         norm = normalize_host_input(aliased)

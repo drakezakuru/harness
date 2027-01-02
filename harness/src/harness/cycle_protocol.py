@@ -38,7 +38,7 @@ STOPPED_REASONS = frozenset({
 FINISHED_STOP_REASONS = frozenset({
     "finish", "stopped", "deadline", "budget_exceeded", "seconds_exhausted",
     "verification_failed", "dispute_unresolved", "error", "model_error",
-    "protocol_errors", "child_crash", "no_progress",
+    "protocol_errors", "child_crash", "no_progress", "waiting_resources",
 })
 CHILD_COLORS = frozenset({"teal", "violet", "orange", "blue", "pink", "green", "red", "yellow"})
 CHILD_STEP_KINDS = frozenset({"thought", "cmd", "read", "search", "edit", "text"})
@@ -591,7 +591,7 @@ def reduce_cycle_state(current_state: str, event: dict[str, Any]) -> tuple[str, 
                 return "completed", False
             return "error", True
         # partial == True
-        if sr in ("finish", "stopped", "deadline", "budget_exceeded", "seconds_exhausted", "verification_failed", "dispute_unresolved"):
+        if sr in ("finish", "stopped", "deadline", "budget_exceeded", "seconds_exhausted", "verification_failed", "dispute_unresolved", "waiting_resources"):
             return "stopped", True
         return "error", True
 

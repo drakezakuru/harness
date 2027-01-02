@@ -73,6 +73,7 @@ export const FINISHED_STOP_REASONS = new Set([
   "model_error",
   "protocol_errors",
   "child_crash",
+  "waiting_resources",
 ]);
 
 export const ALIAS_FORBIDDEN_IN_OUTPUT = new Set([
@@ -108,8 +109,8 @@ export const EVENT_SPECIFIC_FIELDS: Record<string, ReadonlySet<string>> = {
   "stage.finished": new Set(["stage", "status", "summary", "evidence", "not_checked", "files"]),
   step: new Set(["step", "action", "phase", "note"]),
   "step.aborted": new Set(["step", "action", "effect", "reason"]),
-  "child.started": new Set(["child_id", "parent", "role", "goal", "background", "max_turns"]),
-  "child.finished": new Set(["child_id", "status", "summary", "stop_reason", "partial"]),
+  "child.started": new Set(["child_id", "parent", "role", "goal", "background", "max_turns", "task_id"]),
+  "child.finished": new Set(["child_id", "status", "summary", "stop_reason", "partial", "task_id"]),
   waiting_children: new Set(),
   // Contract 2 (0.1.4.6): live subagent events; only added, the dotted child.* events above stay unchanged.
   child_spawned: new Set(["child_id", "parent", "role", "goal", "color", "model"]),
@@ -285,7 +286,8 @@ export function reduceCycleState(
       sr === "budget_exceeded" ||
       sr === "seconds_exhausted" ||
       sr === "verification_failed" ||
-      sr === "dispute_unresolved"
+      sr === "dispute_unresolved" ||
+      sr === "waiting_resources"
     ) {
       return { state: "stopped", partial: true };
     }

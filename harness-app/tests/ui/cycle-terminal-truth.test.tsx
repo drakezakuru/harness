@@ -10,6 +10,8 @@ describe("Cycle terminal truth table", () => {
     expect(formatTerminalHeadline("stopped", true, "budget_exceeded", "en")).toBe("Budget exceeded");
     expect(formatTerminalHeadline("stopped", true, "seconds_exhausted", "en")).toBe("Time limit reached");
     expect(formatTerminalHeadline("stopped", true, "verification_failed", "en")).toBe("Verification failed");
+    expect(formatTerminalHeadline("stopped", true, "waiting_resources", "en")).toBe("Waiting for resources");
+    expect(formatTerminalHeadline("stopped", true, "waiting_resources", "ru")).toBe("Ожидание ресурсов");
     expect(formatTerminalHeadline("error", true, "model_error", "en")).toBe("Model error");
     expect(formatTerminalHeadline("error", true, "provider_circuit_open", "ru")).toBe("Ошибка модели после повторов");
     expect(formatTerminalHeadline("crashed", true, undefined, "en")).toMatch(/Crashed/i);

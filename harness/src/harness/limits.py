@@ -188,6 +188,13 @@ class Budget:
             self._reserved_cycles -= 1
             self._cycles += 1
 
+    def release_cycle(self) -> None:
+        """Return an unused round reservation; no child effect has begun."""
+        with self._lock:
+            if self._reserved_cycles <= 0:
+                raise RuntimeError("cycle reservation was not held")
+            self._reserved_cycles -= 1
+
     @property
     def cycles(self) -> int:
         with self._lock:

@@ -477,7 +477,9 @@ def test_worktree_child_gets_isolated_directory_and_error_is_not_silent(tmp_path
     assert not any(row.get("kind") == "child_worktree_failed" for row in steps)
 
 
-def test_worktree_failure_is_journaled_and_falls_back_visibly(tmp_path: Path) -> None:
+def test_worktree_failure_is_journaled_and_falls_back_visibly(tmp_path: Path, monkeypatch) -> None:
+    # The private stand may live below another Git repository; this marker is not one.
+    monkeypatch.setenv("GIT_CEILING_DIRECTORIES", str(tmp_path))
     cfg = make_config(tmp_path)
     ws = Path(cfg.workspace.root)
     ws.mkdir(parents=True)

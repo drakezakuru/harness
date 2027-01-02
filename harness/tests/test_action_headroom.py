@@ -67,8 +67,11 @@ def test_queued_child_is_admitted_again_when_it_actually_starts(tmp_path, monkey
     report = run_task(cfg, deps, "Inspect with a queued child", "queued-headroom")
     assert child_calls == [], "a reservation in the pending queue is not host capacity at execution"
     assert report.partial and "resource_ram_headroom" in report.limitations
+    assert report.stop_reason == "waiting_resources"
     rows = [json.loads(line) for line in (Path(cfg.session.dir) / "queued-headroom/session.jsonl").read_text().splitlines()]
-    assert any(row.get("kind") == "resource_admission" and not row["granted"] and row["profile"] == "child" for row in rows)
+    assert any(row.get("kind") == "resource_issuance" and row["slots"] == 0
+               and row["reason"] == "resource_ram_headroom" for row in rows)
+    assert Session(Path(cfg.session.dir), "queued-headroom").read_checkpoint()["children"]["queue"]
 
 
 def test_resource_refusal_survives_resume_without_replaying_the_blocked_action(tmp_path, monkeypatch):
@@ -150,10 +153,12 @@ def test_successful_queued_retry_clears_the_actual_child_start_refusal(tmp_path,
     workspace = Path(cfg.workspace.root)
     workspace.mkdir()
     measured = measure_resources(workspace)
+    now = {"value": time.time()}
     pressure = {"low": False}
     child_calls = []
+    monkeypatch.setattr("harness.loop.time.time", lambda: now["value"])
     monkeypatch.setattr("harness.loop.measure_resources", lambda _workspace: replace(
-        measured, observed_at=time.time(), cpu_count=8, load1=0.0,
+        measured, observed_at=now["value"], cpu_count=8, load1=0.0,
         ram_available_bytes=(16 if pressure["low"] else 8192) * 1024 * 1024))
 
     def reply(messages):
@@ -161,13 +166,16 @@ def test_successful_queued_retry_clears_the_actual_child_start_refusal(tmp_path,
             child_calls.append(True)
             return act("finish", summary="Fixture inspected")
         turn = sum(message["role"] == "assistant" for message in messages)
-        if turn in (0, 2):
-            pressure["low"] = False
+        if turn == 0:
             return act("spawn", role="researcher", goal="Inspect the same fixture", **options)
-        if turn in (1, 3):
-            pressure["low"] = turn == 1
+        if turn == 1:
+            pressure["low"] = True
             return act("wait_children")
-        return act("finish", summary="The retried child completed")
+        if turn in (2, 3):
+            pressure["low"] = False
+            now["value"] += 5.0
+            return act("wait_children")
+        return act("finish", summary="The held child completed")
 
     deps, _ = make_deps(FakeModel(reply), FakeBridge())
     report = run_task(cfg, deps, "Retry a denied queued child", "queued-retry")
