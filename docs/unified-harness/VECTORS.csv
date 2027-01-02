@@ -300,8 +300,8 @@ River,TV-WARP-13,409,U4,,triage,pending,,P040
 River,TV-WARP-14,410,U4,,triage,pending,,P040
 River,TV-WARP-15,411,U4,,triage,pending,,P040
 River,TV-WARP-16,412,U4,,triage,pending,,P040
-River,TV-WARP-17,413,U4,,triage,pending,,P026
-River,TV-WARP-18,414,U4,,triage,pending,,P026
+River,TV-WARP-17,413,U4,R22,na,not_applicable,docs/sqwidix-v0.1.7.8/WORK.md#индивидуальный-разбор: River SetParent/SetWaiting and waitingFor phone_indicator/sidebar_pending topology are not compact child task context; own project isolation and parent Resume checked separately,P026
+River,TV-WARP-18,414,U4,R22,na,not_applicable,docs/sqwidix-v0.1.7.8/WORK.md#индивидуальный-разбор: Chief-of-Staff delegate-only state/notify_recipient/owner_alert/nonblocking ask_question contracts are not own brief or role authority; no foreign delegate API introduced,P026
 River,TV-PLAN-01,443,U4,R12,mapped,not_applicable,different: GoalSpec и проверки вместо River Plan JSON и enum | H/goal.py:63; T/test_phase_h_plan.py:180; 2ef6159 + docs/sqwidix-v0.1.5.7/WORK.md,P005
 River,TV-PLAN-02,444,U4,R12,mapped,not_applicable,different: локальная проверка свежего файла; чужой лимит 2 MiB не переносится | H/goal.py:63; T/test_phase_h_plan.py:180; 2ef6159 + docs/sqwidix-v0.1.5.7/WORK.md,P005
 River,TV-PLAN-03,445,U4,R12,mapped,not_applicable,na: флаги unread/archive и HTML Brief не часть приёмки результата | H/goal.py:63; T/test_phase_h_plan.py:180; 2ef6159 + docs/sqwidix-v0.1.5.7/WORK.md,P005

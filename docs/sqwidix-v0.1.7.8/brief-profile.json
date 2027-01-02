@@ -1,0 +1,530 @@
+{
+  "schema": 1,
+  "card": "P026",
+  "version_candidate": "0.1.7.8",
+  "base_commit": "dbb68d734142d1eb4712a829edfccb9c73ec52de",
+  "product_commit": "3fd75a4f4a47172d7c52b157bbc432fbde6c177e",
+  "environment": {
+    "python": "3.14.6",
+    "pytest": "9.2.0",
+    "node": "24.22.3",
+    "vitest": "5.0.5",
+    "electron": "45.0.0",
+    "platform": "Linux",
+    "provider": "127.0.0.1 synthetic only",
+    "private_home_temp": true
+  },
+  "entry": "installed ordinary sidecar, explicit fresh-process parent Resume, real Electron composer/Allow",
+  "change": {
+    "existing": "normalized goal/files/done_when/checks, separate child conversation, workspace-keyed project facts",
+    "new": "request-time effective tools/permission/remaining seconds+steps/result format after model lock and before exact query journal",
+    "lifetime": "not saved in child history or pinned system; rebuilt per invocation including retry and Resume",
+    "authority": "metadata grants nothing; existing safety/permissions/soft-final unchanged"
+  },
+  "red": {
+    "brief-red.out": {
+      "path": "brief-red.out",
+      "bytes": 2116,
+      "sha256": "ef9158eddd654a43420f2e38c669f2363109f44a93381b6c1b7e95fa9165e7e3",
+      "summary": "3 failed, 2 passed in 1.13s"
+    },
+    "python-final.out": {
+      "path": "python-final.out",
+      "bytes": 1040,
+      "sha256": "303f8feb861ef9ab5928831079d5b0216c76eec36d406967581e506a06750a61",
+      "summary": "1 failed, 190 passed in 81.24s (0:01:21)"
+    }
+  },
+  "python_selected": {
+    "path": "python-final2.out",
+    "bytes": 271,
+    "sha256": "4c35629fa09e062dd15d209e9d84f03126d660506fae9a88833562491dcd121a",
+    "summary": "191 passed in 81.69s (0:01:21)"
+  },
+  "focused_first": {
+    "path": "brief-green-first.out",
+    "bytes": 100,
+    "sha256": "dd81b5df9e3984f47962ac6f8489255df25550dda3a9c30495f1803e70f5b893",
+    "summary": "44 passed in 25.97s"
+  },
+  "boundaries": {
+    "path": "brief-boundaries.out",
+    "bytes": 98,
+    "sha256": "d2aae8816fdb0524bf22ed536f86bba3cb6abf66d8bfe715ee1d3a336f204d4f",
+    "summary": "9 passed in 1.50s"
+  },
+  "focused_and_boundaries_overlap_final": true,
+  "ui_selected": {
+    "path": "ui-final.out",
+    "bytes": 2430,
+    "sha256": "4545702312834eb9021c37490860962b03ecee1cc8cb9ef4bd73aa174551efd8",
+    "passed": 80,
+    "files": 7,
+    "duration_s": 8.83
+  },
+  "native": {
+    "path": "native-first.out",
+    "bytes": 3885,
+    "sha256": "acbefe292ef72819e209b62628d3a48bd70e8f1216c1c7d9570a9c3d4ec71c0e",
+    "summary": "8 passed (47.3s)",
+    "cases": [
+      "P017 close/reopen",
+      "P023 resource Resume",
+      "P024 mini healthy",
+      "P024 mini401",
+      "P025 solo",
+      "P025 accepted",
+      "P026 brief",
+      "P001 S"
+    ],
+    "observation": [
+      {
+        "providerPosts": 6,
+        "childStarts": 1,
+        "childRequests": 2,
+        "parentChatAbsent": true,
+        "effectiveReadOnly": true,
+        "freshBudget": true
+      }
+    ]
+  },
+  "installed": {
+    "schema": 1,
+    "card": "P026",
+    "profiles": [
+      {
+        "case": "brief",
+        "provider_posts": 7,
+        "child_starts": 1,
+        "child_requests": 2,
+        "contracts": [
+          {
+            "allowed_tools": [
+              "code_map",
+              "code_search",
+              "finish",
+              "grep",
+              "jev_ask",
+              "read",
+              "search_files",
+              "search_text",
+              "skill_view",
+              "stage_finish",
+              "stage_start",
+              "todo_read",
+              "todo_write"
+            ],
+            "permission_mode": "full",
+            "remaining_seconds": 39.1157249440148,
+            "remaining_steps": 6,
+            "result_format": "finish.params: summary, partial, limitations; report — по схеме роли"
+          },
+          {
+            "allowed_tools": [
+              "code_map",
+              "code_search",
+              "finish",
+              "grep",
+              "jev_ask",
+              "read",
+              "search_files",
+              "search_text",
+              "skill_view",
+              "stage_finish",
+              "stage_start",
+              "todo_read",
+              "todo_write"
+            ],
+            "permission_mode": "full",
+            "remaining_seconds": 39.02868355001556,
+            "remaining_steps": 5,
+            "result_format": "finish.params: summary, partial, limitations; report — по схеме роли"
+          }
+        ],
+        "receipts": [
+          {
+            "partial": false,
+            "stop_reason": "finish"
+          }
+        ],
+        "status_child_counts_by_process": [
+          1
+        ],
+        "exact_query_journal_match": true,
+        "parent_context_not_copied": true,
+        "other_project_notes_absent": true,
+        "resumed_child_receipts_once": false,
+        "integration": "42 observed"
+      },
+      {
+        "case": "M-parent-reconnect",
+        "provider_posts": 13,
+        "child_starts": 2,
+        "child_requests": 6,
+        "contracts": [
+          {
+            "allowed_tools": [
+              "code_map",
+              "code_search",
+              "edit",
+              "finish",
+              "grep",
+              "jev_ask",
+              "read",
+              "search_files",
+              "search_text",
+              "skill_view",
+              "stage_finish",
+              "stage_start",
+              "write"
+            ],
+            "permission_mode": "full",
+            "remaining_seconds": 53.658207800006494,
+            "remaining_steps": 30,
+            "result_format": "finish.params: summary, partial, limitations; report — по схеме роли"
+          },
+          {
+            "allowed_tools": [
+              "code_map",
+              "code_search",
+              "edit",
+              "finish",
+              "grep",
+              "jev_ask",
+              "read",
+              "search_files",
+              "search_text",
+              "skill_view",
+              "stage_finish",
+              "stage_start",
+              "write"
+            ],
+            "permission_mode": "full",
+            "remaining_seconds": 53.49809202499455,
+            "remaining_steps": 29,
+            "result_format": "finish.params: summary, partial, limitations; report — по схеме роли"
+          },
+          {
+            "allowed_tools": [
+              "code_map",
+              "code_search",
+              "edit",
+              "finish",
+              "grep",
+              "jev_ask",
+              "read",
+              "search_files",
+              "search_text",
+              "skill_view",
+              "stage_finish",
+              "stage_start",
+              "write"
+            ],
+            "permission_mode": "full",
+            "remaining_seconds": 53.16765324200969,
+            "remaining_steps": 28,
+            "result_format": "finish.params: summary, partial, limitations; report — по схеме роли"
+          },
+          {
+            "allowed_tools": [
+              "code_map",
+              "code_search",
+              "edit",
+              "finish",
+              "grep",
+              "jev_ask",
+              "read",
+              "search_files",
+              "search_text",
+              "skill_view",
+              "stage_finish",
+              "stage_start",
+              "write"
+            ],
+            "permission_mode": "full",
+            "remaining_seconds": 52.741633944999194,
+            "remaining_steps": 30,
+            "result_format": "finish.params: summary, partial, limitations; report — по схеме роли"
+          },
+          {
+            "allowed_tools": [
+              "code_map",
+              "code_search",
+              "edit",
+              "finish",
+              "grep",
+              "jev_ask",
+              "read",
+              "search_files",
+              "search_text",
+              "skill_view",
+              "stage_finish",
+              "stage_start",
+              "write"
+            ],
+            "permission_mode": "full",
+            "remaining_seconds": 52.58174361899728,
+            "remaining_steps": 29,
+            "result_format": "finish.params: summary, partial, limitations; report — по схеме роли"
+          },
+          {
+            "allowed_tools": [
+              "code_map",
+              "code_search",
+              "edit",
+              "finish",
+              "grep",
+              "jev_ask",
+              "read",
+              "search_files",
+              "search_text",
+              "skill_view",
+              "stage_finish",
+              "stage_start",
+              "write"
+            ],
+            "permission_mode": "full",
+            "remaining_seconds": 52.25784796199878,
+            "remaining_steps": 28,
+            "result_format": "finish.params: summary, partial, limitations; report — по схеме роли"
+          }
+        ],
+        "receipts": [
+          {
+            "partial": true,
+            "stop_reason": "model_error"
+          },
+          {
+            "partial": false,
+            "stop_reason": "finish"
+          }
+        ],
+        "status_child_counts_by_process": [
+          2,
+          0
+        ],
+        "exact_query_journal_match": true,
+        "parent_context_not_copied": true,
+        "other_project_notes_absent": true,
+        "resumed_child_receipts_once": true,
+        "integration": "279; line 2 rejected; unit tests passed"
+      }
+    ],
+    "scope": "installed ordinary sidecar, parent model-delivery failure then explicit fresh-process Resume; no forced worker loss or parallel-conflict claim"
+  },
+  "installed_artifact": {
+    "path": "live-third/brief.json",
+    "bytes": 6257,
+    "sha256": "8c3cc40ade5552302695f959015a27b2699f51511d6f10375f853fe9a02392b7"
+  },
+  "fixture_only_failures": {
+    "live-first.out": {
+      "path": "live-first.out",
+      "bytes": 506,
+      "sha256": "49199e3151b1cd88e56b78789bee226ebfa4b57ba4a58a0e8f3782d7b2594edd"
+    },
+    "live-second.out": {
+      "path": "live-second.out",
+      "bytes": 534,
+      "sha256": "c7db8e480e9563e13b2757d937e9ba583fed05cae36d525199b73403252e1350"
+    },
+    "cause": "newline search in serialized JSON then stale expectation of prior in-memory child list after new process; not product red"
+  },
+  "source_match": {
+    "harness": 253,
+    "sqwidix": 1,
+    "harness_remote": 22
+  },
+  "wheels": [
+    {
+      "path": "wheels-first/sqwidix-0.1.52-py3-none-any.whl",
+      "bytes": 1495781,
+      "sha256": "5b958888d9d441c04216aec9e2d84bf57925de45bf5faf3f2cd09ee9dc766e1d"
+    },
+    {
+      "path": "wheels-first/sqwidix_remote-0.1.52-py3-none-any.whl",
+      "bytes": 187228,
+      "sha256": "3f0a5271e0758575ca599053da64235e0d759ea1673b79087597f33e0eb82124"
+    }
+  ],
+  "typechecks": [
+    {
+      "exit_code": 0,
+      "path": "types-ui.out",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "exit_code": 0,
+      "path": "types-main.out",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "build": {
+    "exit_code": 0,
+    "log": {
+      "path": "build-final.out",
+      "bytes": 3869,
+      "sha256": "76376629ec47cc5d001f7991c069ebd2817bf4340a11c2cf3a77e311d964b9ab"
+    },
+    "renderer_limit_bytes": 320000,
+    "artifacts": [
+      {
+        "path": "app-dist/main/index.cjs",
+        "bytes": 156661,
+        "sha256": "cb0fa9a334c55a598e3219babdb74dc6a3529eef913d3bd506f3e353352a258d"
+      },
+      {
+        "path": "app-dist/preload/index.cjs",
+        "bytes": 27125,
+        "sha256": "ec269c3654d035df0551f38f8febb7c074ae406609914824db27e31826343a59"
+      },
+      {
+        "path": "app-dist/renderer/assets/index-BTQX4UQb.js",
+        "bytes": 189955,
+        "sha256": "3873f15540ed25077be3614a82edaf36c6c9d4c83c52f40741c4cee4bfb58e5c"
+      }
+    ]
+  },
+  "vectors": [
+    {
+      "id": "TV-WARP-17",
+      "matrix_id": "R22",
+      "mapping": "na",
+      "verification": "not_applicable"
+    },
+    {
+      "id": "TV-WARP-18",
+      "matrix_id": "R22",
+      "mapping": "na",
+      "verification": "not_applicable"
+    }
+  ],
+  "reuse_assignments": [],
+  "guards": {
+    "precommit": [
+      {
+        "name": "docs",
+        "command": [
+          "python3",
+          "scripts/check-docs"
+        ],
+        "exit_code": 0,
+        "duration_s": 0.917,
+        "log": "guard-precommit-docs.out",
+        "log_sha256": "857f5691c95283ddc82d5334fc07a307c6d2f544bedcd035285ac2d2994a874b"
+      },
+      {
+        "name": "secrets",
+        "command": [
+          "python3",
+          "scripts/secret_scan.py"
+        ],
+        "exit_code": 0,
+        "duration_s": 39.316,
+        "log": "guard-precommit-secrets.out",
+        "log_sha256": "4c016c5e2c0acf1e70dd26f729c18e850acfe592a127a6b31fba79c757512a68"
+      },
+      {
+        "name": "rename",
+        "command": [
+          "python3",
+          "scripts/rename_guard.py"
+        ],
+        "exit_code": 0,
+        "duration_s": 14.204,
+        "log": "guard-precommit-rename.out",
+        "log_sha256": "a7d42e04709baad7af052aad72703e542a995f3fca503f90fbb3cd02e991622c"
+      },
+      {
+        "name": "secret_paths",
+        "command": [
+          "python3",
+          "scripts/gen_secret_paths.py",
+          "--check"
+        ],
+        "exit_code": 0,
+        "duration_s": 0.115,
+        "log": "guard-precommit-secret_paths.out",
+        "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "unwired",
+        "command": [
+          "python3",
+          "scripts/unwired_guard.py"
+        ],
+        "exit_code": 0,
+        "duration_s": 3.273,
+        "log": "guard-precommit-unwired.out",
+        "log_sha256": "ac3793dd26c4c83ec0cc1c9a7ec0d5a95000f90b729b1cfaa592e7cd61066634"
+      }
+    ],
+    "final": [
+      {
+        "name": "docs",
+        "command": [
+          "python3",
+          "scripts/check-docs"
+        ],
+        "exit_code": 0,
+        "duration_s": 0.817,
+        "log": "guard-final-docs.out",
+        "log_sha256": "857f5691c95283ddc82d5334fc07a307c6d2f544bedcd035285ac2d2994a874b"
+      },
+      {
+        "name": "secrets",
+        "command": [
+          "python3",
+          "scripts/secret_scan.py"
+        ],
+        "exit_code": 0,
+        "duration_s": 37.565,
+        "log": "guard-final-secrets.out",
+        "log_sha256": "4c016c5e2c0acf1e70dd26f729c18e850acfe592a127a6b31fba79c757512a68"
+      },
+      {
+        "name": "rename",
+        "command": [
+          "python3",
+          "scripts/rename_guard.py"
+        ],
+        "exit_code": 0,
+        "duration_s": 14.152,
+        "log": "guard-final-rename.out",
+        "log_sha256": "a7d42e04709baad7af052aad72703e542a995f3fca503f90fbb3cd02e991622c"
+      },
+      {
+        "name": "secret_paths",
+        "command": [
+          "python3",
+          "scripts/gen_secret_paths.py",
+          "--check"
+        ],
+        "exit_code": 0,
+        "duration_s": 0.115,
+        "log": "guard-final-secret_paths.out",
+        "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "unwired",
+        "command": [
+          "python3",
+          "scripts/unwired_guard.py"
+        ],
+        "exit_code": 0,
+        "duration_s": 3.124,
+        "log": "guard-final-unwired.out",
+        "log_sha256": "ac3793dd26c4c83ec0cc1c9a7ec0d5a95000f90b729b1cfaa592e7cd61066634"
+      }
+    ]
+  },
+  "limits": [
+    "local parent provider-delivery failure and explicit Resume, not forced worker loss or arbitrary lost receipt packet",
+    "existing FakeTransport result/attempt dedup tests are not real server tests",
+    "new-process status child list 2->0 is preserved as observation; engine history contains retained results",
+    "simple has no durable event ledger; arbitrary old UI-tail recovery not claimed",
+    "no full distributed A13/CI/stress/release, real-provider quality/performance or Windows/macOS"
+  ]
+}
