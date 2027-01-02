@@ -1,0 +1,684 @@
+{
+  "schema": 1,
+  "card": "P023",
+  "version_candidate": "0.1.7.5",
+  "product_commit": "9643e7f35e13e56cc413eed6c0ab3f69a43d1e5f",
+  "base_commit": "8d5e11f33e092c04ae98446e3cbeafc96fd1a112",
+  "environment": {
+    "python": "3.14.6",
+    "pytest": "9.2.0",
+    "node": "24.22.3",
+    "vitest": "5.0.5",
+    "electron": "45.0.0",
+    "platform": "Linux",
+    "provider": "127.0.0.1 synthetic only"
+  },
+  "policy": {
+    "entry": "existing local ChildManager issuance and actual child start",
+    "owner_ram_reserve_mib": 512,
+    "owner_cpu_reserve_cores": 0.25,
+    "recovery_extra_ram_mib": 256,
+    "recovery_extra_cpu_cores": 0.25,
+    "healthy_window_s": 5,
+    "observation_ttl_s": 15,
+    "restore_step_slots": 1,
+    "state": "root checkpoint contains governor and existing owner-bound pending child snapshots; no fresh streak restored"
+  },
+  "red": {
+    "recovery-red.out": {
+      "summary": "9 failed in 0.53s",
+      "log_sha256": "cbfe97049b80b08637b6231cffa5e432a99363f900436c7e27e942b32591a949"
+    },
+    "dispatch-red.out": {
+      "summary": "2 failed, 2 deselected in 6.17s",
+      "log_sha256": "1ea8ef4bc2e77eee31b2e27d3c5b1ca80c231536778cd09a49bb3a1f21febda1"
+    },
+    "bg-deferred-red.out": {
+      "summary": "1 failed, 1 passed, 4 deselected in 0.17s",
+      "log_sha256": "b3ecd720399f4a590c8d95955c7c92cc875e41eee8f217438c982c6f0b804dcc"
+    },
+    "clock-review-red.out": {
+      "summary": "4 failed, 7 deselected in 0.26s",
+      "log_sha256": "4ec6e7d73260db059265d0d2a5ab1d87bd9ac0931607433b3949f84d95cf960c"
+    },
+    "queue-review-red.out": {
+      "summary": "3 failed, 6 deselected in 0.44s",
+      "log_sha256": "71f087bb73a1d3170fdf3ac329cb85814c2bc270311817f4350112bccc13fd39"
+    },
+    "protocol-red.out": {
+      "summary": "1 failed, 22 deselected in 0.14s",
+      "log_sha256": "276479e5497a7409bd00f88f42145cd1a8cab0c2572c56fec5f7e425fa981401"
+    }
+  },
+  "ui_red": {
+    "resource_protocol_metadata_headline": {
+      "failed": 3,
+      "passed": 34,
+      "duration_s": 3.73,
+      "log_sha256": "ada10fd6120ade7e9bd8b206bfd2696c809e085f0015d3bc2654f52c9bbae6f7"
+    },
+    "task_bound_child_fields": {
+      "failed": 1,
+      "skipped": 11,
+      "duration_s": 0.4,
+      "log_sha256": "8d08a6f0cd70d8703339875326780b67ebe53164bd0d08edc850d2377cd0c434"
+    }
+  },
+  "python_selected": {
+    "summary": "346 passed in 63.56s (0:01:03)",
+    "log_sha256": "4707fdf8f4c12d33b83daaba40692db53d355df28167ab818fdacb308b8b07d5"
+  },
+  "ui_selected": {
+    "tests": 80,
+    "files": 7,
+    "duration_s": 8.95,
+    "log_sha256": "4642b0d84d09aaec69bd245d746253e481a448a5069006e6a8185c00b568be0d"
+  },
+  "native": {
+    "passed": 6,
+    "duration_s": 35.7,
+    "cases": [
+      "P017 close/reopen",
+      "P021 EDQUOT",
+      "P021 stale",
+      "P022 action headroom",
+      "P023 held queue and explicit Resume",
+      "P001 S"
+    ],
+    "resource_case": {
+      "before_ram_mib": 8192,
+      "pressure_ram_mib": 16,
+      "held_child": "root.1",
+      "same_session_cycle": true,
+      "child_starts": 1,
+      "resume_count": 1,
+      "provider_posts": 8
+    },
+    "log_sha256": "8b410abbd808411583ac91898b419b7027faea0d4a130ed9feeb564f4ba69044"
+  },
+  "installed_recovery": {
+    "schema": 1,
+    "card": "P023",
+    "provider_posts": 8,
+    "held_child": "root.1",
+    "same_cycle_session": true,
+    "child_starts": 1,
+    "explicit_resume": true,
+    "checkpoints": {
+      "paused_finished": false,
+      "final_finished": true
+    },
+    "issuance": [
+      {
+        "slots": 0,
+        "limited": true,
+        "reason": "resource_ram_headroom"
+      },
+      {
+        "slots": 0,
+        "limited": true,
+        "reason": "resource_recovering"
+      },
+      {
+        "slots": 1,
+        "limited": true,
+        "reason": "resource_recovering"
+      },
+      {
+        "slots": 1,
+        "limited": true,
+        "reason": "resource_recovering"
+      },
+      {
+        "slots": 1,
+        "limited": true,
+        "reason": "resource_recovering"
+      },
+      {
+        "slots": 1,
+        "limited": true,
+        "reason": "resource_recovering"
+      }
+    ],
+    "receipts": [
+      {
+        "v": 1,
+        "event": "finished",
+        "event_id": "ev-e95464d482c4",
+        "cycle": "c-recovery",
+        "session": "s-recovery",
+        "ts": "2027-01-02T00:00:36.554Z",
+        "agent": "root",
+        "summary": "Light read completed; child retained",
+        "partial": true,
+        "stop_reason": "waiting_resources",
+        "exit_code": 1,
+        "limitations": "resource_wait: не начатые дети сохранены в очереди; resource_ram_headroom",
+        "models_used": [
+          "mock"
+        ],
+        "seq": 27
+      },
+      {
+        "v": 1,
+        "event": "finished",
+        "event_id": "ev-81250c058a88",
+        "cycle": "c-recovery",
+        "session": "s-recovery",
+        "ts": "2027-01-02T00:00:39.491Z",
+        "agent": "root",
+        "summary": "Held receipt collected",
+        "partial": false,
+        "stop_reason": "finish",
+        "exit_code": 0,
+        "models_used": [
+          "mock"
+        ],
+        "seq": 35
+      }
+    ],
+    "metric_scope": "process-local synthetic RAM and wall clock, not real pressure"
+  },
+  "installed_source_comparison": {
+    "harness": 253,
+    "sqwidix": 1,
+    "harness_remote": 22
+  },
+  "a23_short_comparison": {
+    "schema": 1,
+    "card": "P023",
+    "check": "A23 short local samples",
+    "samples": [
+      {
+        "engine": "base",
+        "profile": "S",
+        "repeat": 0,
+        "elapsed_s": 1.472469550993992,
+        "peak_rss_kib": 57628,
+        "provider_posts": 5,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b"
+        }
+      },
+      {
+        "engine": "candidate",
+        "profile": "S",
+        "repeat": 0,
+        "elapsed_s": 1.5228641510184389,
+        "peak_rss_kib": 58760,
+        "provider_posts": 5,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b"
+        }
+      },
+      {
+        "engine": "base",
+        "profile": "M",
+        "repeat": 0,
+        "elapsed_s": 1.8787819120043423,
+        "peak_rss_kib": 64744,
+        "provider_posts": 15,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b",
+          "totals.py": "c865c4d259efdc5d79f37611b8ba0e301c488a02512fb1a14ed10fee6a2b2033"
+        }
+      },
+      {
+        "engine": "candidate",
+        "profile": "M",
+        "repeat": 0,
+        "elapsed_s": 1.9078888079966418,
+        "peak_rss_kib": 64888,
+        "provider_posts": 15,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b",
+          "totals.py": "c865c4d259efdc5d79f37611b8ba0e301c488a02512fb1a14ed10fee6a2b2033"
+        }
+      },
+      {
+        "engine": "base",
+        "profile": "idle",
+        "repeat": 0,
+        "elapsed_s": 1.1023793559870683,
+        "peak_rss_kib": 52580,
+        "provider_posts": 0,
+        "cli_exit": 0,
+        "result_sha256": {}
+      },
+      {
+        "engine": "candidate",
+        "profile": "idle",
+        "repeat": 0,
+        "elapsed_s": 0.9706235959893093,
+        "peak_rss_kib": 52648,
+        "provider_posts": 0,
+        "cli_exit": 0,
+        "result_sha256": {}
+      },
+      {
+        "engine": "base",
+        "profile": "long-feed",
+        "repeat": 0,
+        "elapsed_s": 2.009471357014263,
+        "peak_rss_kib": 71204,
+        "provider_posts": 25,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b"
+        }
+      },
+      {
+        "engine": "candidate",
+        "profile": "long-feed",
+        "repeat": 0,
+        "elapsed_s": 2.1526970679988153,
+        "peak_rss_kib": 71116,
+        "provider_posts": 25,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b"
+        }
+      },
+      {
+        "engine": "base",
+        "profile": "S",
+        "repeat": 1,
+        "elapsed_s": 1.5441002279985696,
+        "peak_rss_kib": 57644,
+        "provider_posts": 5,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b"
+        }
+      },
+      {
+        "engine": "candidate",
+        "profile": "S",
+        "repeat": 1,
+        "elapsed_s": 1.3500644380110316,
+        "peak_rss_kib": 57928,
+        "provider_posts": 5,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b"
+        }
+      },
+      {
+        "engine": "base",
+        "profile": "M",
+        "repeat": 1,
+        "elapsed_s": 1.816179096000269,
+        "peak_rss_kib": 64664,
+        "provider_posts": 15,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b",
+          "totals.py": "c865c4d259efdc5d79f37611b8ba0e301c488a02512fb1a14ed10fee6a2b2033"
+        }
+      },
+      {
+        "engine": "candidate",
+        "profile": "M",
+        "repeat": 1,
+        "elapsed_s": 2.0000362129940186,
+        "peak_rss_kib": 64916,
+        "provider_posts": 15,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b",
+          "totals.py": "c865c4d259efdc5d79f37611b8ba0e301c488a02512fb1a14ed10fee6a2b2033"
+        }
+      },
+      {
+        "engine": "base",
+        "profile": "idle",
+        "repeat": 1,
+        "elapsed_s": 1.0718457470065914,
+        "peak_rss_kib": 52548,
+        "provider_posts": 0,
+        "cli_exit": 0,
+        "result_sha256": {}
+      },
+      {
+        "engine": "candidate",
+        "profile": "idle",
+        "repeat": 1,
+        "elapsed_s": 0.9604378329822794,
+        "peak_rss_kib": 52692,
+        "provider_posts": 0,
+        "cli_exit": 0,
+        "result_sha256": {}
+      },
+      {
+        "engine": "base",
+        "profile": "long-feed",
+        "repeat": 1,
+        "elapsed_s": 2.009051940025529,
+        "peak_rss_kib": 71156,
+        "provider_posts": 25,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b"
+        }
+      },
+      {
+        "engine": "candidate",
+        "profile": "long-feed",
+        "repeat": 1,
+        "elapsed_s": 2.205315105005866,
+        "peak_rss_kib": 70884,
+        "provider_posts": 25,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b"
+        }
+      },
+      {
+        "engine": "base",
+        "profile": "S",
+        "repeat": 2,
+        "elapsed_s": 1.5452900970121846,
+        "peak_rss_kib": 57452,
+        "provider_posts": 5,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b"
+        }
+      },
+      {
+        "engine": "candidate",
+        "profile": "S",
+        "repeat": 2,
+        "elapsed_s": 1.3599291449936572,
+        "peak_rss_kib": 58780,
+        "provider_posts": 5,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b"
+        }
+      },
+      {
+        "engine": "base",
+        "profile": "M",
+        "repeat": 2,
+        "elapsed_s": 1.7978212960006204,
+        "peak_rss_kib": 64608,
+        "provider_posts": 15,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b",
+          "totals.py": "c865c4d259efdc5d79f37611b8ba0e301c488a02512fb1a14ed10fee6a2b2033"
+        }
+      },
+      {
+        "engine": "candidate",
+        "profile": "M",
+        "repeat": 2,
+        "elapsed_s": 1.8689627329877112,
+        "peak_rss_kib": 64624,
+        "provider_posts": 15,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b",
+          "totals.py": "c865c4d259efdc5d79f37611b8ba0e301c488a02512fb1a14ed10fee6a2b2033"
+        }
+      },
+      {
+        "engine": "base",
+        "profile": "idle",
+        "repeat": 2,
+        "elapsed_s": 1.0623233919905033,
+        "peak_rss_kib": 52708,
+        "provider_posts": 0,
+        "cli_exit": 0,
+        "result_sha256": {}
+      },
+      {
+        "engine": "candidate",
+        "profile": "idle",
+        "repeat": 2,
+        "elapsed_s": 1.0213334079890046,
+        "peak_rss_kib": 52544,
+        "provider_posts": 0,
+        "cli_exit": 0,
+        "result_sha256": {}
+      },
+      {
+        "engine": "base",
+        "profile": "long-feed",
+        "repeat": 2,
+        "elapsed_s": 2.011923404992558,
+        "peak_rss_kib": 71352,
+        "provider_posts": 25,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b"
+        }
+      },
+      {
+        "engine": "candidate",
+        "profile": "long-feed",
+        "repeat": 2,
+        "elapsed_s": 2.0723880300065503,
+        "peak_rss_kib": 71196,
+        "provider_posts": 25,
+        "cli_exit": 0,
+        "result_sha256": {
+          "calc.py": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928",
+          "test_calc.py": "da3eedaa07c5f989876c0ea1273c3229442499b70082e6634f9b051530defb6b"
+        }
+      }
+    ],
+    "summary": [
+      {
+        "engine": "base",
+        "profile": "S",
+        "samples": 3,
+        "elapsed_s": {
+          "min": 1.472469550993992,
+          "median": 1.5441002279985696,
+          "max": 1.5452900970121846
+        },
+        "peak_rss_kib": {
+          "min": 57452,
+          "median": 57628,
+          "max": 57644
+        }
+      },
+      {
+        "engine": "base",
+        "profile": "M",
+        "samples": 3,
+        "elapsed_s": {
+          "min": 1.7978212960006204,
+          "median": 1.816179096000269,
+          "max": 1.8787819120043423
+        },
+        "peak_rss_kib": {
+          "min": 64608,
+          "median": 64664,
+          "max": 64744
+        }
+      },
+      {
+        "engine": "base",
+        "profile": "idle",
+        "samples": 3,
+        "elapsed_s": {
+          "min": 1.0623233919905033,
+          "median": 1.0718457470065914,
+          "max": 1.1023793559870683
+        },
+        "peak_rss_kib": {
+          "min": 52548,
+          "median": 52580,
+          "max": 52708
+        }
+      },
+      {
+        "engine": "base",
+        "profile": "long-feed",
+        "samples": 3,
+        "elapsed_s": {
+          "min": 2.009051940025529,
+          "median": 2.009471357014263,
+          "max": 2.011923404992558
+        },
+        "peak_rss_kib": {
+          "min": 71156,
+          "median": 71204,
+          "max": 71352
+        }
+      },
+      {
+        "engine": "candidate",
+        "profile": "S",
+        "samples": 3,
+        "elapsed_s": {
+          "min": 1.3500644380110316,
+          "median": 1.3599291449936572,
+          "max": 1.5228641510184389
+        },
+        "peak_rss_kib": {
+          "min": 57928,
+          "median": 58760,
+          "max": 58780
+        }
+      },
+      {
+        "engine": "candidate",
+        "profile": "M",
+        "samples": 3,
+        "elapsed_s": {
+          "min": 1.8689627329877112,
+          "median": 1.9078888079966418,
+          "max": 2.0000362129940186
+        },
+        "peak_rss_kib": {
+          "min": 64624,
+          "median": 64888,
+          "max": 64916
+        }
+      },
+      {
+        "engine": "candidate",
+        "profile": "idle",
+        "samples": 3,
+        "elapsed_s": {
+          "min": 0.9604378329822794,
+          "median": 0.9706235959893093,
+          "max": 1.0213334079890046
+        },
+        "peak_rss_kib": {
+          "min": 52544,
+          "median": 52648,
+          "max": 52692
+        }
+      },
+      {
+        "engine": "candidate",
+        "profile": "long-feed",
+        "samples": 3,
+        "elapsed_s": {
+          "min": 2.0723880300065503,
+          "median": 2.1526970679988153,
+          "max": 2.205315105005866
+        },
+        "peak_rss_kib": {
+          "min": 70884,
+          "median": 71116,
+          "max": 71196
+        }
+      }
+    ],
+    "scope": "same Linux host, interleaved installed CLI, loopback model; 3 samples/profile/engine; not full gate or stress",
+    "memory": "Linux wait4 ru_maxrss of each CLI process, KiB; includes child threads but excludes separate provider process",
+    "idle": "sidecar readiness and shutdown after 0.3s wall wait; not a sustained idle benchmark",
+    "M": "canonical CSV result 279 and line 2 error; sequential writer + two independent reader child checks; not full parallel M acceptance"
+  },
+  "a23_scope": "24 interleaved local installed samples, 3 per engine/profile, identical result hashes; includes synthetic provider/file time, not the full benchmark gate",
+  "precommit_guards": {
+    "check-docs": 0,
+    "secret_scan": 0,
+    "rename_guard": 0,
+    "gen_secret_paths": 0,
+    "unwired_guard": 0
+  },
+  "secret_scan": {
+    "attested_findings": 179,
+    "scanned_files": 5372,
+    "status": "passed",
+    "unapproved_findings": 0
+  },
+  "review": {
+    "temporal": "three static findings, four regressions reproduced and fixed",
+    "queue": "three static findings, three regressions reproduced and fixed; narrow follow-up found no remaining concrete defect in those blocks",
+    "reviewer_tests_run": false,
+    "temporal_fixes_independently_rereviewed": false
+  },
+  "artifacts": {
+    "wheels-final/sqwidix-0.1.52-py3-none-any.whl": {
+      "bytes": 1493524,
+      "sha256": "0578db1006e6c90611fdd5d3d2c57b2d4448060f1e9c7f762cd3d92f93ebd85c"
+    },
+    "wheels-final/sqwidix_remote-0.1.52-py3-none-any.whl": {
+      "bytes": 187132,
+      "sha256": "c0895ce426850ebcb980f62a261ab16a5a5301eea3e75e37efa603004d3d04e9"
+    },
+    "app-dist/main/index.cjs": {
+      "bytes": 156661,
+      "sha256": "cb0fa9a334c55a598e3219babdb74dc6a3529eef913d3bd506f3e353352a258d"
+    },
+    "app-dist/preload/index.cjs": {
+      "bytes": 27125,
+      "sha256": "ec269c3654d035df0551f38f8febb7c074ae406609914824db27e31826343a59"
+    },
+    "app-dist/renderer/assets/index-CIMqdLpw.js": {
+      "bytes": 189955,
+      "sha256": "091eb15e2bcfdb729489c205adb18834d0f12cf5da75de4763ffe95ea24c30b5"
+    },
+    "checks/direct_recovery.py": {
+      "bytes": 8426,
+      "sha256": "db0b2bd48985a6ab12c15d4403e9b31799e92d9e957ec34f5bfe4e7d4035cd1c"
+    },
+    "checks/compare_resources.py": {
+      "bytes": 10598,
+      "sha256": "4a666a38bbef847a21b42ffa0363c7c0bda2cd8775dbc26db987094d4a4a068b"
+    }
+  },
+  "assignments": {
+    "VECTORS": 0,
+    "REUSE": 0
+  },
+  "limitations": [
+    "No full suite/CI, Windows/macOS, real game, exhaustion, PSI/cgroup, stress or sustained-load/energy experiment",
+    "Holds only not-started local children; no forced stop of Python threads or running trusted processes",
+    "Resource snapshots and cost estimates are not global atomic reservations",
+    "Recovery occurs on ordinary wait/issuance or explicit Resume; no new unattended wake daemon",
+    "A23 M uses canonical CSV result 279 plus two independent reader checks, not full parallel/conflict/worker-loss M",
+    "A23 idle is 0.3s readiness/shutdown, long-feed is 20 extra reads; no acceleration claim",
+    "New waiting_resources reason/task_id parity requires coordinated main/engine reader for rollback; never replay unknown effects",
+    "No main push, tag, release, package publication or production deploy"
+  ]
+}
