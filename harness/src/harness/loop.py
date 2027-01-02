@@ -28,7 +28,7 @@ from harness.breakage_report import REVIEWER, WATCHDOG, BreakageReport, Breakage
 from harness.children import ALWAYS, ROLES, ChildManager, ChildReport, ChildStrategy
 from .children import (ChildStateError, ResourceDeferred, _brief_goal, _require_trusted_owner_id, _validate_isolation_note, child_finished_state,
                        child_spawned_payload, child_step_detail, child_step_kind, child_summary_text,
-                       is_workspace_writer, normalize_brief)
+                       is_workspace_writer, normalize_brief, owner_requests_solo)
 from harness.code_search import ReadTracker
 from harness.compaction import emergency_compact
 from harness.config import DEFAULT_MAX_CONSECUTIVE_TIMEOUTS, DEFAULT_TOOL_TIMEOUT_S, Config, ModelConfig
@@ -509,6 +509,11 @@ def system_prompt(role: str, allowed: frozenset[str], mode: str = "smart", *,
     if "read" in visible:
         lines.append("read.start_line/read.end_line: номера строк с 1, обе границы включены; не совмещай с offset/limit.")
     if "spawn" in visible:
+        lines.append("Делегируй только самостоятельную часть: сравни выигрыш с ожиданием, проверкой и интеграцией. "
+                     "Небольшую задачу выполни сам. Для нескольких писателей укажи непересекающиеся файлы в brief; "
+                     "общая папка не доказывает независимость и писатели выполняются последовательно. "
+                     "Проверь доступность роли, транспорта и ресурсов; partial ребёнка не означает готовый результат. "
+                     "Явное разовое пожелание владельца работать одному относится только к текущей задаче.")
         lines.append("spawn.limits (необязательно): объект с seconds и cycles; только для локальных детей.")
         lines.append(
             "spawn.background=true — вызов сразу возвращает child_id, родитель продолжает работу, "
@@ -854,6 +859,7 @@ class AgentLoop:
                  limits: Limits | None = None, per_invocation_model: str | None = None,
                  instruction_prefix: str = "", preserve_root_model: bool = False) -> None:
         self.s, self.agent_id, self.role, self.goal, self.depth = shared, agent_id, role, goal, depth
+        self.owner_solo = False
         self.role_spec: RoleSpec = shared.registry.get(role)
         # S133-06: общий реестр и каталог действий (встроенные + зарегистрированные плагинами).
         self.plugins = shared.plugins
@@ -1513,6 +1519,7 @@ class AgentLoop:
     # --- состояние для чекпоинта ---
     def state(self) -> dict[str, Any]:
         return {"role": self.role, "goal": self.goal, "step": self.step, "protocol_errors": self.protocol_errors,
+                **({"owner_solo": self.owner_solo} if self.is_root else {}),
                 "permission_mode": self.s.permission_mode, "session_generation": self._session_generation,
                 **({"sprint": self.s.sprint_pacer.to_dict()}
                    if self.is_root and self.s.sprint_pacer is not None else {}),
@@ -1556,6 +1563,11 @@ class AgentLoop:
 
     def restore(self, cp: dict[str, Any]) -> None:
         base = self.messages[0]
+        if self.is_root:
+            solo = cp.get("owner_solo", False)
+            if type(solo) is not bool:
+                raise SessionError("повреждено предпочтение одиночного исполнения")
+            self.owner_solo = solo
         saved_messages = list(cp["messages"])
         self.step, self.protocol_errors = int(cp["step"]), int(cp["protocol_errors"])
         # A saved leading system prompt is replaced by the freshly built prompt; any other
@@ -2885,6 +2897,14 @@ class AgentLoop:
                 return outcome
         return self._finish(kind, detail, True, "финальный ход не дал finish: отчёт собран без модели")
 
+    def _solo_delegation_block(self, action: Action, label: str) -> None:
+        self.s.session.append_step({"agent": self.agent_id, "step": self.step, "kind": "delegation_decision",
+                                    "reason": "owner_solo", "state": "not_started", "executor": "none",
+                                    "integration_cost": "none"})
+        return self._done_step(action, label, "одиночное исполнение",
+                               "owner_solo: владелец попросил выполнить эту задачу без помощников. "
+                               "Ребёнок не создан; продолжай доступными инструментами самостоятельно.")
+
     def _prepare_tool(self, action: Action, *, outer: Action | None = None) -> tuple[Action, Decision] | Report | None:
         """Check the original and every rewrite on the loop thread, before dispatch.
 
@@ -2934,6 +2954,8 @@ class AgentLoop:
             subject = outer or action
             if action.type not in self.allowed:
                 return self._done_step(subject, label, "запрещено роли", "Это действие тебе не разрешено.")
+            if self.is_root and self.owner_solo and action.type == "spawn":
+                return self._solo_delegation_block(subject, label)
             if action.type in SHELL_ACTION_TYPES or {"command", "cmd"}.intersection(action.params):
                 refusal = self._destructive_refusal_guard.evaluate(action)
                 if refusal.is_denied:
@@ -3183,6 +3205,8 @@ class AgentLoop:
         if action.type == "plan_split":
             return self._plan_split(action, label)
         if action.type == "plan_run":
+            if self.is_root and self.owner_solo:
+                return self._solo_delegation_block(action, label)
             return self._plan_run(action, label)
         if action.type == "ask_user":
             if not self.is_root or self._question_store is None:
@@ -3532,7 +3556,8 @@ class AgentLoop:
     def _write_checkpoint(self, phase: str, seq: int, intent: dict[str, Any] | None) -> None:
         self._write_seq = seq
         self._last_checkpoint_reason = "write" if phase == "after_write" else phase
-        if phase == "before_write" and intent is not None and self._write_journal is not None:
+        if (phase == "before_write" and intent is not None and self._write_journal is not None
+                and self._write_journal.revision != "unversioned"):
             # The journal holds its transaction lock here. Bind the exact before
             # row, not a later write to the same path or another agent's step.
             row = self._write_journal.records[-1]
@@ -4924,6 +4949,7 @@ def _run_claimed(cfg: Config, deps: Deps, task: str, session: Session, role: str
     Path(cfg.workspace.root).mkdir(parents=True, exist_ok=True)
     loop = _build(cfg, deps, session, role=role)
     loop.goal = task
+    loop.owner_solo = owner_requests_solo(task)
     loop.messages[-1]["content"] = f"Задача: {task}"
     session.append_step({"kind": "start", "task": task})
     return loop.run()

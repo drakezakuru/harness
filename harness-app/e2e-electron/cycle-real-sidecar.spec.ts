@@ -1411,6 +1411,56 @@ for (const denied of [false, true]) test(`P024: optional light endpoint ${denied
   }
 });
 
+for (const solo of [true, false]) test(`P025: ${solo ? "owner solo refuses a child before permission" : "accepted delegation explains its review cost"}`, async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "delegation-"));
+  const workspace = join(root, "delegation-project");
+  const replies: Reply[] = solo ? [
+    { action: "spawn", params: { role: "researcher", goal: "Inspect message.txt", task_id: "fixture-reader" } },
+    { action: "read", params: { path: "message.txt" }, expects: "owner_solo" },
+    { ...finish("Only the root read was performed"), expects: initial.trim() },
+  ] : [
+    { action: "spawn", params: { role: "researcher", goal: "Inspect message.txt", task_id: "fixture-reader" } },
+    { action: "wait_children", params: {}, expects: "read_only_check" },
+    { action: "read", params: { path: "message.txt" } },
+    { ...finish("Separate read-only observation completed"), expects: initial.trim() },
+    { ...finish("Parent checked the child observation"), expects: "Separate read-only observation completed" },
+  ];
+  const mock = await localModel(replies);
+  let native: NativeSession | undefined;
+  try {
+    await mkdir(workspace);
+    await writeFile(join(workspace, "message.txt"), initial);
+    native = await launch(root, workspace, mock.profile);
+    const { page } = native;
+    await configure(page, workspace, mock.profile);
+    await start(page, solo ? "Work alone. Read message.txt without helpers" : "Collect a separate read-only observation of message.txt", false);
+    if (!solo) {
+      await observed(native, "permission.request");
+      await openCycleDetails(page);
+      await permission(page).getByRole("button", { name: "Allow", exact: true }).click();
+    }
+    const done = await observed(native, "finished");
+    expect(done).toMatchObject({ stop_reason: "finish", partial: false });
+    const events = await native.events();
+    expect(events.filter(row => row.event === "permission.request")).toHaveLength(solo ? 0 : 1);
+    expect(events.filter(row => row.event === "child_spawned")).toHaveLength(solo ? 0 : 1);
+    const journal = (await readFile(join(native.userData, "sessions", String(done.session), "session.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line) as Frame);
+    const decisions = journal.filter(row => row.kind === "delegation_decision");
+    expect(decisions).toHaveLength(1);
+    expect(decisions[0]).toMatchObject(solo
+      ? { reason: "owner_solo", state: "not_started", integration_cost: "none" }
+      : { reason: "read_only_check", state: "accepted_not_started", integration_cost: "parent_review", isolation_verified: false });
+    expect(events.filter(row => row.event === "step" && row.action === "delegation_decision")).toHaveLength(1);
+    expect(mock.calls).toEqual(solo ? ["spawn", "read", "finish"] : ["spawn", "wait_children", "read", "finish", "finish"]);
+    expect(mock.problems).toEqual([]);
+    expect(await readFile(join(workspace, "message.txt"), "utf8")).toBe(initial);
+    console.log("P025 Desktop delegation", JSON.stringify({ solo, providerPosts: mock.calls.length, childStarts: solo ? 0 : 1, permissionRequests: solo ? 0 : 1, reason: decisions[0]!.reason }));
+  } finally {
+    try { await native?.app.close(); }
+    finally { await mock.close(); await rm(root, { recursive: true, force: true }); }
+  }
+});
+
 test("P001: direct S through Electron and the installed local sidecar", async () => directS());
 
 test("P010: keyboard receipt distinguishes a failed S test from a completed edit", async () => directS(undefined, true));

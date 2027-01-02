@@ -1205,7 +1205,9 @@ def test_new_recipe_path_in_broad_existing_dir_saves_private_without_snapshot_ch
     assert recipe_path.is_file() and (recipe_path.stat().st_mode & 0o777) == 0o600
     saved = json.loads(recipe_path.read_text(encoding="utf-8"))
     assert saved["status"] == "spawned" and saved["parent_conversation_id"] == "label-broad"
-    assert events == []
+    assert [name for name, _ in events] == ["delegation_decision"]
+    assert events[0][1]["child_id"] == "root.1" and events[0][1]["state"] == "accepted_not_started"
+    assert calls == []
     manager.wait_children()
     assert calls == ["root.1"]
 

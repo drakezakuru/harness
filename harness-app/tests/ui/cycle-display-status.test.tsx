@@ -255,7 +255,7 @@ describe("S134-16 extended cycle status map", () => {
     expect(snap.lastPermissionOutcome).toEqual({ kind: "permission_timed_out", step: 7, by: "timeout" });
 
     const repairMetadata: Array<[number, string]> = [
-      [8, "run_start"], [9, "agent_started"], [10, "zero_step_preflight"], [10, "resource_passport"], [10, "resource_admission"], [10, "resource_issuance"], [10, "model_route"],
+      [8, "run_start"], [9, "agent_started"], [10, "zero_step_preflight"], [10, "resource_passport"], [10, "resource_admission"], [10, "resource_issuance"], [10, "model_route"], [10, "delegation_decision"],
       [11, "system_reminder"], [12, "permission_allowed"], [13, "step"],
     ];
     let seq = 3;

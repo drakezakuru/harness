@@ -91,7 +91,7 @@ const NON_ACTION_STEP_KINDS = new Set([
   "workspace_trust_required",
   "background_stopped", "background_start", "background_stop", "background_complete", "background_result",
   "child_worktree_failed", "child_instructions_failed", "child_instructions_injected",
-  "child_isolation_failed", "child_isolation_degraded",
+  "child_isolation_failed", "child_isolation_degraded", "delegation_decision",
   "memory", "memory_error", "image_attach_error",
   "model_switched", "model_fallback", "model_route",
   "plan_ready", "plan_approved",

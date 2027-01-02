@@ -26,6 +26,7 @@ from typing import Any, Protocol
 
 from .atomic_write import atomic_write_bytes, atomic_write_text
 from .resource_passport import validate_resource_refusals
+from .safety import READ_ONLY_TOOLS
 from harness.zone_worktree import ZoneWorktreePlan, plan_zone_worktree
 from harness.limits import Budget, Limits, child_limits, finite_limit
 from harness.port import ToolError
@@ -42,6 +43,13 @@ ROLES = BUILTIN_CORE_TOOLS
 # deliberately not Desktop risk `WRITE_TOOLS`: browser/MCP/plan actions and
 # arbitrary plugin action names do not make a child a shared-workspace writer.
 WORKSPACE_MUTATION_TOOLS = frozenset({"write", "edit", "str_replace", "delete"})
+
+
+def owner_requests_solo(prompt: str) -> bool:
+    """Recognize an explicit owner directive at the start, never tool/file content."""
+    return re.match(r"(?:без\s+(?:помощников|субагентов|агентов)|работай\s+(?:один|одна)|"
+                    r"work\s+alone|without\s+(?:subagents|helpers|agents))"
+                    r"(?=[ \t]*(?:$|[,;:.!?](?:\s|$)|\r?\n))", prompt.lstrip(), re.I) is not None
 
 
 def is_workspace_writer(tools: Iterable[str]) -> bool:
@@ -1371,7 +1379,23 @@ class ChildManager:
             except Exception:
                 self._rollback_spawn(child_id)
                 raise
+        read_only = effective_rights <= (READ_ONLY_TOOLS | ALWAYS | {"stage_start", "stage_finish"})
+        if worktree:
+            delegation_reason, integration_cost = "isolated_work_requested", "revision_checked_merge"
+        elif is_workspace_writer(effective_rights):
+            delegation_reason, integration_cost = "shared_writer_serialized", "shared_write_barrier"
+        elif read_only:
+            delegation_reason, integration_cost = "read_only_check", "parent_review"
+        else:
+            delegation_reason, integration_cost = "separate_tool_task", "parent_review"
         try:
+            if self._on_child_event is not None:
+                self._on_child_event("delegation_decision", {
+                    "child_id": child_id, "role": role, "executor": "local", "reason": delegation_reason,
+                    "integration_cost": integration_cost, "state": "accepted_not_started",
+                    "scope_basis": "declared_brief" if brief is not None else "not_declared",
+                    "isolation_verified": False,
+                })
             if task_id is not None:
                 self._save_recipe(task_id, role, goal, limits=limits, model=model, worktree=worktree,
                                   attempts=attempts, status="spawned", brief=brief,
@@ -1402,6 +1426,7 @@ class ChildManager:
             except Exception:  # noqa: BLE001 — rollback failure must never mask the original error
                 pass
             raise
+        text += f"; delegation={delegation_reason}; integration={integration_cost}"
         if recipe is not None:
             text += f"; сессия возобновлена по task id {task_id} (попытка {attempts})"
         return text

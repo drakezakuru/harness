@@ -166,6 +166,14 @@ class SimpleWriteJournal:
     def __init__(self) -> None:
         self._seq = 0
 
+    @property
+    def records(self) -> tuple:
+        return ()
+
+    @property
+    def revision(self) -> str:
+        return "unversioned"
+
     @contextmanager
     def transaction(self, rel: str, before: bytes | None, before_mode: int | None,
                     after: bytes, after_mode: int, before_identity: Any, *, step: int,

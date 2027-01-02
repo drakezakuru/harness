@@ -323,7 +323,7 @@ def set_session_archived(session_dir: Path | str, archived: bool) -> dict[str, A
 
 def reset_fork_authority(checkpoint: dict[str, Any]) -> None:
     """Copy context, not another session's live questions or session-scoped grants."""
-    for key in ("saved_approvals", "input_question_id", "handoff_attempt_id", "children", "session_generation"):
+    for key in ("saved_approvals", "input_question_id", "handoff_attempt_id", "children", "session_generation", "owner_solo"):
         checkpoint.pop(key, None)
     checkpoint.update({"finished": False, "pending_questions": [], "background_answered": []})
 
@@ -402,7 +402,7 @@ class Session:
                 fh.write(line)
                 fh.flush()
                 # Sync the request and its running barrier together, then the receipt.
-                if record.get("kind") in ("tool_intent", "tool_write_binding"):
+                if record.get("kind") in ("tool_intent", "tool_write_binding", "delegation_decision"):
                     os.fsync(fh.fileno())
             if name == "session.jsonl":
                 self._observed_seq += 1
@@ -849,6 +849,9 @@ def describe_step(record: dict[str, Any]) -> tuple[str, str]:
                 f"{record.get('what', '')} — {record.get('why', '')}")
     elif kind == "agent_report":
         text = f"{agent}: {record.get('stop_reason')}: {str(record.get('summary', ''))[:300]}"
+    elif kind == "delegation_decision":
+        text = (f"{agent}: делегирование {record.get('reason', '')} · {record.get('state', '')} · "
+                f"интеграция {record.get('integration_cost', '')}")
     elif kind == "model_route":
         text = f"{agent}: модель {record.get('model', '')} · {record.get('route', '')} · {record.get('reason', '')}"
     elif kind == "breakage_report":
