@@ -50,7 +50,7 @@ const planWrite = (summary: string, files: string[], expects?: string): Reply =>
   ...(expects ? { expects } : {}),
 });
 
-async function localModel(initialReplies?: Reply[]) {
+async function localModel(initialReplies?: Reply[], authDenied = false) {
   const fakeKey = `fixture-model-${randomUUID()}`;
   const model = "native-fixture-model";
   const replies: Reply[] = initialReplies ?? [
@@ -103,6 +103,11 @@ async function localModel(initialReplies?: Reply[]) {
     if (Object.keys(data).some(k => ["max_tokens", "max_completion_tokens", "max_output_tokens"].includes(k))) {
       problems.push("Unexpected model budget field");
       send(res, 400, {});
+      return;
+    }
+    if (authDenied && !fallback) {
+      calls.push("denied");
+      send(res, 401, { error: { code: "access_denied", message: "Synthetic light route refusal" } });
       return;
     }
     if (!fallback && failures.enabled) {
@@ -1347,6 +1352,62 @@ test("P023: a resource-held child survives checkpoint Resume and starts once aft
     process.env.SQWIDIX_CLI = installedCli;
     try { await native?.app.close(); }
     finally { await mock.close(); await rm(root, { recursive: true, force: true }); }
+  }
+});
+
+for (const denied of [false, true]) test(`P024: optional light endpoint ${denied ? "returns a named refusal to main" : "handles the read without replacing main"}`, async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "model-routes-"));
+  const workspace = join(root, "routes-project");
+  const installedCli = process.env.SQWIDIX_CLI;
+  if (!installedCli) throw new Error("Set an absolute installed SQWIDIX_CLI for model-route fixtures");
+  const light = await localModel(denied ? [] : [
+    { action: "read", params: { path: "message.txt" } },
+    { ...finish("Light route read the fixture"), expects: initial.trim() },
+  ], denied);
+  const main = await localModel([
+    { action: "spawn", params: { role: "researcher", goal: "Locate message.txt", task_id: "light-reader" } },
+    { action: "wait_children", params: {} },
+    ...(denied ? [{ action: "read", params: { path: "message.txt" }, expects: "return_to_main" } as Reply] : []),
+    { ...finish("Main route collected the observed fixture result"), expects: denied ? initial.trim() : "Light route read the fixture" },
+  ]);
+  const keyFile = join(root, "fixture-light-key.txt");
+  await writeFile(keyFile, `SQWIDIX_API_KEY=${light.fakeKey}\n`, { mode: 0o600 });
+  const wrapper = join(root, "routes-sqwidix");
+  await writeFile(wrapper, `#!${join(dirname(installedCli), "python")} -I\nimport os, sys\nfrom pathlib import Path\nif sys.argv[1:2] == ["sidecar"]:\n    args = sys.argv[1:]\n    index = args.index("--config") + 1\n    original = Path(args[index])\n    configured = original.with_name(original.stem + "-fixture-mini.toml")\n    configured.write_text(original.read_text() + ${JSON.stringify(`\n[model.mini]\nbase_url = ${JSON.stringify(light.profile.baseUrl)}\nmodel = ${JSON.stringify(light.profile.model)}\nkey_file = ${JSON.stringify(keyFile)}\ntimeout = 3\n`)})\n    configured.chmod(0o600)\n    args[index] = str(configured)\n    os.execv(${JSON.stringify(installedCli)}, [${JSON.stringify(installedCli)}, *args])\nos.execv(${JSON.stringify(installedCli)}, [${JSON.stringify(installedCli)}, *sys.argv[1:]])\n`, { mode: 0o700 });
+  let native: NativeSession | undefined;
+  try {
+    await mkdir(workspace);
+    await writeFile(join(workspace, "message.txt"), initial);
+    process.env.SQWIDIX_CLI = wrapper;
+    try { native = await launch(root, workspace, main.profile); }
+    finally { process.env.SQWIDIX_CLI = installedCli; }
+    const { page } = native;
+    await configure(page, workspace, main.profile);
+    await start(page, "Use one optional short read-only researcher for message.txt", false);
+    await observed(native, "permission.request");
+    await openCycleDetails(page);
+    await permission(page).getByRole("button", { name: "Allow", exact: true }).click();
+    const done = await observed(native, "finished");
+    expect(done).toMatchObject({ partial: false, stop_reason: "finish" });
+    const events = await native.events();
+    const child = events.find(row => row.event === "child_spawned")!;
+    expect(child.model).toBe(light.profile.model);
+    const receipt = events.find(row => row.event === "child_finished" && row.child_id === child.child_id)!;
+    expect(receipt.state).toBe(denied ? "partial" : "completed");
+    if (denied) expect(String(receipt.summary)).toContain("return_to_main");
+    await expect(page.getByRole("list", { name: "Subagents" })).toContainText(denied ? "return_to_main" : "Light route read the fixture");
+    const journal = (await readFile(join(native.userData, "sessions", String(done.session), "session.jsonl"), "utf8")).trim().split("\n").map(line => JSON.parse(line) as Frame);
+    expect(journal.find(row => row.kind === "model_route" && row.agent === child.child_id)).toMatchObject({ route: "mini", model: light.profile.model, reason: "inexpensive_read_only" });
+    expect(main.calls).toEqual(denied ? ["spawn", "wait_children", "read", "finish"] : ["spawn", "wait_children", "finish"]);
+    expect(light.calls).toEqual(denied ? ["denied"] : ["read", "finish"]);
+    expect(main.problems).toEqual([]);
+    expect(light.problems).toEqual([]);
+    expect(await readFile(join(workspace, "message.txt"), "utf8")).toBe(initial);
+    console.log("P024 Desktop routes", JSON.stringify({ denied, mainPosts: main.calls.length, lightPosts: light.calls.length, sameModelId: main.profile.model === light.profile.model, childState: receipt.state, rootPartial: done.partial }));
+  } finally {
+    process.env.SQWIDIX_CLI = installedCli;
+    try { await native?.app.close(); }
+    finally { await main.close(); await light.close(); await rm(root, { recursive: true, force: true }); }
   }
 });
 

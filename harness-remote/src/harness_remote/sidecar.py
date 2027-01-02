@@ -733,6 +733,14 @@ class SidecarServer:
                     role_routes[model_id] = self._model_for_cycle(selected, cfg, wait_window_s=wait_window_s), cfg
                 return role_routes[model_id]
 
+            # The optional route is a complete endpoint/configuration, not a model-id alias.
+            mini_model = None
+            if effective_cfg.mini_model is not None:
+                mini_cfg = effective_cfg.mini_model
+                selected_mini = (_make_http_model(mini_cfg) if self.deps_factory is None else base_deps.mini_model)
+                if selected_mini is not None:
+                    mini_model = self._model_for_cycle(selected_mini, mini_cfg, wait_window_s=wait_window_s)
+
             def route_model(route_cfg: ModelConfig) -> tuple[Any, ModelConfig]:
                 """S135-07: architect/editor routes use their own configured provider."""
                 cache_key = f"route:{route_cfg.base_url}:{route_cfg.model}"
@@ -798,7 +806,7 @@ class SidecarServer:
                     project_memory=capabilities.project_memory, skills_index=capabilities.skills_index,
                     project_commands=capabilities.project_commands, mcp_call=mcp_call,
                     role_model_factory=role_model,
-                    mini_model=role_model(effective_cfg.mini_model.model)[0] if effective_cfg.mini_model is not None else None,
+                    mini_model=mini_model,
                     out=self._log_err if base_deps.out is print else base_deps.out,
                     steer=LocalSteerTransport(self.steer_store, on_applied=_steer_applied),
                     observer=_observer,

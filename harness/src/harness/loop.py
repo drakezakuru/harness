@@ -912,6 +912,8 @@ class AgentLoop:
 
         # Model precedence: per-invocation > role > project > main (without mini_route overriding explicit role model)
         self.model, self.model_config = shared.model, shared.cfg.model
+        self.model_route = "main"
+        self._model_route_reason = "root_main" if depth == 0 else "main_model"
         chosen_model_id = resolve_model(
             per_invocation=per_invocation_model or shared.model_override,
             role_model=self.role_spec.model,
@@ -933,11 +935,18 @@ class AgentLoop:
             self.model, self.model_config = shared.role_model_factory(chosen_model_id)
         elif depth > 0 and shared.mini_route is not None and not explicit_role_or_inv:
             complexity = estimate_complexity(goal)
-            if role in ("researcher", "finder") or complexity == Complexity.TRIVIAL:
+            read_only = self.allowed <= (READ_ONLY_TOOLS | ALWAYS | {"stage_start", "stage_finish"})
+            if read_only and complexity != Complexity.COMPLEX and (role in ("researcher", "finder") or complexity == Complexity.TRIVIAL):
                 self.model, self.model_config = shared.mini_route
+                self.model_route, self._model_route_reason = "mini", "inexpensive_read_only"
+            elif complexity == Complexity.COMPLEX:
+                self._model_route_reason = "complexity_requires_main"
+            else:
+                self._model_route_reason = "main_for_unclassified_task" if read_only else "main_for_non_read_only"
         # S135-07: plan -> architect route, act -> editor route; each falls back
         # to the main model, and an explicit role/invocation model always wins.
-        self.model_route = "main"
+        if explicit_role_or_inv:
+            self._model_route_reason = "explicit_model"
         if profile_route is not None:
             # Same spelling as the interactive profile switch; session presets read it back.
             self.model_route = f"profile:{profile_name}"
@@ -968,7 +977,7 @@ class AgentLoop:
             if schema_hint:
                 prompt += "\n" + schema_hint
         if depth == 0 and "spawn" in self.allowed and shared.mini_route is not None:
-            prompt += "\nДля короткого поиска по файлам делегируй роли researcher. Она использует отдельную модель и только читает проект."
+            prompt += "\nДля короткого поиска по файлам можно делегировать read-only роли researcher. Не делегируй простую задачу без нужды; сложные решения оставляй основной модели. При отказе лёгкой модели изучи partial-квитанцию и реши, как продолжить на разрешённой основной модели, без автоматического повтора её запроса."
         # S133-06: трансформации промпта — детерминированная цепочка плагинов до запроса модели.
         prompt = shared.plugins.transform_prompt(
             prompt,
@@ -1273,10 +1282,6 @@ class AgentLoop:
                 "background": background,
                 **({"task_id": task_id} if task_id is not None else {}),
             })
-            # 0.1.4.6 contract 2: additive Desktop feed event (the legacy one above is unchanged).
-            self._emit_child_event("child_spawned", child_spawned_payload(
-                self.s.registry, child_id=child_id, parent=self.agent_id, role=role, goal=goal,
-                per_invocation_model=per_invocation_model))
         child_shared = self.s
         worktree_dir: Path | None = None
         if zone is not None:
@@ -1403,6 +1408,9 @@ class AgentLoop:
                 "content": f"Продолжение субагент-сессии по task id {task_id or child_id}: {goal}",
             })
         try:
+            self._emit_child_event("child_spawned", child_spawned_payload(
+                self.s.registry, child_id=child_id, parent=self.agent_id, role=role, goal=goal,
+                per_invocation_model=(child.model_config.model if child.model_route == "mini" else per_invocation_model)))
             report = child.run()
         except Exception as exc:
             if self.s.child_observer is not None:
@@ -1431,6 +1439,9 @@ class AgentLoop:
                                    session=report.session, agent=self.agent_id,
                                    key=f"{child_id}:{report.stop_reason}")
         summary = report.summary
+        if child.model_route == "mini" and (report.partial or report.stop_reason != "finish"):
+            summary = (f"return_to_main: лёгкая модель {redact(child.model_config.model)} не завершила задачу. "
+                       "Решение возвращено родителю; автоматический повтор не выполнялся. " + summary)
         rich = report.report
         serialized = json.dumps(rich, ensure_ascii=False) if isinstance(rich, dict) else str(rich)
         if len(serialized.encode("utf-8")) > 48 * 1024:
@@ -2608,6 +2619,11 @@ class AgentLoop:
                 "kind": "agent_started", "agent": self.agent_id,
                 "parent": None if self.is_root else self.agent_id.rsplit(".", 1)[0],
                 "role": self.role, "depth": self.depth, "goal": self.goal, "attempt_id": self._attempt_id,
+            })
+            self.s.session.append_step({
+                "kind": "model_route", "agent": self.agent_id, "step": self.step,
+                "route": self.model_route, "model": redact(self.model_config.model),
+                "reason": self._model_route_reason,
             })
             # S137-31: trust gate стоит до первого вызова модели и до спавна детей.
             if self.is_root and self.s.autonomous and self.s.workspace_trusted is not True:

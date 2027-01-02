@@ -93,7 +93,7 @@ const NON_ACTION_STEP_KINDS = new Set([
   "child_worktree_failed", "child_instructions_failed", "child_instructions_injected",
   "child_isolation_failed", "child_isolation_degraded",
   "memory", "memory_error", "image_attach_error",
-  "model_switched", "model_fallback",
+  "model_switched", "model_fallback", "model_route",
   "plan_ready", "plan_approved",
   "plan_split_ready", "plan_run_finished", "plan_wave_started", "plan_wave_finished",
   "plan_zone_started", "plan_zone_finished", "plan_zone_rejected", "plan_zone_stagnant",

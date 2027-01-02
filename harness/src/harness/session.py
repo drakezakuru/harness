@@ -849,6 +849,8 @@ def describe_step(record: dict[str, Any]) -> tuple[str, str]:
                 f"{record.get('what', '')} — {record.get('why', '')}")
     elif kind == "agent_report":
         text = f"{agent}: {record.get('stop_reason')}: {str(record.get('summary', ''))[:300]}"
+    elif kind == "model_route":
+        text = f"{agent}: модель {record.get('model', '')} · {record.get('route', '')} · {record.get('reason', '')}"
     elif kind == "breakage_report":
         text = (f"{agent}: поломка {record.get('source')} · причина: {record.get('cause', '')} · "
                 f"деталь: {str(record.get('detail', ''))[:160]} · действие: {record.get('action', '')}")
