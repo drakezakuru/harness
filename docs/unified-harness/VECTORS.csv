@@ -284,12 +284,12 @@ River,TV-PERS-17,363,U6,,triage,pending,,P070
 River,TV-PERS-18,364,U6,,triage,pending,,P070
 River,TV-PERS-19,365,U6,R18,na,not_applicable,"P017: original 12-conformance-tests.md:365 is keep_awake OS inhibition (caffeinate/systemd-inhibit), not Electron close/reconnect; own A07 at docs/sqwidix-v0.1.6.9/WORK.md; device sleep not tested",P017
 River,TV-PERS-20,366,U6,R18,na,not_applicable,"P017: original 12-conformance-tests.md:366 is persistent token-triggered compaction/release timer, not window/executor lifetime; no token ceilings copied under A20; own bounded event history and process evidence at docs/sqwidix-v0.1.6.9/WORK.md",P017
-River,TV-WARP-01,397,U4,,triage,pending,,P025
-River,TV-WARP-02,398,U4,,triage,pending,,P025
-River,TV-WARP-03,399,U4,,triage,pending,,P025
-River,TV-WARP-04,400,U4,,triage,pending,,P025
-River,TV-WARP-05,401,U4,,triage,pending,,P025
-River,TV-WARP-06,402,U4,,triage,pending,,P025
+River,TV-WARP-01,397,U4,R21,na,not_applicable,docs/sqwidix-v0.1.7.7/WORK.md#индивидуальный-разбор: exact WarpOp and SpawnRelationship/SpawnRole/SendKind enum counts are River API not C05 delegation selection; no foreign DTO copied,P025
+River,TV-WARP-02,398,U4,R21,na,not_applicable,docs/sqwidix-v0.1.7.7/WORK.md#индивидуальный-разбор: River authority_over delegate-parent-reports_to ladder is not Sqwidix role/tool-subset or owner solo; own inherited rights checked separately not foreign authority conformance,P025
+River,TV-WARP-03,399,U4,R21,na,not_applicable,docs/sqwidix-v0.1.7.7/WORK.md#индивидуальный-разбор: River user-only/workflow/display/setup action taxonomy is not own action catalog or C05 child rationale; no enum sizes adopted,P025
+River,TV-WARP-04,400,U4,R21,na,not_applicable,docs/sqwidix-v0.1.7.7/WORK.md#индивидуальный-разбор: Parent/Captain/ActsForUser on_behalf lifecycle and queued-rewrite authority has no corresponding local API; solo narrows one task without granting authority,P025
+River,TV-WARP-05,401,U4,R21,na,not_applicable,docs/sqwidix-v0.1.7.7/WORK.md#индивидуальный-разбор: cross-warp/new_warp/shared_host spawn scopes are River topology; own local/cloud refusal and worktree/shared isolation checked not warp namespace conformance,P025
+River,TV-WARP-06,402,U4,R21,na,not_applicable,docs/sqwidix-v0.1.7.7/WORK.md#индивидуальный-разбор: sibling peer lookup across warps and Retired/self constraints are not a Sqwidix child communication surface; no sibling routing added,P025
 River,TV-WARP-07,403,U4,R7,mapped,pending,,P029
 River,TV-WARP-08,404,U4,R1,mapped,pending,,P030
 River,TV-WARP-09,405,U4,,triage,pending,,P029

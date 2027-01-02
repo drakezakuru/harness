@@ -1,0 +1,419 @@
+{
+  "schema": 1,
+  "card": "P025",
+  "version_candidate": "0.1.7.7",
+  "base_commit": "fc2c159264800ca45f071b4b45c2a1f86cc85119",
+  "product_commit": "a2384b76f41934b58ff826715b3676002d834521",
+  "environment": {
+    "python": "3.14.6",
+    "pytest": "9.2.0",
+    "node": "24.22.3",
+    "vitest": "5.0.5",
+    "electron": "45.0.0",
+    "platform": "Linux",
+    "provider": "127.0.0.1 synthetic only",
+    "private_home_temp": true
+  },
+  "entry": "installed CLI run, ordinary sidecar JSONL, real Electron composer and permission",
+  "delegation": {
+    "solo": "supported standalone initial EN/RU original-owner directives; before spawn confirmation and plan_run",
+    "lifetime": "same-task checkpoint/Resume only; fork and new task do not inherit",
+    "rationale": "read_only_check/shared_writer_serialized/isolated_work_requested/separate_tool_task with coordination cost",
+    "durability": "decision flush+fsync before background start; event-sink failure rolls back allocation",
+    "independence": "declared brief scope is not proof; shared writers serial; isolation_verified false at acceptance",
+    "simple_profile": "unversioned adapter preserves atomic intents; no fake binding or automatic unknown reconciliation"
+  },
+  "red": {
+    "decision-red.out": {
+      "path": "decision-red.out",
+      "bytes": 4490,
+      "sha256": "3bdb2a45b571992f14e467205ca6f1caaf1ebe15f3adff9a7d99bcb098abf50d",
+      "summary": "7 failed, 1 passed in 1.10s"
+    },
+    "boundaries-red.out": {
+      "path": "boundaries-red.out",
+      "bytes": 1319,
+      "sha256": "acfcd7514a9b20b7413d932ce4666ce597889d3080488dc05c53a5d11bf21f4d",
+      "summary": "2 failed, 13 passed in 1.18s"
+    },
+    "ui-delegation-red.out": {
+      "path": "ui-delegation-red.out",
+      "bytes": 1201,
+      "sha256": "1609b09aa79abaeae599a505a67411aebe7b491fc88fee051cf0addc6ff2598c",
+      "summary": "Tests  1 failed | 24 skipped (25)"
+    },
+    "review-simple-red.out": {
+      "path": "review-simple-red.out",
+      "bytes": 3137,
+      "sha256": "680c66704183648dc127eeb1b2c4433eaa144897888f95351132d506777d837d",
+      "summary": "5 failed, 15 passed in 1.72s"
+    },
+    "python-final.out": {
+      "path": "python-final.out",
+      "bytes": 1731,
+      "sha256": "692e647607d9a1fa8826bb8d580969f9bfec624d8f15ca161d7d847af18a94d9",
+      "summary": "2 failed, 197 passed in 23.39s"
+    }
+  },
+  "python_selected": {
+    "path": "python-final3.out",
+    "bytes": 261,
+    "sha256": "d08207d1e71a66a35b44cdfeb0e8233774218f2fc84962c26a53fb28d1ec7955",
+    "summary": "200 passed in 23.77s"
+  },
+  "reuse_scope_selected": {
+    "path": "reuse-scope.out",
+    "bytes": 113,
+    "sha256": "f5b1c0b3f15499823afc018f738e3c87a7857d2646f9e663a5f247fb1c7cb171",
+    "summary": "2 passed, 12 deselected in 0.22s"
+  },
+  "reuse_liveness_selected": {
+    "path": "reuse-liveness.out",
+    "bytes": 112,
+    "sha256": "6d87d5d3845b303869323fdd9f3467fa952c493b93bc7ec9f7cadcb986dd7444",
+    "summary": "6 passed, 6 deselected in 0.49s"
+  },
+  "reuse_selections_overlap_python_selected": false,
+  "ui_selected": {
+    "path": "ui-final-first.out",
+    "bytes": 618,
+    "sha256": "c34cba9a6b52e6c0fe3044c4beb895ecf3fd49c2311b9a1da6ae10c21e7681d1",
+    "files": 7,
+    "passed": 80,
+    "duration_s": 8.4
+  },
+  "native_final": {
+    "path": "native-final2.out",
+    "bytes": 1669,
+    "sha256": "28504d12b0df670903d73de4c947eee7dd4663eec608ccfd32562e93d9f84e53",
+    "summary": "3 passed (16.9s)"
+  },
+  "native_compatibility_before_parser_relocation": {
+    "path": "native-final.out",
+    "bytes": 3590,
+    "sha256": "8b3d68d854750e58dec1e34cc4d02e19b0fc32be3961ffd75ff841e3b9ac209f",
+    "summary": "7 passed (40.4s)"
+  },
+  "native_final_overlaps_compatibility": true,
+  "native_observations": [
+    {
+      "solo": true,
+      "providerPosts": 3,
+      "childStarts": 0,
+      "permissionRequests": 0,
+      "reason": "owner_solo"
+    },
+    {
+      "solo": false,
+      "providerPosts": 5,
+      "childStarts": 1,
+      "permissionRequests": 1,
+      "reason": "read_only_check"
+    }
+  ],
+  "installed_delegation": {
+    "schema": 1,
+    "card": "P025",
+    "profiles": [
+      {
+        "case": "S",
+        "provider_posts": 4,
+        "child_starts": 0,
+        "partial": false,
+        "stop_reason": "finish",
+        "decisions": [],
+        "integration": "four unit tests",
+        "calc_sha256": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928"
+      },
+      {
+        "case": "solo-spawn-refused",
+        "provider_posts": 5,
+        "child_starts": 0,
+        "partial": false,
+        "stop_reason": "finish",
+        "decisions": [
+          {
+            "reason": "owner_solo",
+            "state": "not_started",
+            "integration_cost": "none"
+          }
+        ],
+        "integration": "four unit tests",
+        "calc_sha256": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928"
+      },
+      {
+        "case": "M",
+        "provider_posts": 12,
+        "child_starts": 2,
+        "partial": false,
+        "stop_reason": "finish",
+        "decisions": [
+          {
+            "child_id": "root.1",
+            "reason": "shared_writer_serialized",
+            "state": "accepted_not_started",
+            "integration_cost": "shared_write_barrier",
+            "scope_basis": "declared_brief",
+            "isolation_verified": false
+          },
+          {
+            "child_id": "root.2",
+            "reason": "shared_writer_serialized",
+            "state": "accepted_not_started",
+            "integration_cost": "shared_write_barrier",
+            "scope_basis": "declared_brief",
+            "isolation_verified": false
+          }
+        ],
+        "integration": "279 and line 2 error",
+        "calc_sha256": "6cb7523d5ceadb749deb1040c9af6db8d03e79df1fa83e4097c860c57a08b928"
+      }
+    ],
+    "entry": "installed CLI run and ordinary sidecar JSONL, loopback provider",
+    "scope": "S root only; owner solo rejects a requested child; M actual two scoped sequential writers and trusted integration; not performance or full parallel M"
+  },
+  "installed_machine_artifact": {
+    "path": "live-final2/delegation.json",
+    "bytes": 1887,
+    "sha256": "dd03e2ab45dd20df9f3b5716196749b38f102b3bcbd8096169987df3eda64b70"
+  },
+  "installed_source_match": {
+    "harness": 253,
+    "sqwidix": 1,
+    "harness_remote": 22
+  },
+  "wheels": [
+    {
+      "path": "wheels-final/sqwidix-0.1.52-py3-none-any.whl",
+      "bytes": 1495333,
+      "sha256": "f70452c66811db11b52e99cc3771749af167806ade9ba687fbbbe60f1c25b897"
+    },
+    {
+      "path": "wheels-final/sqwidix_remote-0.1.52-py3-none-any.whl",
+      "bytes": 187228,
+      "sha256": "346e18765f2f3ff565cf817db18e7219e0b5815b0a15e2cb2ef6c6f262562bb5"
+    }
+  ],
+  "build": {
+    "exit_code": 0,
+    "log": {
+      "path": "build-first.out",
+      "bytes": 3869,
+      "sha256": "a02a2e975ba2561f23b82154b5492c0eaec3073248d345d1788b39c8d282463b"
+    },
+    "artifacts": [
+      {
+        "path": "app-dist/main/index.cjs",
+        "bytes": 156661,
+        "sha256": "cb0fa9a334c55a598e3219babdb74dc6a3529eef913d3bd506f3e353352a258d"
+      },
+      {
+        "path": "app-dist/preload/index.cjs",
+        "bytes": 27125,
+        "sha256": "ec269c3654d035df0551f38f8febb7c074ae406609914824db27e31826343a59"
+      },
+      {
+        "path": "app-dist/renderer/assets/index-BTQX4UQb.js",
+        "bytes": 189955,
+        "sha256": "3873f15540ed25077be3614a82edaf36c6c9d4c83c52f40741c4cee4bfb58e5c"
+      }
+    ],
+    "renderer_limit_bytes": 320000
+  },
+  "typechecks": [
+    {
+      "exit_code": 0,
+      "path": "types-ui-final.out",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    },
+    {
+      "exit_code": 0,
+      "path": "types-main-final.out",
+      "bytes": 0,
+      "sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+    }
+  ],
+  "vectors": [
+    {
+      "id": "TV-WARP-01",
+      "matrix_id": "R21",
+      "decision": "na",
+      "status": "not_applicable"
+    },
+    {
+      "id": "TV-WARP-02",
+      "matrix_id": "R21",
+      "decision": "na",
+      "status": "not_applicable"
+    },
+    {
+      "id": "TV-WARP-03",
+      "matrix_id": "R21",
+      "decision": "na",
+      "status": "not_applicable"
+    },
+    {
+      "id": "TV-WARP-04",
+      "matrix_id": "R21",
+      "decision": "na",
+      "status": "not_applicable"
+    },
+    {
+      "id": "TV-WARP-05",
+      "matrix_id": "R21",
+      "decision": "na",
+      "status": "not_applicable"
+    },
+    {
+      "id": "TV-WARP-06",
+      "matrix_id": "R21",
+      "decision": "na",
+      "status": "not_applicable"
+    }
+  ],
+  "reuse": [
+    {
+      "id": "H08-S02-03",
+      "historical_decision": "take",
+      "historical_status": "accepted",
+      "action": "verify_existing",
+      "preserved": true
+    },
+    {
+      "id": "H08-S10-11",
+      "historical_decision": "take",
+      "historical_status": "accepted",
+      "action": "verify_existing",
+      "preserved": true
+    }
+  ],
+  "guards": {
+    "precommit": [
+      {
+        "name": "docs",
+        "command": [
+          "python3",
+          "scripts/check-docs"
+        ],
+        "exit_code": 0,
+        "duration_s": 0.817,
+        "log": "guard-precommit-docs.out",
+        "log_sha256": "4ef65afa4b69cd0a79fc2b1304d09d7065f1bf4465d8fb3e8072111cfcb6f6a7"
+      },
+      {
+        "name": "secrets",
+        "command": [
+          "python3",
+          "scripts/secret_scan.py"
+        ],
+        "exit_code": 0,
+        "duration_s": 38.566,
+        "log": "guard-precommit-secrets.out",
+        "log_sha256": "0eac18621c013d66da832d04b046cf96db73f21ab3261571aa881736e72e050d"
+      },
+      {
+        "name": "rename",
+        "command": [
+          "python3",
+          "scripts/rename_guard.py"
+        ],
+        "exit_code": 0,
+        "duration_s": 14.454,
+        "log": "guard-precommit-rename.out",
+        "log_sha256": "a7d42e04709baad7af052aad72703e542a995f3fca503f90fbb3cd02e991622c"
+      },
+      {
+        "name": "secret_paths",
+        "command": [
+          "python3",
+          "scripts/gen_secret_paths.py",
+          "--check"
+        ],
+        "exit_code": 0,
+        "duration_s": 0.115,
+        "log": "guard-precommit-secret_paths.out",
+        "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "unwired",
+        "command": [
+          "python3",
+          "scripts/unwired_guard.py"
+        ],
+        "exit_code": 0,
+        "duration_s": 3.123,
+        "log": "guard-precommit-unwired.out",
+        "log_sha256": "ac3793dd26c4c83ec0cc1c9a7ec0d5a95000f90b729b1cfaa592e7cd61066634"
+      }
+    ],
+    "final": [
+      {
+        "name": "docs",
+        "command": [
+          "python3",
+          "scripts/check-docs"
+        ],
+        "exit_code": 0,
+        "duration_s": 0.817,
+        "log": "guard-final-docs.out",
+        "log_sha256": "4ef65afa4b69cd0a79fc2b1304d09d7065f1bf4465d8fb3e8072111cfcb6f6a7"
+      },
+      {
+        "name": "secrets",
+        "command": [
+          "python3",
+          "scripts/secret_scan.py"
+        ],
+        "exit_code": 0,
+        "duration_s": 37.564,
+        "log": "guard-final-secrets.out",
+        "log_sha256": "0eac18621c013d66da832d04b046cf96db73f21ab3261571aa881736e72e050d"
+      },
+      {
+        "name": "rename",
+        "command": [
+          "python3",
+          "scripts/rename_guard.py"
+        ],
+        "exit_code": 0,
+        "duration_s": 14.152,
+        "log": "guard-final-rename.out",
+        "log_sha256": "a7d42e04709baad7af052aad72703e542a995f3fca503f90fbb3cd02e991622c"
+      },
+      {
+        "name": "secret_paths",
+        "command": [
+          "python3",
+          "scripts/gen_secret_paths.py",
+          "--check"
+        ],
+        "exit_code": 0,
+        "duration_s": 0.115,
+        "log": "guard-final-secret_paths.out",
+        "log_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+      },
+      {
+        "name": "unwired",
+        "command": [
+          "python3",
+          "scripts/unwired_guard.py"
+        ],
+        "exit_code": 0,
+        "duration_s": 3.173,
+        "log": "guard-final-unwired.out",
+        "log_sha256": "ac3793dd26c4c83ec0cc1c9a7ec0d5a95000f90b729b1cfaa592e7cd61066634"
+      }
+    ]
+  },
+  "not_claimed": [
+    "full suite/CI/release",
+    "parallel conflict/lost-worker M",
+    "arbitrary independence proof",
+    "general natural-language solo parser or midflight API",
+    "production thread kill guarantee",
+    "power-loss test",
+    "real-provider quality/performance",
+    "foreign River API conformance"
+  ]
+}
