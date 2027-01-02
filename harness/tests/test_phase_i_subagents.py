@@ -543,7 +543,9 @@ def test_strict_marker_and_note_reach_runner_and_legacy_flag_does_not(tmp_path: 
     legacy.wait_children()
     assert calls[-1]["worktree"] is True
     assert "strict_worktree" not in calls[-1]
-    assert events == []
+    assert [name for name, _ in events] == ["delegation_decision"]
+    assert events[0][1]["reason"] == "isolated_work_requested"
+    assert events[0][1]["isolation_verified"] is False
 
 
 def _force_worktree_branch_conflict(cfg, ws: Path, session_id: str) -> None:

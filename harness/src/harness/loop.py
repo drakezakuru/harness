@@ -1196,6 +1196,31 @@ class AgentLoop:
         base, *history = self.messages
         return self._with_images([{**base, "content": base["content"] + "\n" + hidden}, *history])
 
+    def _child_request_messages(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+        """Fresh host facts for a child request, never inherited chat or saved authority."""
+        if self.is_root:
+            return messages
+        elapsed = self.s.budget.elapsed_s()
+        time_limits = [value for value in (self.limits.seconds,
+                       None if self.limits.minutes is None else self.limits.minutes * 60)
+                       if value is not None]
+        context = {
+            "allowed_tools": sorted(self.allowed),
+            "permission_mode": self.s.permission_mode,
+            "remaining_seconds": max(0.0, min(time_limits) - elapsed) if time_limits else None,
+            "remaining_steps": max(0, self.limits.steps - self.step) if self.limits.steps is not None else None,
+            "result_format": "finish.params: summary, partial, limitations; report — по схеме роли",
+        }
+        block = "\n\n## Контракт ребёнка\n" + json.dumps(context, ensure_ascii=False, allow_nan=False)
+        copied = [dict(message) for message in messages]
+        for message in copied:
+            if message.get("role") == "user":
+                content = message["content"]
+                message["content"] = (content + block if isinstance(content, str) else
+                                      [*content, {"type": "text", "text": block}])
+                break
+        return copied
+
     def _with_images(self, messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
         """S139-04: копия запроса к модели с приложенными изображениями (только при vision).
 
@@ -2396,6 +2421,7 @@ class AgentLoop:
                     if left <= 0:
                         raise ModelDeadline("бюджет Sprint исчерпан до вызова")
                     rem = left if rem is None else min(left, rem)
+                msgs = self._child_request_messages(msgs)
                 self._journal_query(msgs)  # S136-03: exact input is on disk before the model is called
                 if callable(getattr(model, "complete_step", None)):
                     return model.complete_step(  # type: ignore[attr-defined]

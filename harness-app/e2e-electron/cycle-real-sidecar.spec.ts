@@ -1461,6 +1461,67 @@ for (const solo of [true, false]) test(`P025: ${solo ? "owner solo refuses a chi
   }
 });
 
+test("P026: child gets the scoped brief and fresh host contract without parent chat", async () => {
+  const root = await mkdtemp(join(await realpath(tmpdir()), "brief-"));
+  const workspace = join(root, "brief-project");
+  const mock = await localModel([
+    { action: "read", params: { path: "parent.txt" } },
+    { action: "spawn", params: { role: "researcher", goal: "Inspect message.txt only", task_id: "brief-reader",
+      limits: { seconds: 60, steps: 6 }, brief: { objective: "Observe the fixture", files: ["message.txt"],
+        done_when: ["Report observed wording"], checks: ["fixture-read"] } } },
+    { action: "wait_children", params: {} },
+    { action: "read", params: { path: "message.txt" }, expects: "## Контракт ребёнка" },
+    { ...finish("BRIEF-CHILD-READY-P026"), expects: initial.trim() },
+    { ...finish("Parent checked the scoped child"), expects: "BRIEF-CHILD-READY-P026" },
+  ]);
+  let native: NativeSession | undefined;
+  try {
+    await mkdir(workspace);
+    await writeFile(join(workspace, "message.txt"), initial);
+    await writeFile(join(workspace, "parent.txt"), "ROOT-PRIVATE-OBSERVATION-P026\n");
+    native = await launch(root, workspace, mock.profile);
+    const { page } = native;
+    await configure(page, workspace, mock.profile);
+    await start(page, "ROOT-PRIVATE-PLAN-P026: read parent.txt then request a scoped observation of message.txt", false);
+    await observed(native, "permission.request");
+    await openCycleDetails(page);
+    await permission(page).getByRole("button", { name: "Allow", exact: true }).click();
+    const done = await observed(native, "finished");
+    expect(done).toMatchObject({ stop_reason: "finish", partial: false });
+    const queries = (await readFile(join(native.userData, "sessions", String(done.session), "queries.jsonl"), "utf8"))
+      .trim().split("\n").map(line => JSON.parse(line) as { agent: string; messages: { role: string; content: string }[] });
+    const child = queries.filter(row => row.agent === "root.1");
+    expect(child).toHaveLength(2);
+    for (const row of child) {
+      const text = row.messages.map(message => message.content).join("\n");
+      expect(text).toContain("files: message.txt");
+      expect(text).toContain("checks: fixture-read");
+      expect(text).not.toContain("ROOT-PRIVATE-PLAN-P026");
+      expect(text).not.toContain("ROOT-PRIVATE-OBSERVATION-P026");
+      const block = row.messages.find(message => message.content.includes("## Контракт ребёнка\n"))!;
+      const tail = block.content.split("## Контракт ребёнка\n")[1]!.split("\n")[0]!;
+      const host = JSON.parse(tail) as { allowed_tools: string[]; remaining_seconds: number; remaining_steps: number; result_format: string };
+      expect(host.allowed_tools).toContain("read");
+      expect(host.allowed_tools).not.toContain("write");
+      expect(host.allowed_tools).not.toContain("spawn");
+      expect(host.remaining_seconds).toBeGreaterThan(0);
+      expect(host.remaining_seconds).toBeLessThanOrEqual(60);
+      expect(host.remaining_steps).toBeGreaterThan(0);
+      expect(host.remaining_steps).toBeLessThanOrEqual(6);
+      expect(host.result_format).toContain("finish.params");
+    }
+    expect(child[0]!.messages[0]!.content).toBe(child[1]!.messages[0]!.content);
+    expect((await native.events()).filter(row => row.event === "child_spawned")).toHaveLength(1);
+    expect(mock.calls).toEqual(["read", "spawn", "wait_children", "read", "finish", "finish"]);
+    expect(mock.problems).toEqual([]);
+    console.log("P026 Desktop brief", JSON.stringify({ providerPosts: mock.calls.length, childStarts: 1,
+      childRequests: child.length, parentChatAbsent: true, effectiveReadOnly: true, freshBudget: true }));
+  } finally {
+    try { await native?.app.close(); }
+    finally { await mock.close(); await rm(root, { recursive: true, force: true }); }
+  }
+});
+
 test("P001: direct S through Electron and the installed local sidecar", async () => directS());
 
 test("P010: keyboard receipt distinguishes a failed S test from a completed edit", async () => directS(undefined, true));
