@@ -106,10 +106,10 @@ Hermes,PROV-006,300,U3,,triage,pending,,P051
 Hermes,PROV-007,301,U3,,triage,pending,,P051
 Hermes,PROV-008,302,U3,,triage,pending,,P051
 Hermes,PROV-009,303,U3,,triage,pending,,P051
-Hermes,PROV-010,304,U3,,triage,pending,,P024
-Hermes,PROV-011,305,U3,,triage,pending,,P024
-Hermes,PROV-012,306,U3,,triage,pending,,P024
-Hermes,PROV-013,307,U3,,triage,pending,,P024
+Hermes,PROV-010,304,U3,H19,na,not_applicable,docs/sqwidix-v0.1.7.6/WORK.md#индивидуальный-разбор: aux parameter-rung memory/embedded errors is not main-light routing; token ceilings conflict with A20; no rung implementation claimed,P024
+Hermes,PROV-011,305,U3,H19,na,not_applicable,docs/sqwidix-v0.1.7.6/WORK.md#индивидуальный-разбор: Hermes aux retry counts and Retry-After caps are not C05 route selection; existing transport unchanged; no Hermes conformance claimed,P024
+Hermes,PROV-012,306,U3,H19,na,not_applicable,docs/sqwidix-v0.1.7.6/WORK.md#индивидуальный-разбор: Nous refresh/credential ladder/discovery quarantine are not configured optional-mini routes; no automatic provider discovery or secret rotation added,P024
+Hermes,PROV-013,307,U3,H19,na,not_applicable,docs/sqwidix-v0.1.7.6/WORK.md#индивидуальный-разбор: per-socket aux stream watchdog is not C05 model choice; P024 tests HTTP401 without replay not streaming stall or socket ownership,P024
 Hermes,PROV-014,308,U3,H2,mapped,pending,,P052
 Hermes,PROV-015,309,U3,,triage,pending,,P052
 Hermes,PROV-016,310,U3,,triage,pending,,P051

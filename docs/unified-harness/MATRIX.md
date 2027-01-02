@@ -125,6 +125,11 @@ R9 `TV-CHIEF-01` и R19 `TV-CHIEF-06,09`: [свои A19/C03](../sqwidix-v0.1.7.2
 
 R20 `TV-MOD-04`: [локальный аналог C04](../sqwidix-v0.1.7.3/WORK.md) · `563fdb5` — RAM/CPU/swap/project/temp observations с timestamp, temp one-byte fsync receipt отдельно от disk free, EDQUOT/stale до provider. NodeRegistry TTL fail-closed для недостоверных часов; core не импортирует optional distributed. River disk/open-file constants не копировались. `TV-MOD-01,02,03,05,06` — credentials/keys/search/projectors/script receipts, не host passport; основания по каждому ID в [VECTORS](VECTORS.csv). Источник `infra/lore/reverse/river-full-reverse/cleanroom/12-conformance-tests.md:674–679`, код не переносился. [Machine JSON](../sqwidix-v0.1.7.3/passport-profile.json) различает fault injection и healthy executable; веса нагрузки и восстановление очереди остаются P022/P023, не полный performance-гейт.
 
+<a id="p024"></a>
+## P024 · одна основная и необязательная лёгкая модель
+
+H19 `PROV-010…013`: индивидуально прочитаны описания Hermes aux parameter rungs/retries/Nous credentials/watchdog (`infra/lore/reverse/hermes-full-reverse/cleanroom/12-conformance-tests.md:304–307`). Они не являются C05 выбором основной/лёгкой модели; `na/not_applicable` по каждому ID с отдельным основанием в [VECTORS](VECTORS.csv). Token ceilings не переносятся вопреки A20, сторонний код не копировался. [Свой C05](../sqwidix-v0.1.7.6/WORK.md) использует existing `model.mini`, effective read-only/complexity gate, route reason и partial return_to_main без автоматического replay; одинаковый Model ID не смешивает endpoints. H08-S05-04/S08-12/S09-05 остаются прежними deferred/needs_decision: 14 существующих helper tests не доказывают полную wiring/принятие этих предложений. Полные сведения и пределы — WORK.
+
 ## Полнота и порядок разбора
 
 `review_card` задаёт конкретную карточку P001–P135 для чтения, а не статус выполнения. Раскладка по темам остаётся ориентиром. Сначала разобрать оригинал и область применимости; при ошибке распределения перенести ID в нужную карточку с основанием. Сохранённые решения прежнего обзора находятся в [REUSE.csv](REUSE.csv); порядок проверки лицензий — в [SOURCES.md](SOURCES.md).

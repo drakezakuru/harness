@@ -1,0 +1,348 @@
+{
+  "schema": 1,
+  "card": "P024",
+  "version_candidate": "0.1.7.6",
+  "product_commit": "683fd7d97d9d4de928a8ecdc6b942bd2b6b8764e",
+  "base_commit": "c9ebec8427abed7ae6ddb2c3a091154796d164d0",
+  "environment": {
+    "python": "3.14.6",
+    "pytest": "9.2.0",
+    "node": "24.22.3",
+    "vitest": "5.0.5",
+    "electron": "45.0.0",
+    "platform": "Linux",
+    "provider": "127.0.0.1 synthetic only"
+  },
+  "entry": "installed sqwidix CLI run, ordinary sidecar JSONL, real Electron composer and owner permission",
+  "routing": {
+    "optional_mini": "full configured endpoint distinct from model-id cache",
+    "automatic_gate": "effective read-only and not COMPLEX; researcher/finder or trivial read-only goal",
+    "precedence": "explicit model/template profile precedes automatic mini",
+    "failure": "named partial return_to_main observation; no automatic query replay added",
+    "limits": "heuristic classification, not proof of task difficulty or provider quality"
+  },
+  "red": {
+    "light-red.out": {
+      "summary": "4 failed, 1 passed in 1.00s",
+      "log_sha256": "09ea185bbe57c16ea4062f3d56ec2460c1e1724486e28afbb7b9b08312483a1c"
+    },
+    "endpoint-red.out": {
+      "summary": "1 failed in 3.28s",
+      "log_sha256": "5eb44f9a6aa9af71b254c3f57cbc1271606113e6ce3dff216343c8df2b849835"
+    },
+    "review-reason-red.out": {
+      "summary": "1 failed, 5 deselected in 0.42s",
+      "log_sha256": "f99f52f7b3f51e0f11b993a61e828912d71a8a38d8a96ea25adee9cfd46ad0ab"
+    }
+  },
+  "ui_metadata_red": {
+    "failed": 1,
+    "skipped": 24,
+    "duration_s": 1.94,
+    "log_sha256": "5581217ea3b99a53f237209ce6576a794f8c9fb9498d76be6845a8dd6b7677e6"
+  },
+  "python_selected": {
+    "summary": "122 passed in 23.65s",
+    "log_sha256": "90a1e3e9cb57ecf0c64cfbe56bcf39efe724209e44f828b4a8fd6e035c80e7be"
+  },
+  "provider_helpers_only": {
+    "summary": "14 passed in 2.38s",
+    "log_sha256": "0d7e6adeeb759ec533f67232287028d6001f3f6dadbba8da4c9fd4e6cf491815"
+  },
+  "provider_helpers_overlap_python_selected": true,
+  "ui_selected": {
+    "tests": 80,
+    "files": 7,
+    "duration_s": 8.87,
+    "log_sha256": "9ca8c78b122b36c06e47b748f8c038bdc61fa288e207d703c3fcfe0913d0fbd1"
+  },
+  "native": {
+    "passed": 5,
+    "duration_s": 33.4,
+    "cases": [
+      "P017 close/reopen",
+      "P023 held queue and Resume",
+      "P024 healthy light",
+      "P024 HTTP401 return_to_main",
+      "P001 no-mini S"
+    ],
+    "model_cases": [
+      {
+        "denied": false,
+        "main_posts": 3,
+        "light_posts": 2,
+        "same_model_id": true,
+        "child_state": "completed",
+        "root_partial": false
+      },
+      {
+        "denied": true,
+        "main_posts": 4,
+        "light_posts": 1,
+        "same_model_id": true,
+        "child_state": "partial",
+        "root_partial": false
+      }
+    ],
+    "config_scope": "wrapper adds model.mini only to a private copy; no new Desktop mini-settings UI claimed",
+    "log_sha256": "3bc18a67150ece8ead6657053111cb7f6e980f9a138ec9fe56dd1a596373c23b"
+  },
+  "installed_models": {
+    "schema": 1,
+    "card": "P024",
+    "profiles": [
+      {
+        "case": "no-mini-S",
+        "main_posts": 5,
+        "light_posts": 0,
+        "partial": false,
+        "stop_reason": "finish",
+        "routes": [
+          {
+            "agent": "root",
+            "route": "main",
+            "model": "main-fixture",
+            "reason": "root_main"
+          }
+        ],
+        "child_summaries": [],
+        "input_sha256": "5f14b4ba2087bb8c421cf3641276595d572794b25873ce3451a4289f106165d9"
+      },
+      {
+        "case": "healthy",
+        "main_posts": 3,
+        "light_posts": 2,
+        "partial": false,
+        "stop_reason": "finish",
+        "routes": [
+          {
+            "agent": "root",
+            "route": "main",
+            "model": "main-fixture",
+            "reason": "root_main"
+          },
+          {
+            "agent": "root.1",
+            "route": "mini",
+            "model": "light-fixture",
+            "reason": "inexpensive_read_only"
+          }
+        ],
+        "child_summaries": [
+          "Light model read the fixture"
+        ],
+        "input_sha256": "5f14b4ba2087bb8c421cf3641276595d572794b25873ce3451a4289f106165d9"
+      },
+      {
+        "case": "denied",
+        "main_posts": 4,
+        "light_posts": 1,
+        "partial": false,
+        "stop_reason": "finish",
+        "routes": [
+          {
+            "agent": "root",
+            "route": "main",
+            "model": "main-fixture",
+            "reason": "root_main"
+          },
+          {
+            "agent": "root.1",
+            "route": "mini",
+            "model": "light-fixture",
+            "reason": "inexpensive_read_only"
+          }
+        ],
+        "child_summaries": [
+          "return_to_main: лёгкая модель light-fixture не завершила задачу. Решение возвращено родителю; автоматический повтор не выполнялся. модель не ответила: access_denied, HTTP 401"
+        ],
+        "input_sha256": "5f14b4ba2087bb8c421cf3641276595d572794b25873ce3451a4289f106165d9"
+      },
+      {
+        "case": "complex",
+        "main_posts": 5,
+        "light_posts": 0,
+        "partial": false,
+        "stop_reason": "finish",
+        "routes": [
+          {
+            "agent": "root",
+            "route": "main",
+            "model": "main-fixture",
+            "reason": "root_main"
+          },
+          {
+            "agent": "root.1",
+            "route": "main",
+            "model": "main-fixture",
+            "reason": "complexity_requires_main"
+          }
+        ],
+        "child_summaries": [
+          "Main model inspected the complex fixture"
+        ],
+        "input_sha256": "5f14b4ba2087bb8c421cf3641276595d572794b25873ce3451a4289f106165d9"
+      },
+      {
+        "case": "same-id",
+        "main_posts": 3,
+        "light_posts": 2,
+        "partial": false,
+        "stop_reason": "finish",
+        "routes": [
+          {
+            "agent": "root",
+            "route": "main",
+            "model": "main-fixture",
+            "reason": "root_main"
+          },
+          {
+            "agent": "root.1",
+            "route": "mini",
+            "model": "main-fixture",
+            "reason": "inexpensive_read_only"
+          }
+        ],
+        "child_summaries": [
+          "Light model read the fixture"
+        ],
+        "input_sha256": "5f14b4ba2087bb8c421cf3641276595d572794b25873ce3451a4289f106165d9"
+      }
+    ],
+    "entry": "installed CLI run and ordinary JSONL sidecar",
+    "provider_scope": "private HOME, synthetic loopback HTTP only; no model object substituted"
+  },
+  "installed_source_comparison": {
+    "harness": 253,
+    "sqwidix": 1,
+    "harness_remote": 22
+  },
+  "precommit_guards": {
+    "check-docs": 0,
+    "secret_scan": 0,
+    "rename_guard": 0,
+    "gen_secret_paths": 0,
+    "unwired_guard": 0
+  },
+  "secret_scan": {
+    "attested_findings": 179,
+    "scanned_files": 5378,
+    "status": "passed",
+    "unapproved_findings": 0
+  },
+  "review": {
+    "method": "one narrow static review, one inaccurate main reason finding reproduced and fixed",
+    "reviewer_tests_run": false,
+    "final_reason_fix_independently_rereviewed": false
+  },
+  "artifacts": {
+    "wheels-final/sqwidix-0.1.52-py3-none-any.whl": {
+      "bytes": 1494019,
+      "sha256": "9d929a585b4880a625fa58e0fb10a5ddc2c83fe733973b387b4408f6f34fb00b"
+    },
+    "wheels-final/sqwidix_remote-0.1.52-py3-none-any.whl": {
+      "bytes": 187228,
+      "sha256": "eb9ca049fd11e5e32d8e58fd99cdb785ce4dbf14a6ddebee5a994c23c63df922"
+    },
+    "app-dist/main/index.cjs": {
+      "bytes": 156661,
+      "sha256": "cb0fa9a334c55a598e3219babdb74dc6a3529eef913d3bd506f3e353352a258d"
+    },
+    "app-dist/preload/index.cjs": {
+      "bytes": 27125,
+      "sha256": "ec269c3654d035df0551f38f8febb7c074ae406609914824db27e31826343a59"
+    },
+    "app-dist/renderer/assets/index-BwLrStb3.js": {
+      "bytes": 189955,
+      "sha256": "b61f685a0eea6bb1156922a657fc6cb09b198796c06d3ac4b2008a62395abd16"
+    },
+    "checks/direct_models.py": {
+      "bytes": 11421,
+      "sha256": "15f4b20280aee40e5cb770e09789f10dcfb1880c5ee998664ddea7c77689d853"
+    }
+  },
+  "assignments": {
+    "VECTORS": [
+      {
+        "source": "Hermes",
+        "vector_id": "PROV-010",
+        "source_line": "304",
+        "review_stage": "U3",
+        "matrix_id": "H19",
+        "mapping": "na",
+        "verification": "not_applicable",
+        "evidence": "docs/sqwidix-v0.1.7.6/WORK.md#индивидуальный-разбор: aux parameter-rung memory/embedded errors is not main-light routing; token ceilings conflict with A20; no rung implementation claimed",
+        "review_card": "P024"
+      },
+      {
+        "source": "Hermes",
+        "vector_id": "PROV-011",
+        "source_line": "305",
+        "review_stage": "U3",
+        "matrix_id": "H19",
+        "mapping": "na",
+        "verification": "not_applicable",
+        "evidence": "docs/sqwidix-v0.1.7.6/WORK.md#индивидуальный-разбор: Hermes aux retry counts and Retry-After caps are not C05 route selection; existing transport unchanged; no Hermes conformance claimed",
+        "review_card": "P024"
+      },
+      {
+        "source": "Hermes",
+        "vector_id": "PROV-012",
+        "source_line": "306",
+        "review_stage": "U3",
+        "matrix_id": "H19",
+        "mapping": "na",
+        "verification": "not_applicable",
+        "evidence": "docs/sqwidix-v0.1.7.6/WORK.md#индивидуальный-разбор: Nous refresh/credential ladder/discovery quarantine are not configured optional-mini routes; no automatic provider discovery or secret rotation added",
+        "review_card": "P024"
+      },
+      {
+        "source": "Hermes",
+        "vector_id": "PROV-013",
+        "source_line": "307",
+        "review_stage": "U3",
+        "matrix_id": "H19",
+        "mapping": "na",
+        "verification": "not_applicable",
+        "evidence": "docs/sqwidix-v0.1.7.6/WORK.md#индивидуальный-разбор: per-socket aux stream watchdog is not C05 model choice; P024 tests HTTP401 without replay not streaming stall or socket ownership",
+        "review_card": "P024"
+      }
+    ],
+    "REUSE": [
+      {
+        "source_id": "H08-S05-04",
+        "area": "providers",
+        "original_status": "take",
+        "original_decision": "deferred",
+        "review_action": "needs_decision",
+        "review_card": "P024",
+        "source_slot": "S05"
+      },
+      {
+        "source_id": "H08-S08-12",
+        "area": "providers",
+        "original_status": "take",
+        "original_decision": "deferred",
+        "review_action": "needs_decision",
+        "review_card": "P024",
+        "source_slot": "S08"
+      },
+      {
+        "source_id": "H08-S09-05",
+        "area": "providers",
+        "original_status": "take",
+        "original_decision": "deferred",
+        "review_action": "needs_decision",
+        "review_card": "P024",
+        "source_slot": "S09"
+      }
+    ]
+  },
+  "limitations": [
+    "No real-provider quality/perf experiment, full suite/CI, Windows/macOS, stress or energy test",
+    "No new transport retry/credential discovery/watchdog; parent decision after mini failure is not provider failover",
+    "Legacy deferred provider proposals remain deferred; helper test passes do not prove entrypoint wiring",
+    "No new model action, shell, token ceiling or automatic generation probe",
+    "No main push, tag, release, package publication or production deploy"
+  ]
+}
